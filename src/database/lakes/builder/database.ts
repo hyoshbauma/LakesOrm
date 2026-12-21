@@ -26,6 +26,16 @@ export class Database {
 
     protected encryptedColumns: string[] = [];
 
+    // id columns stored encrypted and still searchable: the id, and foreign keys that point at one
+    protected encryptedIds: string[] = [];
+
+    // one pool per DATABASE_URL, shared by every builder that uses it
+    private static pools = new Map<string | undefined, Pool>();
+
+    private connectionString?: string;
+
+
+
     constructor() {
         // database driver
         this.driver = process.env.DB_CONNECTION ?? 'pgsql';
@@ -36,11 +46,6 @@ export class Database {
 
         this.appKey = "base64:P1G6tpneoQAlRZbZgdZ4on/8zMM+33JAtFT9VJn1Qc=";
     }
-
-    // one pool per DATABASE_URL, shared by every builder that uses it
-    private static pools = new Map<string | undefined, Pool>();
-
-    private connectionString?: string;
 
     /**
      *  Prostgres connection
@@ -74,8 +79,6 @@ export class Database {
         //     connectionLimit: 10,
         //     queueLimit: 0,
         // });
-
-
     }
 
 
@@ -91,7 +94,6 @@ export class Database {
 
         // connection to postgres
         if(driver == 'pgsql'){
-            
             return {
                 driver: driver,
                 get db() { return database.postgresConnection(); }
@@ -319,13 +321,10 @@ export class Database {
         return this.cipher().encrypt(value);
     }
 
-    // id columns stored encrypted and still searchable: the id, and foreign keys that point at one
-    protected encryptedIds: string[] = [];
 
     public withEncryptedIds(columns: string[]): this
     {
         this.encryptedIds = columns.map((column) => this.camelToSnakeCase(column));
-
         return this;
     }
 

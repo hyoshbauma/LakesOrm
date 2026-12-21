@@ -28,7 +28,7 @@ export class MigrationTemplateService {
 
   const content = `
 
-import { AbstractMigration } from "@blm/lakeorm";
+import { AbstractMigration } from "@blm/lakesorm";
 import { ${laketableClass}, type ${tableClass} } from "../tables/${tableName}";
 
 export class Migration implements AbstractMigration<${tableClass}> {
