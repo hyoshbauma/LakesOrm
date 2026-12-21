@@ -281,3 +281,28 @@ test("relationship helpers accept the model class", () => {
   expect(relation).toMatchObject({ type: "many", foreignKey: "userId", tableKey: "id" });
   expect(relation.targetModel).toBeInstanceOf(OrderTable);
 });
+
+test("selectJoinQuery<Schema>() joins tables of the project's schema, on an optional id too", async () => {
+  interface Schema { user: User; order: Order }
+  const orderTable = new OrderTable().reply([{ id: 10, user_id: 1, first_name: "John" }]);
+
+  const builder = orderTable.selectJoinQuery<Schema>().innerJoin("user", "userId", "id").where("total", ">", 100);
+  (builder as any).lakesOrm = (orderTable.fromQuery() as any).lakesOrm;
+
+  expect(await builder.get() as unknown).toEqual([{ id: 10, userId: 1, firstName: "John" }]);
+  expect(orderTable.seen[0]).toEqual({
+    sql: "SELECT *, orders.* FROM orders INNER JOIN users ON orders.user_id = users.id WHERE total > $1",
+    params: [100],
+  });
+
+  // compile-time checks only (run tsc on this file): the function is never called
+  const typeChecks = () => {
+    // @ts-expect-error total is a number, firstName a string: they can't be joined
+    orderTable.selectJoinQuery<Schema>().innerJoin("user", "total", "firstName");
+    // @ts-expect-error not a table of the schema
+    orderTable.selectJoinQuery<Schema>().innerJoin("product", "userId", "id");
+    // the joined row has both tables' columns
+    orderTable.selectJoinQuery<Schema>().leftJoin("user", "userId", "id").select("total", "firstName", "email");
+  };
+  expect(typeChecks).toBeFunction();
+});

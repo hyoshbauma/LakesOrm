@@ -285,6 +285,66 @@ public async up(): Promise<Order | null> {
 
 ```
 
+Changing a table later: write a migration file by hand in `src/database/lakes/migration/` with `alterTable()`. Give it its own `name` and a later `timestamp`: migrations are tracked by name, so a second one named `'users'` would count as already run. Add the new attribute to the interface first, since `addColumn()` and `addIndex()` only accept the interface's attributes (`dropColumn()` takes any name).
+
+```typescript
+
+// src/database/lakes/migration/2026_12_22_090000_alter_user.ts
+
+import { AbstractMigration } from "@blm/lakesorm";
+import { UserTable, type User } from "../tables/user";
+
+export class Migration implements AbstractMigration<User> {
+
+  protected name: string = 'users_add_email';
+  protected timestamp: number = 20261222090000;
+
+  public async up(): Promise<User | null> {
+    return new UserTable().alterTable()
+      .addColumn('email', 'VARCHAR(255)', { unique: true })
+      .addIndex('users_email_idx', ['email'])
+      .save();
+    // ALTER TABLE users ADD COLUMN "email" VARCHAR(255) UNIQUE;
+    // CREATE INDEX IF NOT EXISTS "users_email_idx" ON "users" ("email");
+  }
+
+  public async down(): Promise<User | null> {
+    return new UserTable().alterTable()
+      .dropColumn('email')
+      .save();
+    // ALTER TABLE users DROP COLUMN "email";
+  }
+}
+
+```
+
+Schema builder reference (`createTable()`, `alterTable()`, `dropTable()` on every model):
+
+| Method | On | What it does |
+|---|---|---|
+| `addColumn(name, type, options?)` | create, alter | Adds a column; the camelCase name becomes snake_case |
+| `addGeneratedColumn(name, type, dependsOn, expression)` | create, alter | `GENERATED ALWAYS AS (expression)`, always `NOT NULL` |
+| `addIndex(name, columns)` | create, alter | `CREATE INDEX IF NOT EXISTS` on the columns |
+| `dropColumn(name)` | alter | Drops a column |
+| `save()` / `build()` | all | Runs the statement / returns the SQL without running it |
+| `dropTable().save()` | model | `DROP TABLE IF EXISTS ... CASCADE` |
+
+`addColumn` options:
+
+| Option | Default | SQL |
+|---|---|---|
+| `nullable` | `true` | `false` adds `NOT NULL` |
+| `primaryKey` | `false` | `PRIMARY KEY` |
+| `unique` | `false` | `UNIQUE` |
+| `default` | none | `DEFAULT value`, written into the SQL as is: quote strings yourself, e.g. `default: "'pending'"` |
+| `defaultFn` | none | `'NOW()'`, `'CURRENT_DATE'`, `'gen_random_uuid()'` or `'uuidv7()'` |
+| `foreignKey` | none | `{ table, column, onDelete?, onUpdate? }`: `table` is the schema's table key (`'user'`), the ORM adds the s (`REFERENCES users`). Actions: `NO ACTION`, `RESTRICT`, `CASCADE`, `SET NULL`, `SET DEFAULT` |
+
+Column types: `UUID`, `SERIAL`, `INT`, `VARCHAR(255)`, `TEXT`, `DATE`, `BOOLEAN`, `TIMESTAMP`, `TIMESTAMP WITH TIME ZONE`, `JSON`, `JSONB`.
+
+- Generated columns need PostgreSQL 18 or later: the builder writes `GENERATED ALWAYS AS (...)` without `STORED`, which PostgreSQL 18 makes a virtual column; versions 17 and earlier reject it.
+- Mark generated columns `readonly` in the interface (`readonly total?: number`): `create()` then doesn't ask for them and `update()` refuses them.
+
 Exemple of Insert
 
 ```typescript
@@ -658,6 +718,37 @@ await userTable.where('role', 'admin').exists();
 await userTable.paginate(15, 2);
 await userTable.paginate(15, 2, userTable.where('role', 'admin'));
 ```
+
+Joins come from `selectJoinQuery()`. Pass your project's `DatabaseSchema` (generated in `src/database/lakes/interfaces/schema.ts`) so the joined table and its columns are typed. The table is named by its schema key (`'user'`); the ORM adds the s (`users`). The two join columns must exist and have the same type.
+
+```typescript
+import type { DatabaseSchema } from "../database/lakes/interfaces/schema";
+
+// INNER JOIN: orders with their user's columns in the same row
+const paid = await orderTable.selectJoinQuery<DatabaseSchema>()
+  .innerJoin('user', 'userId', 'id')            // orders.user_id = users.id
+  .where('status', 'paid')
+  .select('status', 'price', 'firstName', 'email')
+  .get();
+// SELECT status, price, first_name, email FROM orders INNER JOIN users ON orders.user_id = users.id WHERE status = $1
+
+// LEFT JOIN: every user, with the order's columns or null; here, the users without any order
+const noOrders = await userTable.selectJoinQuery<DatabaseSchema>()
+  .leftJoin('order', 'id', 'userId')            // users.id = orders.user_id
+  .whereNull('orders.id' as 'id')
+  .get();
+
+// a column both tables have (id, createdAt, updatedAt) is written with its table
+await orderTable.selectJoinQuery<DatabaseSchema>()
+  .innerJoin('user', 'userId', 'id')
+  .where('orders.id' as 'id', '=', 3)
+  .orderBy('orders.createdAt' as 'createdAt', 'DESC')
+  .first();
+```
+
+- Columns both tables have are ambiguous in `where`, `select` and `orderBy`: prefix them with the table. The column types don't accept a prefix yet, so cast it to the column (`'orders.id' as 'id'`). `latest()` / `oldest()` order on the bare `createdAt`, so use `orderBy` on a join.
+- With `SELECT *`, both tables' columns end up in one flat row; where both have a column, the queried table's value is kept.
+- Encrypted columns of the joined table come back encrypted: only the queried table's are decrypted. Use `with()` to load such rows through their own model.
 
 Inserting, updating and deleting. The attributes are typed by the model's interface (`BaseModel<User>`):
 
