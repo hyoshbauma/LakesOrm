@@ -948,6 +948,22 @@ await accounts.where('id', 1).update({ lastName: 'Smith' });
 // UPDATE accounts SET last_name = $2, updated_at = NOW() WHERE id = $1 RETURNING accounts.*
 ```
 
+SQL written by hand runs with `DB.rawQuery(sql, params?)`, on the same connection as every other query. It returns the rows, with camelCase keys:
+
+```typescript
+const totals = await DB.rawQuery<{ userId: number; spent: string }>(
+  'SELECT user_id, SUM(price) AS spent FROM orders WHERE status = $1 GROUP BY user_id',
+  ['paid'],
+);
+// -> [{ userId: 1, spent: '300' }, ...]
+
+await DB.rawQuery('REFRESH MATERIALIZED VIEW monthly_totals');   // no rows: []
+```
+
+- Put values in `params` and refer to them as `$1`, `$2`, ... in the SQL. Never build the SQL string from values (`` `... WHERE email = '${email}'` ``): a value written into the SQL can change what it does (SQL injection), a parameter cannot.
+- The type argument (`<{ userId: number; spent: string }>`) is not checked against the SQL; it only types the result. PostgreSQL returns `SUM`, `COUNT` and `numeric` columns as strings.
+- A statement without `RETURNING` (`UPDATE`, `DELETE`, `CREATE ...`) gives `[]`. Encrypted columns come back as stored, since no model says which are encrypted.
+
 `update()` and `delete()` work on model queries too, after `where()` or a `join()`:
 
 ```typescript
