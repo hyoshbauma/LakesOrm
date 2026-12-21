@@ -1,4 +1,5 @@
-import  { Pool, type QueryResult } from 'pg';
+import  { Pool, type PoolClient, type QueryResult } from 'pg';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { Singleton } from '../../../../container';
 import type { CamelizeKeys } from '../types/type-case';
 import { CryptoAes256C } from '../tools/crypto';
@@ -7,9 +8,21 @@ import type { LakesOrm } from '../interfaces/driver';
 import { randomUUID } from 'crypto';
 
 
+/** The transaction a DB.transaction() callback runs in: its client, while it is open. */
+export interface TransactionContext {
+    client: PoolClient;
+    open: boolean;
+    // savepoints made by nested DB.transaction() calls, to name the next one
+    savepoints: number;
+}
+
 // connection to the db
 // @Singleton
 export class Database {
+
+    // the open DB.transaction() of the code running now: every query made inside its callback,
+    // however deep, runs on its client instead of the pool
+    protected static readonly transactions = new AsyncLocalStorage<TransactionContext>();
 
     // Prostgres
     protected lakesOrm: LakesOrm;
@@ -50,6 +63,19 @@ export class Database {
         this.lakesOrm = this.connectionDb(this.driver);
 
         this.appKey = "base64:P1G6tpneoQAlRZbZgdZ4on/8zMM+33JAtFT9VJn1Qc=";
+    }
+
+    // where a query runs: the client of the open DB.transaction() around it, or the pool
+    private queryConnection(): Pool | PoolClient
+    {
+        const transaction = Database.transactions.getStore();
+        if (!transaction) return this.postgresConnection();
+
+        if (!transaction.open) {
+            throw new Error("LakesORM: a query ran after its DB.transaction() ended; await every query inside the callback");
+        }
+
+        return transaction.client;
     }
 
     /**
@@ -101,7 +127,7 @@ export class Database {
         if(driver == 'pgsql'){
             return {
                 driver: driver,
-                get db() { return database.postgresConnection(); }
+                get db() { return database.queryConnection(); }
             }
         }
 

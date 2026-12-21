@@ -408,7 +408,7 @@ console.log(upsetQuery);
 ```
 
 
-Example of ORM Transactions
+Example of ORM Transactions with the older `TransactionBuilder` (for new code, see [DB.transaction()](#transactions-dbtransaction)):
 
 ```typescript 
 
@@ -966,6 +966,80 @@ await DB.rawQuery('REFRESH MATERIALIZED VIEW monthly_totals');   // no rows: []
 - The type argument (`<{ userId: number; spent: string }>`) is not checked against the SQL; it only types the result. PostgreSQL returns `SUM`, `COUNT` and `numeric` columns as strings.
 - A statement without `RETURNING` (`UPDATE`, `DELETE`, `CREATE ...`) gives `[]`. Encrypted columns come back as stored, since no model says which are encrypted.
 
+### Transactions: DB.transaction()
+
+`DB.transaction(async () => { ... })` runs its callback in one transaction and returns what the callback returns. Every query made inside it, by models, `DB.table()` or `DB.rawQuery()`, however deep the calls go, runs on the transaction's connection. When the callback finishes, the transaction is committed; when it throws, everything is rolled back and the error is thrown again.
+
+```typescript
+import { DB } from '@blm/lakesorm';
+
+// a user and their first order: both are saved, or neither
+const order = await DB.transaction(async () => {
+  const user = await userTable.create({ firstName: 'John', lastName: 'Doe', email: 'john@doe.com' });
+  return await orderTable.create({ userId: user!.id!, quantity: 2, price: 200, status: 'pending' });
+});
+// BEGIN
+// INSERT INTO users (first_name, last_name, email) VALUES ($1, $2, $3) RETURNING *
+// INSERT INTO orders (user_id, quantity, price, status) VALUES ($1, $2, $3, $4) RETURNING *
+// COMMIT
+
+// an error undoes everything the callback did
+try {
+  await DB.transaction(async () => {
+    await orderTable.where('status', 'pending').update({ status: 'paid' });
+    await DB.rawQuery('UPDATE stats SET paid = paid + 1');
+    throw new Error('payment refused');
+  });
+} catch (error) {
+  // ROLLBACK ran: no order is paid and stats are unchanged
+}
+
+// a transaction inside another is a savepoint: if it throws, only its own queries are undone
+await DB.transaction(async () => {
+  await userTable.create({ firstName: 'Jane', lastName: 'Doe', email: 'jane@doe.com' });
+
+  await DB.transaction(async () => {
+    await DB.rawQuery('INSERT INTO audit (event) VALUES ($1)', ['signup']);
+  }).catch(() => {});   // the audit row is undone, the user is still saved
+});
+// BEGIN, INSERT users, SAVEPOINT lakes_savepoint_1, INSERT audit,
+// ROLLBACK TO SAVEPOINT lakes_savepoint_1, COMMIT
+```
+
+- Await every query inside the callback. A query started there but still running after the callback ends throws (`a query ran after its DB.transaction() ended`) instead of running outside the transaction.
+- `Promise.all` inside the callback works: the queries share the transaction's connection and run one after another. Run nested `DB.transaction()` calls one at a time.
+- A transaction holds one connection from the pool until it ends, so keep slow work (HTTP calls, file uploads) outside the callback.
+- The older `TransactionBuilder` still works; see below.
+
+### The older TransactionBuilder
+
+Operations are queued with `addOperation()` and run in one transaction by `execute()`. Each operation receives the transaction's connection `c`; build each query with `.build()` and send it with `c.query(sql, params)`. A full example is in [Some Migration codes](#some-migration-codes-dont-copy-this-code).
+
+```typescript
+import { TransactionBuilder } from '@blm/lakesorm';
+
+const tx = new TransactionBuilder();
+await tx.begin();
+
+tx.addOperation(async (c) => {
+  const q = userTable.createQuery().values({ firstName: 'John', lastName: 'Doe', email: 'john@doe.com' }).build();
+  await c.query(q.sql, q.params);
+});
+
+const result = await tx.execute();   // BEGIN, the operations in order, COMMIT
+// { success: true, message: 'Transaction completed.' }
+```
+
+| Method | What it does |
+|---|---|
+| `begin()` | Starts the transaction and takes a connection from the pool. Call it before `addOperation()`, which throws otherwise. |
+| `addOperation(fn)` | Queues `async (c) => { ... }`. Returns the builder, so calls can be chained. |
+| `execute()` | Sends BEGIN, runs the operations one after another, then COMMIT. If one throws: ROLLBACK, the error is thrown again, and the connection goes back to the pool. |
+
+- Nothing is sent before `execute()`, so one operation cannot use a value returned by another: choose ids up front (`crypto.randomUUID()`) when a later row needs them.
+- Rows returned by `c.query()` are raw: snake_case keys, and encrypted columns and ids are not decrypted.
+- Only queries sent with `c.query()` are in the transaction. A model call such as `userTable.create()` inside an operation runs outside it; use `DB.transaction()` for that.
+
 ### update() and delete() on model queries
 
 `update()` and `delete()` work on model queries too, after `where()` or a `join()`:
@@ -984,6 +1058,45 @@ await orderTable.join(userTable, 'userId', 'id').whereNotNull('users.deletedAt')
 - `update()` returns the updated rows, `delete()` the number of rows deleted.
 - Without `where()`, they update or delete every row of the table, as the SQL would.
 - Through a join they work after `join()` and `crossJoin()`, and throw after `leftJoin()` / `rightJoin()`.
+
+## Encrypted columns
+
+Columns listed in a model's `encryptedColumns` are stored encrypted. Your code reads and writes plain values: the ORM encrypts on insert and update, and decrypts the rows it returns. Set `APP_KEY` first (see [Key Environment Variables](#key-environment-variables)).
+
+```typescript
+// src/database/lakes/tables/user.ts
+
+export interface User {
+  readonly id? : number,
+  firstName: string,
+  telephone: string,   // stored encrypted
+}
+
+export class UserTable extends BaseModel<User>{
+
+  protected override encryptedColumns: ColumnNames<User>[] = ['telephone'];
+
+  // ...
+}
+```
+
+In the migration the column is `TEXT`, since the ciphertext is longer than the value: `.addColumn('telephone', 'TEXT')`.
+
+```typescript
+await userTable.create({ firstName: 'John', telephone: '+243 81 000 0000' });
+// INSERT INTO users (first_name, telephone) VALUES ($1, $2) RETURNING *   ($2: the ciphertext)
+
+const john = await userTable.where('id', 1).first();   // john.telephone is decrypted
+```
+
+What to know:
+
+- Each value is encrypted with AES-256-CBC and a random IV, then signed with HMAC-SHA256, so a value changed in the database is detected instead of read.
+- The same value gives a different ciphertext every time, so an encrypted column cannot be searched or ordered: `where('telephone', '+243...')` finds nothing. Find rows by another column.
+- `null` and empty strings are stored as they are.
+- `DB.table()` takes the same list as an option: `DB.table('contacts', { encryptedColumns: ['phone'] })`.
+- `getRows()`, `DB.rawQuery()`, and rows returned by `c.query()` in a `TransactionBuilder` are not decrypted.
+- Without `APP_KEY` a built-in, public key is used and a warning is logged. Values stored with it stay readable after `APP_KEY` is set, and are encrypted with `APP_KEY` when written again.
 
 ## Encrypted ids
 

@@ -1,6 +1,7 @@
 // table.ts
 import { BaseModel } from "./model";
 import { RawQueryBuilder } from "../builder/query-raw";
+import { TransactionRunner } from "../builder/transaction-runner";
 import type { ColumnNames } from "../types/type-db";
 
 /** What a model class would declare, for a table queried without one. */
@@ -59,5 +60,22 @@ export const DB = {
    */
   rawQuery<T = Record<string, any>>(sql: string, params: unknown[] = []): Promise<T[]> {
     return new RawQueryBuilder().run<T>(sql, params);
+  },
+
+  /**
+   * Run `work` in one transaction and return what it returns:
+   *
+   *   const order = await DB.transaction(async () => {
+   *     const user = await userTable.create({ ... });
+   *     return await orderTable.create({ userId: user!.id!, ... });
+   *   });
+   *
+   * Every query made inside `work` (models, DB.table(), DB.rawQuery(), however deep the calls go)
+   * runs on the transaction's connection. COMMIT when `work` finishes; ROLLBACK when it throws,
+   * and the error is thrown again. A DB.transaction() inside another one is a savepoint: if it
+   * throws, only its own queries are undone. Await every query inside `work`.
+   */
+  transaction<R>(work: () => Promise<R>): Promise<R> {
+    return new TransactionRunner().run(work);
   },
 };
