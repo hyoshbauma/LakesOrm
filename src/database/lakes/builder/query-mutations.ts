@@ -418,6 +418,13 @@ export class DeleteQueryBuilder<T> extends Database {
 
 
 
+/**
+ * @deprecated Update through a join instead, as Eloquent does:
+ * `orderTable.join(userTable, 'userId', 'id').where(...).update({ total: column('users.credit') })`.
+ * This builder ignores the join condition and where() it is given, and writes every
+ * column from the one `sourceField`, so its SQL does not do what its calls describe.
+ * Kept only so code that calls it still compiles.
+ */
 export class UpdateSelectBuilder extends Database {
     
   private query: UpdateJoinParams | null = null;
@@ -544,6 +551,10 @@ export class UpdateSelectBuilder extends Database {
 
 
 
+/**
+ * @deprecated Use `insertUsing()` on the model, as in Eloquent:
+ * `orderTable.insertUsing(['userId'], userTable.select('id').where(...), { status: 'pending' })`.
+ */
 export class InsertSelectBuilder<TargetTable extends object> extends Database  {
   private tableName: string;
   private sourceTable: string | null = null ;
@@ -687,3 +698,55 @@ export class InsertSelectBuilder<TargetTable extends object> extends Database  {
 
 
 
+
+
+/** A query whose SELECT feeds insertUsing(): any builder with build(). */
+export interface SelectSource {
+  build(): BuiltQuery;
+}
+
+/**
+ * INSERT INTO table (columns) SELECT ..., as Eloquent's insertUsing().
+ * The SELECT is any query of this ORM; `values` adds constant columns, sent as parameters.
+ */
+export class InsertUsingBuilder<T> extends Database {
+  private tableName: string;
+
+  constructor(table: string, encryptedColumns: string[]) {
+    super();
+    this.tableName = this.camelToSnakeCase(table);
+    this.encryptedColumns = encryptedColumns.map(columnKey => this.camelToSnakeCase(columnKey));
+  }
+
+  build(columns: string[], query: SelectSource, values: Record<string, unknown> = {}): BuiltQuery {
+    if (columns.length === 0) {
+      throw new Error("LakesORM: insertUsing() needs at least one column");
+    }
+
+    const source = query.build();
+    const params = [...source.params];
+
+    // constants are encrypted as in any other write; undefined ones are left out
+    const defined = Object.fromEntries(Object.entries(values).filter(([, value]) => value !== undefined));
+    const constants = Object.entries(this.convertKeysToSnakeCase(defined));
+    const target = [...columns.map(column => this.camelToSnakeCase(column)), ...constants.map(([column]) => column)];
+
+    // the source query keeps its own placeholders ($1..); the constants come after them
+    let select = source.sql;
+    if (constants.length > 0) {
+      const placeholders = constants.map(([, value]) => {
+        params.push(value);
+        return `$${params.length}`;
+      });
+      select = `SELECT source.*, ${placeholders.join(', ')} FROM (${source.sql}) AS source`;
+    }
+
+    return { sql: `INSERT INTO ${this.tableName} (${target.join(', ')}) ${select} RETURNING *`, params };
+  }
+
+  async save(columns: string[], query: SelectSource, values: Record<string, unknown> = {}): Promise<T[]> {
+    const data = await this.execute<T>(this.build(columns, query, values));
+
+    return this.camelizeKeys(data) as T[];
+  }
+}

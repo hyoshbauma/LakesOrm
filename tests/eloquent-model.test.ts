@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { BaseModel } from "../src/database/lakes/models/model";
 import type { Relation } from "../src/database/lakes/interfaces/belongto";
+import { column } from "../src/database/lakes/builder/column-ref";
 
 process.env.DB_CONNECTION = "pgsql";
 
@@ -40,6 +41,7 @@ abstract class Captured<T extends object> extends BaseModel<T> {
   override updateQuery() { return capture(super.updateQuery(), this.seen, this.replies); }
   override deleteQuery() { return capture(super.deleteQuery(), this.seen, this.replies); }
   override selectJoinQuery<S extends object>() { return capture(super.selectJoinQuery<S>(), this.seen, this.replies); }
+  override insertUsingQuery() { return capture(super.insertUsingQuery(), this.seen, this.replies); }
 }
 
 class UserTable extends Captured<User> {
@@ -392,6 +394,77 @@ test("join(), leftJoin(), rightJoin() and crossJoin() join another model, as in 
     // the joined row has both tables' columns; after a left join the joined ones can be null
     orderTable.join(userTable, "userId", "id").select("total", "email", "users.firstName");
     const totals: Promise<(number | null)[]> = userTable.leftJoin(orderTable, "id", "userId").pluck("total");
+  };
+  expect(typeChecks).toBeFunction();
+});
+
+test("update() through a join writes the queried table, as Eloquent's join()->update()", async () => {
+  const orderTable = new OrderTable().reply([{ id: 3, user_id: 1, total: 0 }]);
+  const userTable = new UserTable();
+
+  const rows = await orderTable.join(userTable, "userId", "id")
+    .where("users.role", "vip")
+    .update({ total: 0, userId: column("users.id") });
+  expect(rows as unknown).toEqual([{ id: 3, userId: 1, total: 0 }]);
+  expect(orderTable.seen[0]).toEqual({
+    sql: "UPDATE orders SET user_id = users.id, total = $2, updated_at = NOW() FROM users WHERE orders.user_id = users.id AND users.role = $1 RETURNING orders.*",
+    params: ["vip", 0],
+  });
+
+  // crossJoin has no ON; a left join cannot be written as UPDATE ... FROM
+  expect(sql(orderTable.crossJoin(userTable).where("email", "a@b.c").buildUpdate({ total: 1 }).sql))
+    .toBe("UPDATE orders SET total = $2, updated_at = NOW() FROM users WHERE email = $1 RETURNING orders.*");
+  expect(() => userTable.leftJoin(orderTable, "id", "userId").buildUpdate({ role: "x" }))
+    .toThrow("update() cannot go through a LEFT JOIN (orders)");
+
+  const typeChecks = () => {
+    // @ts-expect-error email is a column of users, not of the updated orders
+    orderTable.join(userTable, "userId", "id").update({ email: "x" });
+    // @ts-expect-error the id is readonly
+    orderTable.join(userTable, "userId", "id").update({ id: 4 });
+    // @ts-expect-error total is a number, users.email a string
+    orderTable.join(userTable, "userId", "id").update({ total: column("users.email") });
+    // @ts-expect-error not a column of the query
+    orderTable.join(userTable, "userId", "id").update({ total: column("users.credit") });
+  };
+  expect(typeChecks).toBeFunction();
+});
+
+test("insertUsing() inserts the rows a query selects, as in Eloquent", async () => {
+  const orderTable = new OrderTable().reply([{ id: 7, user_id: 1, total: 0 }]);
+  const userTable = new UserTable();
+
+  const rows = await orderTable.insertUsing(["userId"], userTable.select("id").where("role", "vip"), { total: 0 });
+  expect(rows as unknown).toEqual([{ id: 7, userId: 1, total: 0 }]);
+  expect(orderTable.seen[0]).toEqual({
+    sql: "INSERT INTO orders (user_id, total) SELECT source.*, $2 FROM (SELECT id FROM users WHERE role = $1) AS source RETURNING *",
+    params: ["vip", 0],
+  });
+
+  // without constants the query is used as it is
+  await orderTable.insertUsing(["userId", "total"], userTable.select("id", "id").where("role", "vip"));
+  expect(orderTable.seen[1]!.sql).toBe("INSERT INTO orders (user_id, total) SELECT id, id FROM users WHERE role = $1 RETURNING *");
+
+  // @ts-expect-error no columns for the selected one: refused by the compiler, and at run time
+  expect(orderTable.insertUsing([], userTable.select("id"))).rejects.toThrow("insertUsing() needs at least one column");
+
+  const typeChecks = () => {
+    // @ts-expect-error not a column of orders
+    orderTable.insertUsing(["email"], userTable.select("email"));
+    // @ts-expect-error total is a number
+    orderTable.insertUsing(["userId"], userTable.select("id"), { total: "0" });
+    // @ts-expect-error the id is readonly: the database fills it
+    orderTable.insertUsing(["id"], userTable.select("id"));
+    // the selected columns line up with the target ones, in order and by type; where() keeps them
+    orderTable.insertUsing(["userId", "total"], userTable.select("id", "id").where("role", "vip").latest());
+    // @ts-expect-error email is a string, userId a number
+    orderTable.insertUsing(["userId"], userTable.select("email"));
+    // @ts-expect-error swapped: total takes email, a string
+    orderTable.insertUsing(["userId", "total"], userTable.select("id", "email"));
+    // @ts-expect-error two target columns, one selected
+    orderTable.insertUsing(["userId", "total"], userTable.select("id"));
+    // @ts-expect-error the query selects no columns (SELECT *)
+    orderTable.insertUsing(["userId"], userTable.where("role", "vip"));
   };
   expect(typeChecks).toBeFunction();
 });

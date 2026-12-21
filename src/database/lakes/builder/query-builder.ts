@@ -3,7 +3,7 @@ import type { BuiltQuery, WhereCondition } from "../interfaces/structure";
 import type { DatabaseSchema } from "../interfaces/schema";
 import { CryptoAes256C } from "../tools/crypto";
 import type { CamelizeKeys } from "../types/type-case";
-import type { ColumnNames, ColumnType, JSONValue, Operator, QualifiedColumn, QualifiedType, ValueOperator } from "../types/type-db";
+import type { ColumnNames, ColumnType, JSONValue, Operator, QualifiedColumn, QualifiedType, Selected, SelectedTypes, ValueOperator } from "../types/type-db";
 import { Database } from "./database";
 
 // The main query builder class
@@ -20,6 +20,10 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema> e
   private conditions: string[] = [];
   private whereParams: number[] = [];
 
+  // type only: the types of the selected columns, in order, once select() is called
+  // (insertUsing() checks them against the columns they go into). Unknown before.
+  declare readonly __selected?: unknown;
+
   constructor(table: string, encryptedColumns: string[]  = []) {
     super()
     this.tableName = this.camelToSnakeCase(table);
@@ -29,9 +33,10 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema> e
   // Select specific columns with full type safety
   // Only allows columns that exist on the table type T
   // a column can carry its table, as a join needs for the columns both tables have: 'orders.id'
-  select<K extends QualifiedColumn<T>>(...columns: K[]): this {
+  // the query's type keeps the selected columns' types, in order: select('id', 'email') -> [number, string]
+  select<const K extends QualifiedColumn<T>[]>(...columns: K): this & Selected<SelectedTypes<T, K>> {
     this.selectedColumns.push(...columns);
-    return this;
+    return this as this & Selected<SelectedTypes<T, K>>;
   }
 
   // Select all columns
@@ -201,6 +206,36 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema> e
     return this.limit(perPage).offset((Math.max(page, 1) - 1) * perPage);
   }
 
+  // the conditions of where(), whereIn(), whereNull() and the JSON ones, joined by AND; '' without any.
+  // Their placeholders count from $1, in the order of whereValues()
+  protected whereConditionsSql(): string {
+    const conditions = this.whereConditions.map((c, i) => {
+
+      // refactor column name in snake-case
+      c.column = this.camelToSnakeCase(c.column);
+
+      if (c.operator === 'IS NULL' || c.operator === 'IS NOT NULL') {
+        return `${c.column} ${c.operator}`;
+      }
+
+      return `${c.column} ${c.operator} $${this.whereParams[i]}`;
+    });
+
+    return [...conditions, ...this.conditions].join(' AND ');
+  }
+
+  // the WHERE clause, with its leading space; '' without conditions
+  protected whereClause(): string {
+    const conditions = this.whereConditionsSql();
+
+    return conditions ? ` WHERE ${conditions}` : '';
+  }
+
+  // the values of the WHERE placeholders
+  protected whereValues(): unknown[] {
+    return this.params.filter(p => p !== undefined);
+  }
+
   // Build the final SQL query
   build(): BuiltQuery {
     const parts: string[] = [];
@@ -209,9 +244,6 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema> e
     let columns = this.selectedColumns.length > 0
       ? this.selectedColumns.join(', ')
       : '*';
-
-    // the number of time whereIn is executed  
-    let whereInTime = 0;
 
     // refactor column name in snake-case 
     columns = this.camelToSnakeCase(columns);
@@ -231,31 +263,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema> e
     }
 
     // WHERE clause
-    if (this.whereConditions.length > 0) {
-      const conditions = this.whereConditions.map((c, i) => {
-
-        // refactor column name in snake-case 
-        c.column = this.camelToSnakeCase(c.column);
-
-        if (c.operator === 'IS NULL' || c.operator === 'IS NOT NULL') {
-          return `${c.column} ${c.operator}`;
-        }
-
-        return `${c.column} ${c.operator} $${this.whereParams[i]}`;
-      });
-
-      parts.push(` WHERE ${conditions.join(' AND ')}`);
-    }
-
-    // check if JSON check exist
-    if(this.conditions.length){
-      // check if whereCondition has been set
-      const checkJson = this.whereConditions.length > 0 ? 'AND' : ' WHERE'
-      // set the where JSON sql
-      const whereClause = this.conditions.length > 0 ? ` ${checkJson} ${this.conditions.join(' AND ')}` : '';
-
-      parts.push(whereClause);
-    }
+    parts.push(this.whereClause());
 
     // ORDER BY clause
     if (this.orderByColumns.length > 0) {
@@ -278,7 +286,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema> e
 
     return {
       sql: parts.join(''),
-      params: this.params.filter(p => p !== undefined)
+      params: this.whereValues()
     };
   }
 
@@ -308,30 +316,11 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema> e
     }
 
     // WHERE clause
-    if (this.whereConditions.length > 0) {
-      const conditions = this.whereConditions.map((c, i) => {
-
-        // refactor column name in snake-case 
-        c.column = this.camelToSnakeCase(c.column);
-
-        if (c.operator === 'IS NULL' || c.operator === 'IS NOT NULL') {
-          return `${c.column} ${c.operator}`;
-        }
-
-        return `${c.column} ${c.operator} $${this.whereParams[i]}`;
-      });
-      parts.push(` WHERE ${conditions.join(' AND ')}`);
-    }
-
-    // whereIn and JSON conditions
-    if(this.conditions.length){
-      const checkJson = this.whereConditions.length > 0 ? 'AND' : ' WHERE'
-      parts.push(` ${checkJson} ${this.conditions.join(' AND ')}`);
-    }
+    parts.push(this.whereClause());
 
     const query : BuiltQuery =  {
       sql: parts.join(''),
-      params: this.params.filter(p => p !== undefined)
+      params: this.whereValues()
     };
 
     // { count: "5" }

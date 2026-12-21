@@ -617,7 +617,21 @@ console.log(usersOrder[0]);
 }
 ```
 
-Example of Copy Id from another table and Insert
+Example of Copy Id from another table and Insert, with `insertUsing()` (see [Eloquent-style models](#eloquent-style-models)):
+
+```typescript
+// an order of 2 x 1900 for the user with this telephone
+const inserted = await orderTable.insertUsing(
+  ['userId'],
+  userTable.select('id').where('telephone', '24398321432141'),
+  { quanty: 2, price: 1900 },
+);
+// INSERT INTO orders (user_id, quanty, price)
+//   SELECT source.*, $2, $3 FROM (SELECT id FROM users WHERE telephone = $1) AS source RETURNING *
+// -> [ { id: 4, quanty: 2, price: 1900, total: 3800, createdAt: ..., updatedAt: ..., userId: 1 } ]
+```
+
+The same with the earlier builder, deprecated:
 
 ```typescript
 
@@ -754,6 +768,7 @@ Join methods, on the model (`orderTable.join(...)`) and on a query that already 
 | `rightJoin(model, first, operator, second)`<br>`rightJoin(model, first, second)` | `RIGHT JOIN`: every row of the joined table, with the queried table's columns or null | `Nullable<Order> & User` |
 | `crossJoin(model)` | `CROSS JOIN users`: every row with every joined row; no `ON` | `Order & User` |
 | `selectJoinQuery<DatabaseSchema>()`<br>`.innerJoin(key, left, right)`<br>`.leftJoin(key, left, right)` | The earlier form: the joined table by its schema key (`'user'` gives `users`), always `=` | As `join` / `leftJoin` |
+| `.update(values)`, after `join` / `crossJoin` | `UPDATE orders SET ... FROM users WHERE orders.user_id = users.id AND ...`: writes the queried table's matching rows; throws after `leftJoin` / `rightJoin` | Returns `Order[]`, the updated rows |
 
 | Argument | What it is |
 |---|---|
@@ -787,6 +802,47 @@ await userTable.update(1, { id: 2 });                     // compile error: id i
 ```
 
 `updateOrCreate` reads, then writes, as Eloquent does. When two requests can race, use `upsert()` on a unique column instead.
+
+Inserting and updating from another table, as Eloquent's `insertUsing()` and `join(...)->update()`:
+
+```typescript
+import { column } from '@blm/lakesorm';
+
+// with: interface Order { readonly id?: number; userId: number; total: number; status: string }
+//       interface User  { readonly id?: number; email: string; role: string; credit: number }
+
+// Eloquent: Order::insertUsing(['user_id', 'total'], User::select('id', 'credit')->where('role', 'vip'))
+const created = await orderTable.insertUsing(
+  ['userId', 'total'],                                     // Order columns: userId <- User.id, total <- User.credit
+  userTable.select('id', 'credit').where('role', 'vip'),   // any query of this ORM
+  { status: 'pending' },                                   // optional: the same value on every row
+);
+// INSERT INTO orders (user_id, total, status)
+//   SELECT source.*, $2 FROM (SELECT id, credit FROM users WHERE role = $1) AS source RETURNING *
+// -> the inserted orders
+
+// Eloquent: Order::join('users', ...)->where('users.role', 'vip')->update([...])
+const updated = await orderTable.join(userTable, 'userId', 'id')
+  .where('users.role', 'vip')
+  .update({ status: 'priority', total: column('users.credit') });
+// UPDATE orders SET total = users.credit, status = $2, updated_at = NOW()
+//   FROM users WHERE orders.user_id = users.id AND users.role = $1 RETURNING orders.*
+// -> the updated orders
+
+await orderTable.join(userTable, 'userId', 'id').update({ email: 'x' });                  // compile error: not a column of orders
+await orderTable.join(userTable, 'userId', 'id').update({ total: column('users.email') }); // compile error: a string into a number
+await orderTable.insertUsing(['userId', 'total'], userTable.select('id', 'email'));         // compile error: email is a string, total a number
+await orderTable.insertUsing(['userId', 'total'], userTable.select('id'));                  // compile error: two columns, one selected
+await orderTable.insertUsing(['userId'], userTable.where('role', 'vip'));                   // compile error: no select()
+```
+
+- `insertUsing(columns, query, values?)`: `columns` and `values` are typed by the model's interface, without its `readonly` columns, which the database fills. The query must `select()` as many columns as `columns` lists, and each selected column must have the type of the column it goes into, in the same order: `['userId', 'total']` (number, number) takes `select('id', 'credit')` (number, number) from the `User` interface. A wrong count, a wrong type or a query without `select()` doesn't compile.
+- `update(values)` on a join sets columns of the queried table (not readonly ones), each to a value of its type or to `column('table.column')` of the query with that type. `column()` takes only a column name, never raw SQL; a bare name is a column of the updated table. Values are sent as parameters, and encrypted columns are encrypted.
+- PostgreSQL writes an update through a join as `UPDATE ... FROM`, so `update()` works after `join()` and `crossJoin()`; after `leftJoin()` or `rightJoin()` it throws.
+- `updated_at` is set to `NOW()` unless `updatedAt` is given, as `update()` does.
+- Both return the written rows of the model's table, like `create()` and `update()` (Eloquent returns a count).
+- A column copied with `column()` or `insertUsing()` is copied as stored: an encrypted value stays encrypted, so copy it only into a column that is encrypted too.
+- `insertSelectQuery()` and `updateSelectQuery()` still work but are deprecated in favour of these.
 
 Eager loading relationships: pass a model's relationship method to `with()` or `withOnly()`. The relation can come from either side of the link:
 
@@ -826,8 +882,10 @@ Differences from Eloquent:
 - There is no `fillable` or `guarded`: the model's interface lists its attributes, and `create()` / `update()` set every attribute they are given. Pick the fields from user input yourself before passing them.
 - Relationships need the foreign key; it is not guessed from the class name.
 - `hidden` is not applied to results yet.
+- `insertUsing()` and `update()` on a join return the written rows, not a count; use `.length` for the count.
+- A column as a value is written `column('users.credit')`, not `DB::raw('users.credit')`: it takes a typed column name, never SQL.
 
-The earlier methods still work: `find('email', value)`, `findWhere`, `getAll`, `fromQuery()`, `fromWithBuilder().withOnly(...)` and the other query builders.
+The earlier methods still work: `find('email', value)`, `findWhere`, `getAll`, `fromQuery()`, `fromWithBuilder().withOnly(...)` and the other query builders. `insertSelectQuery()` and `updateSelectQuery()` are deprecated: use `insertUsing()` and `update()` on a join.
 
 ## Encrypted ids
 
