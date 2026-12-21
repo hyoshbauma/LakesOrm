@@ -419,7 +419,7 @@ export class DeleteQueryBuilder<T> extends Database {
 
 
 /**
- * @deprecated Update through a join instead, as Eloquent does:
+ * @deprecated Update through a join instead:
  * `orderTable.join(userTable, 'userId', 'id').where(...).update({ total: column('users.credit') })`.
  * This builder ignores the join condition and where() it is given, and writes every
  * column from the one `sourceField`, so its SQL does not do what its calls describe.
@@ -552,7 +552,7 @@ export class UpdateSelectBuilder extends Database {
 
 
 /**
- * @deprecated Use `insertUsing()` on the model, as in Eloquent:
+ * @deprecated Use `insertUsing()` on the model:
  * `orderTable.insertUsing(['userId'], userTable.select('id').where(...), { status: 'pending' })`.
  */
 export class InsertSelectBuilder<TargetTable extends object> extends Database  {
@@ -706,7 +706,7 @@ export interface SelectSource {
 }
 
 /**
- * INSERT INTO table (columns) SELECT ..., as Eloquent's insertUsing().
+ * INSERT INTO table (columns) SELECT ..., what the model's insertUsing() runs.
  * The SELECT is any query of this ORM; `values` adds constant columns, sent as parameters.
  */
 export class InsertUsingBuilder<T> extends Database {

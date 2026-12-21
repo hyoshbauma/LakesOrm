@@ -617,7 +617,7 @@ console.log(usersOrder[0]);
 }
 ```
 
-Example of Copy Id from another table and Insert, with `insertUsing()` (see [Eloquent-style models](#eloquent-style-models)):
+Example of Copy Id from another table and Insert, with `insertUsing()` (see [Models](#models)):
 
 ```typescript
 // an order of 2 x 1900 for the user with this telephone
@@ -664,9 +664,9 @@ consol.log(insertSelect)
 }
 ```
 
-## Eloquent-style models
+## Models
 
-`BaseModel` follows Laravel's Eloquent. Models are singletons, so Eloquent's static calls become calls on the model instance: `User::find(1)` is `userTable.find(1)`.
+A table model extends `BaseModel`, typed by the table's interface. Models are singletons, so every call goes through the one model instance: `userTable.find(1)`.
 
 ```typescript
 // src/database/lakes/tables/user.ts
@@ -711,14 +711,14 @@ Retrieving rows:
 ```typescript
 const userTable = new UserTable();
 
-await userTable.all();                                  // User::all()
-await userTable.find(1);                                // User::find(1)           -> row or null
+await userTable.all();                                  // every row
+await userTable.find(1);                                // by primary key -> row or null
 await userTable.find(1, ['id', 'email']);               // only these columns
 await userTable.findOrFail(1);                          // throws an Error when there is no row
-await userTable.findMany([1, 2, 3]);                    // User::findMany([...])
-await userTable.first();                                // User::first()
-await userTable.firstWhere('email', 'john@doe.com');    // User::firstWhere(...)
-await userTable.count();                                // User::count()
+await userTable.findMany([1, 2, 3]);                    // by several primary keys
+await userTable.first();                                // the first row, or null
+await userTable.firstWhere('email', 'john@doe.com');    // the first match, or null
+await userTable.count();                                // the number of rows
 await userTable.pluck('email');                         // ['john@doe.com', ...]
 
 // where(column, value) means where(column, '=', value)
@@ -738,7 +738,7 @@ await userTable.paginate(15, 2);
 await userTable.paginate(15, 2, userTable.where('role', 'admin'));
 ```
 
-Joins work like Eloquent's: `Order::join('users', 'orders.user_id', '=', 'users.id')` is `orderTable.join(userTable, 'orders.userId', '=', 'users.id')`. Instead of a table name you pass the model (or its class), which types the joined columns. The first column belongs to the table being queried, the second to the joined one; bare names get their table in front, and without an operator it is `=`. The two columns must have the same type.
+Joins: `orderTable.join(userTable, 'orders.userId', '=', 'users.id')` gives `INNER JOIN users ON orders.user_id = users.id`. You pass the model to join (or its class), which types the joined columns. The first column belongs to the table being queried, the second to the joined one; bare names get their table in front, and without an operator it is `=`. The two columns must have the same type.
 
 ```typescript
 // INNER JOIN: orders with their user's columns in the same row
@@ -806,9 +806,9 @@ await userTable.create({ email: 'john@doe.com' });       // compile error: first
 await userTable.update(1, { id: 2 });                     // compile error: id is readonly
 ```
 
-`updateOrCreate` reads, then writes, as Eloquent does. When two requests can race, use `upsert()` on a unique column instead.
+`updateOrCreate` reads, then writes. When two requests can race, use `upsert()` on a unique column instead.
 
-Inserting and updating from another table, as Eloquent's `insertUsing()` and `join(...)->update()`:
+Inserting and updating from another table, with `insertUsing()` and `join(...).update()`:
 
 ```typescript
 import { column } from '@blm/lakesorm';
@@ -816,7 +816,6 @@ import { column } from '@blm/lakesorm';
 // with: interface Order { readonly id?: number; userId: number; total: number; status: string }
 //       interface User  { readonly id?: number; email: string; role: string; credit: number }
 
-// Eloquent: Order::insertUsing(['user_id', 'total'], User::select('id', 'credit')->where('role', 'vip'))
 const created = await orderTable.insertUsing(
   ['userId', 'total'],                                     // Order columns: userId <- User.id, total <- User.credit
   userTable.select('id', 'credit').where('role', 'vip'),   // any query of this ORM
@@ -826,7 +825,6 @@ const created = await orderTable.insertUsing(
 //   SELECT source.*, $2 FROM (SELECT id, credit FROM users WHERE role = $1) AS source RETURNING *
 // -> the inserted orders
 
-// Eloquent: Order::join('users', ...)->where('users.role', 'vip')->update([...])
 const updated = await orderTable.join(userTable, 'userId', 'id')
   .where('users.role', 'vip')
   .update({ status: 'priority', total: column('users.credit') });
@@ -845,7 +843,7 @@ await orderTable.insertUsing(['userId'], userTable.where('role', 'vip'));       
 - `update(values)` on a join sets columns of the queried table (not readonly ones), each to a value of its type or to `column('table.column')` of the query with that type. `column()` takes only a column name, never raw SQL; a bare name is a column of the updated table. Values are sent as parameters, and encrypted columns are encrypted.
 - PostgreSQL writes an update through a join as `UPDATE ... FROM`, so `update()` works after `join()` and `crossJoin()`; after `leftJoin()` or `rightJoin()` it throws.
 - `updated_at` is set to `NOW()` unless `updatedAt` is given, as `update()` does.
-- Both return the written rows of the model's table, like `create()` and `update()` (Eloquent returns a count).
+- Both return the written rows of the model's table, like `create()` and `update()`; use `.length` for the count.
 - A column copied with `column()` or `insertUsing()` is copied as stored: an encrypted value stays encrypted, so copy it only into a column that is encrypted too.
 - `insertSelectQuery()` and `updateSelectQuery()` still work but are deprecated in favour of these.
 
@@ -890,14 +888,13 @@ invoiceTable.with(orderTable.user());   // compiles, then throws when it runs: t
 
 `RelationOf<Order>` names only one side of the relation, so TypeScript no longer knows the other one (`User`). A relation typed that way is accepted by every model's `with()` / `withOnly()`, and a wrong one is only caught when the query runs (`LakesORM: the relation between orders and users does not involve invoices`). Write `Relation<Order, User>`, or leave the return type out to let TypeScript infer it, to keep the check.
 
-Differences from Eloquent:
+Good to know:
 
-- Rows are plain objects, not model instances: update a row with `userTable.update(id, {...})` instead of `$user->save()`.
+- Rows are plain objects, not model instances: update a row with `userTable.update(id, {...})`.
 - There is no `fillable` or `guarded`: the model's interface lists its attributes, and `create()` / `update()` set every attribute they are given. Pick the fields from user input yourself before passing them.
 - Relationships need the foreign key; it is not guessed from the class name.
 - `hidden` is not applied to results yet.
-- `insertUsing()` and `update()` on a join return the written rows, not a count; use `.length` for the count.
-- A column as a value is written `column('users.credit')`, not `DB::raw('users.credit')`: it takes a typed column name, never SQL.
+- A column as a value is written `column('users.credit')`: it takes a typed column name, never SQL.
 
 The earlier methods still work: `find('email', value)`, `findWhere`, `getAll`, `fromQuery()`, `fromWithBuilder().withOnly(...)` and the other query builders. `insertSelectQuery()` and `updateSelectQuery()` are deprecated: use `insertUsing()` and `update()` on a join.
 

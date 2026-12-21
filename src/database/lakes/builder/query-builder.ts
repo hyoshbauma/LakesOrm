@@ -50,7 +50,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema> e
   //   column: K,
   //   operator: NullOperator
   // ): this;
-  // where('status', 'paid') means where('status', '=', 'paid'), as in Eloquent
+  // where('status', 'paid') means where('status', '=', 'paid')
   // the column can carry its table: where('orders.id', '=', 3)
   where<K extends QualifiedColumn<T>>(
     column: K,
@@ -192,7 +192,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema> e
     return this;
   }
 
-  // Eloquent's names for limit and offset
+  // other names for limit and offset
   take(count: number): this {
     return this.limit(count);
   }

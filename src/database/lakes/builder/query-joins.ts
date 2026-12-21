@@ -35,11 +35,11 @@ export class JoinableQueryBuilder<T extends object, S extends object = DatabaseS
   private joinParts: { kind: string; table: string; on?: string }[] = [];
 
   // ---------------------------------------------------------------------------
-  // Eloquent joins: join(model, first, operator?, second)
+  // Joins on a model: join(model, first, operator?, second)
   // ---------------------------------------------------------------------------
 
   /**
-   * INNER JOIN, as Eloquent's join(): the rows that match on both sides.
+   * INNER JOIN: the rows that match on both sides.
    * `first` is a column of the rows so far, `second` a column of `related`;
    * bare names get their table in front. Without an operator it is `=`.
    *
@@ -109,7 +109,7 @@ export class JoinableQueryBuilder<T extends object, S extends object = DatabaseS
   }
 
   private joinModel(kind: string, related: JoinTarget<object>, first: string, rest: string[]): this {
-    // join(model, first, second) means join(model, first, '=', second), as in Eloquent
+    // join(model, first, second) means join(model, first, '=', second)
     const [operator, second] = rest.length === 1 ? ['=', rest[0]!] : [rest[0]!, rest[1]!];
     const joined = this.joinedTable(related);
 
@@ -142,7 +142,6 @@ export class JoinableQueryBuilder<T extends object, S extends object = DatabaseS
 
   /**
    * UPDATE the rows of the queried table that match the joins and where()s,
-   * as Eloquent's `join(...)->where(...)->update([...])`.
    * PostgreSQL writes it as UPDATE ... FROM, so only join() and crossJoin() can be used.
    *
    *   await orderTable.join(userTable, 'userId', 'id')

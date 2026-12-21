@@ -94,7 +94,7 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
   //   column: K,
   //   operator: NullOperator
   // ): this;
-  // where('status', 'paid') means where('status', '=', 'paid'), as in Eloquent
+  // where('status', 'paid') means where('status', '=', 'paid')
   where<K extends ColumnNames<T>>(
     column: K,
     value: ColumnType<T, K>
