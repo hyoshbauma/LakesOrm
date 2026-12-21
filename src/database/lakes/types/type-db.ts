@@ -13,6 +13,16 @@ export type ColumnNames<T> = keyof T & string;
 // Helper type to get the value type of a specific column
 export type ColumnType<T, K extends keyof T> = T[K];
 
+// A column of T, bare or with its table in front, as a join needs: 'id' or 'orders.id'.
+// Only the column is checked: the table part can be any name.
+export type QualifiedColumn<T> = ColumnNames<T> | `${string}.${ColumnNames<T>}`;
+
+// The column a possibly table-prefixed name points at: 'orders.id' -> 'id'
+export type Unqualified<K extends string> = K extends `${string}.${infer C}` ? Unqualified<C> : K;
+
+// The value type of a possibly table-prefixed column: 'orders.id' has the type of 'id'
+export type QualifiedType<T, K extends string> = T[Unqualified<K> & keyof T];
+
 // Types to track joined tables and compatible join columns
 // This allows selecting columns from joined tables
 export type JoinedTables<T, U> = T & U;

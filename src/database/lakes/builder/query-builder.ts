@@ -3,7 +3,7 @@ import type { BuiltQuery, WhereCondition } from "../interfaces/structure";
 import type { DatabaseSchema } from "../interfaces/schema";
 import { CryptoAes256C } from "../tools/crypto";
 import type { CamelizeKeys } from "../types/type-case";
-import type { ColumnNames, ColumnType, JSONValue, Operator, ValueOperator } from "../types/type-db";
+import type { ColumnNames, ColumnType, JSONValue, Operator, QualifiedColumn, QualifiedType, ValueOperator } from "../types/type-db";
 import { Database } from "./database";
 
 // The main query builder class
@@ -28,7 +28,8 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema> e
 
   // Select specific columns with full type safety
   // Only allows columns that exist on the table type T
-  select<K extends ColumnNames<T>>(...columns: K[]): this {
+  // a column can carry its table, as a join needs for the columns both tables have: 'orders.id'
+  select<K extends QualifiedColumn<T>>(...columns: K[]): this {
     this.selectedColumns.push(...columns);
     return this;
   }
@@ -45,17 +46,18 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema> e
   //   operator: NullOperator
   // ): this;
   // where('status', 'paid') means where('status', '=', 'paid'), as in Eloquent
-  where<K extends ColumnNames<T>>(
+  // the column can carry its table: where('orders.id', '=', 3)
+  where<K extends QualifiedColumn<T>>(
     column: K,
-    value: ColumnType<T, K>
+    value: QualifiedType<T, K>
   ): this;
-  where<K extends ColumnNames<T>>(
+  where<K extends QualifiedColumn<T>>(
     column: K,
     operator: ValueOperator,
-    value: ColumnType<T, K>
+    value: QualifiedType<T, K>
   ): this;
   
-  where<K extends ColumnNames<T>>(
+  where<K extends QualifiedColumn<T>>(
     column: K,
     operatorOrValue: unknown,
     ...rest: unknown[]
@@ -63,7 +65,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema> e
     // two arguments: an equality, unless the second one is IS NULL / IS NOT NULL (whereNull uses that)
     const isNullCheck = operatorOrValue === 'IS NULL' || operatorOrValue === 'IS NOT NULL';
     const operator = (rest.length === 0 && !isNullCheck ? '=' : operatorOrValue) as Operator;
-    const value = (rest.length === 0 ? (isNullCheck ? undefined : operatorOrValue) : rest[0]) as ColumnType<T, K>;
+    const value = (rest.length === 0 ? (isNullCheck ? undefined : operatorOrValue) : rest[0]) as QualifiedType<T, K>;
 
     // the placeholder this condition will use
     this.whereParams.push(this.params.length + 1);
@@ -74,7 +76,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema> e
     return this;
   }
 
-  whereIn<K extends ColumnNames<T>>(column: K, values: ColumnType<T, K>[]):this{
+  whereIn<K extends QualifiedColumn<T>>(column: K, values: QualifiedType<T, K>[]):this{
     // an empty list matches nothing
     if (values.length === 0) {
       this.conditions.push('FALSE');
@@ -137,25 +139,25 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema> e
   }
 
   // Convenience method for equality comparison
-  whereEquals<K extends ColumnNames<T>>(
+  whereEquals<K extends QualifiedColumn<T>>(
     column: K,
-    value: ColumnType<T, K>
+    value: QualifiedType<T, K>
   ): this {
     return this.where(column, '=', value);
   }
 
   // WHERE column IS NULL
-  whereNull<K extends ColumnNames<T>>(column: K): this {
+  whereNull<K extends QualifiedColumn<T>>(column: K): this {
     return (this.where as Function).call(this, column, 'IS NULL');
   }
 
   // WHERE column IS NOT NULL
-  whereNotNull<K extends ColumnNames<T>>(column: K): this {
+  whereNotNull<K extends QualifiedColumn<T>>(column: K): this {
     return (this.where as Function).call(this, column, 'IS NOT NULL');
   }
 
   // Add ordering with type-safe column names
-  orderBy<K extends ColumnNames<T>>(
+  orderBy<K extends QualifiedColumn<T>>(
     column: K,
     direction: 'ASC' | 'DESC' = 'ASC'
   ): this {
@@ -164,12 +166,12 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema> e
   }
 
   // ORDER BY column DESC: newest first (createdAt by default)
-  latest<K extends ColumnNames<T>>(column: K = 'createdAt' as K): this {
+  latest<K extends QualifiedColumn<T>>(column: K = 'createdAt' as K): this {
     return this.orderBy(column, 'DESC');
   }
 
   // ORDER BY column ASC: oldest first (createdAt by default)
-  oldest<K extends ColumnNames<T>>(column: K = 'createdAt' as K): this {
+  oldest<K extends QualifiedColumn<T>>(column: K = 'createdAt' as K): this {
     return this.orderBy(column, 'ASC');
   }
 
@@ -380,12 +382,13 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema> e
     return (await this.count()) > 0;
   }
 
-  // the values of one column
-  async pluck<K extends ColumnNames<T>>(column: K): Promise<T[K][]>
+  // the values of one column; 'orders.id' comes back under its column name, id
+  async pluck<K extends QualifiedColumn<T>>(column: K): Promise<QualifiedType<T, K>[]>
   {
     const rows = await this.select(column).get();
+    const key = column.slice(column.lastIndexOf('.') + 1) as keyof T;
 
-    return rows.map((row) => row[column]);
+    return rows.map((row) => row[key] as QualifiedType<T, K>);
   }
 
   // get only the first data

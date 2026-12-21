@@ -39,6 +39,7 @@ abstract class Captured<T extends object> extends BaseModel<T> {
   override createQuery() { return capture(super.createQuery(), this.seen, this.replies); }
   override updateQuery() { return capture(super.updateQuery(), this.seen, this.replies); }
   override deleteQuery() { return capture(super.deleteQuery(), this.seen, this.replies); }
+  override selectJoinQuery<S extends object>() { return capture(super.selectJoinQuery<S>(), this.seen, this.replies); }
 }
 
 class UserTable extends Captured<User> {
@@ -303,6 +304,94 @@ test("selectJoinQuery<Schema>() joins tables of the project's schema, on an opti
     orderTable.selectJoinQuery<Schema>().innerJoin("product", "userId", "id");
     // the joined row has both tables' columns
     orderTable.selectJoinQuery<Schema>().leftJoin("user", "userId", "id").select("total", "firstName", "email");
+  };
+  expect(typeChecks).toBeFunction();
+});
+
+test("a column can carry its table: 'orders.id' on a join", async () => {
+  interface Schema { user: User; order: Order }
+  const orderTable = new OrderTable().reply([], [{ id: 10 }, { id: 11 }]);
+  const join = () => {
+    const builder = orderTable.selectJoinQuery<Schema>().innerJoin("user", "userId", "id");
+    (builder as any).lakesOrm = (orderTable.fromQuery() as any).lakesOrm;
+    return builder;
+  };
+
+  await join()
+    .select("orders.id", "users.email")
+    .where("orders.id", ">", 3)
+    .whereIn("users.id", [1, 2])
+    .whereNotNull("users.createdAt")
+    .latest("orders.createdAt")
+    .get();
+  expect(orderTable.seen[0]).toEqual({
+    sql: "SELECT orders.id, users.email FROM orders INNER JOIN users ON orders.user_id = users.id"
+      + " WHERE orders.id > $1 AND users.created_at IS NOT NULL AND users.id IN ( $2 , $3 ) ORDER BY orders.created_at DESC",
+    params: [3, 1, 2],
+  });
+
+  // the column comes back under its own name
+  expect(await join().pluck("orders.id")).toEqual([10, 11]);
+  expect(orderTable.seen[1]?.sql).toBe("SELECT orders.id FROM orders INNER JOIN users ON orders.user_id = users.id");
+
+  // compile-time checks only (run tsc on this file): the function is never called
+  const typeChecks = () => {
+    // @ts-expect-error the value is typed by the column: id is a number
+    join().where("orders.id", "=", "3");
+    // @ts-expect-error not a column of either table
+    join().where("orders.nickname", "=", "J");
+    // @ts-expect-error not a column of either table
+    join().select("users.nickname");
+    const ids: Promise<(number | undefined)[]> = join().pluck("orders.id");
+  };
+  expect(typeChecks).toBeFunction();
+});
+
+test("join(), leftJoin(), rightJoin() and crossJoin() join another model, as in Eloquent", async () => {
+  interface Invoice { readonly id?: number; userId: number; amount: number }
+  class InvoiceTable extends Captured<Invoice> { constructor() { super("invoices"); } }
+  const userTable = new UserTable();
+  const orderTable = new OrderTable().reply([{ id: 10, email: "a@b.c" }]);
+
+  const rows = await orderTable.join(userTable, "orders.userId", "=", "users.id")
+    .select("orders.id", "users.email")
+    .where("total", ">", 100)
+    .get();
+  expect(rows as unknown).toEqual([{ id: 10, email: "a@b.c" }]);
+  expect(orderTable.seen[0]).toEqual({
+    sql: "SELECT orders.id, users.email FROM orders INNER JOIN users ON orders.user_id = users.id WHERE total > $1",
+    params: [100],
+  });
+
+  const sqlOf = (builder: { build(): { sql: string } }) => sql(builder.build().sql);
+
+  // bare columns get their table, the operator defaults to =, and the model's class works too
+  expect(sqlOf(orderTable.join(UserTable, "userId", "id")))
+    .toBe("SELECT *, orders.* FROM orders INNER JOIN users ON orders.user_id = users.id");
+  expect(sqlOf(userTable.leftJoin(orderTable, "id", "userId").whereNull("orders.id")))
+    .toBe("SELECT *, users.* FROM users LEFT JOIN orders ON users.id = orders.user_id WHERE orders.id IS NULL");
+  expect(sqlOf(orderTable.rightJoin(userTable, "userId", "!=", "id")))
+    .toBe("SELECT *, orders.* FROM orders RIGHT JOIN users ON orders.user_id != users.id");
+  expect(sqlOf(orderTable.crossJoin(userTable)))
+    .toBe("SELECT *, orders.* FROM orders CROSS JOIN users");
+
+  // joins chain: the next one can start from a column of a table joined before
+  expect(sqlOf(orderTable.join(userTable, "userId", "id").leftJoin(new InvoiceTable(), "users.id", "userId")))
+    .toBe("SELECT *, orders.* FROM orders INNER JOIN users ON orders.user_id = users.id LEFT JOIN invoices ON users.id = invoices.user_id");
+
+  // compile-time checks only (run tsc on this file): the function is never called
+  const typeChecks = () => {
+    // @ts-expect-error total is a number, email a string: they can't be joined
+    orderTable.join(userTable, "total", "email");
+    // @ts-expect-error not a column of orders
+    orderTable.join(userTable, "orders.nickname", "=", "users.id");
+    // @ts-expect-error not a column of users
+    orderTable.join(userTable, "userId", "=", "users.userId");
+    // @ts-expect-error not a join operator
+    orderTable.join(userTable, "userId", "LIKE", "id");
+    // the joined row has both tables' columns; after a left join the joined ones can be null
+    orderTable.join(userTable, "userId", "id").select("total", "email", "users.firstName");
+    const totals: Promise<(number | null)[]> = userTable.leftJoin(orderTable, "id", "userId").pluck("total");
   };
   expect(typeChecks).toBeFunction();
 });
