@@ -34,7 +34,9 @@ export class Database {
 
     private connectionString?: string;
 
-
+    // one cipher per key: deriving the key is slow, so it is done once
+    private static ciphers = new Map<string, CryptoAes256C>();
+    private static warnings = new Set<string>();
 
     constructor() {
         // database driver
@@ -240,10 +242,6 @@ export class Database {
 
         return rows;
     }
-
-    // one cipher per key: deriving the key is slow, so it is done once
-    private static ciphers = new Map<string, CryptoAes256C>();
-    private static warnings = new Set<string>();
 
     protected cipher(): CryptoAes256C
     {
