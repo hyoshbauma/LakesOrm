@@ -1,5 +1,6 @@
 // table.ts
 import { BaseModel } from "./model";
+import { RawQueryBuilder } from "../builder/query-raw";
 import type { ColumnNames } from "../types/type-db";
 
 /** What a model class would declare, for a table queried without one. */
@@ -37,9 +38,26 @@ export class Table<T extends object = Record<string, any>> extends BaseModel<T> 
  *   await DB.table('sessions').where('expiresAt', '<', new Date()).delete();
  *
  * Without an interface, any column name is accepted and rows are Record<string, any>.
+ * DB.rawQuery(sql, params) runs SQL written by hand.
  */
 export const DB = {
   table<T extends object = Record<string, any>>(name: string, options?: TableOptions<T>): Table<T> {
     return new Table<T>(name, options);
+  },
+
+  /**
+   * Run SQL written by hand and return its rows, with camelCase keys:
+   *
+   *   const totals = await DB.rawQuery<{ userId: number; spent: number }>(
+   *     'SELECT user_id, SUM(price) AS spent FROM orders WHERE status = $1 GROUP BY user_id',
+   *     ['paid'],
+   *   );
+   *
+   * Put values in `params` ($1, $2, ...), never into the SQL string: a value written into
+   * the SQL can change what it does (SQL injection); a parameter cannot.
+   * A statement without RETURNING (UPDATE, DELETE, CREATE ...) gives [].
+   */
+  rawQuery<T = Record<string, any>>(sql: string, params: unknown[] = []): Promise<T[]> {
+    return new RawQueryBuilder().run<T>(sql, params);
   },
 };
