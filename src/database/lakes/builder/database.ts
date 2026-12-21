@@ -29,6 +29,9 @@ export class Database {
     // id columns stored encrypted and still searchable: the id, and foreign keys that point at one
     protected encryptedIds: string[] = [];
 
+    // whether an update sets updated_at = NOW(): models do, DB.table() only when asked
+    protected touchesUpdatedAt: boolean = true;
+
     // one pool per DATABASE_URL, shared by every builder that uses it
     private static pools = new Map<string | undefined, Pool>();
 
@@ -319,6 +322,12 @@ export class Database {
         return this.cipher().encrypt(value);
     }
 
+
+    public withTimestamps(on: boolean): this
+    {
+        this.touchesUpdatedAt = on;
+        return this;
+    }
 
     public withEncryptedIds(columns: string[]): this
     {

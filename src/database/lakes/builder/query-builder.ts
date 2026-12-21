@@ -5,10 +5,12 @@ import { CryptoAes256C } from "../tools/crypto";
 import type { CamelizeKeys } from "../types/type-case";
 import type { ColumnNames, ColumnType, JSONValue, Operator, QualifiedColumn, QualifiedType, Selected, SelectedTypes, ValueOperator } from "../types/type-db";
 import { Database } from "./database";
+import { ColumnRef, type UpdateValues } from "./column-ref";
 
 // The main query builder class
 // T is the current table type, S is the full schema
-export class QueryBuilder<T extends object, S extends object = DatabaseSchema> extends Database {
+// O is the row type of the table itself, what update() writes: T until joins add other tables' columns
+export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O extends object = T> extends Database {
   protected tableName: string;
   private selectedColumns: string[] = [];
   private whereConditions: WhereCondition[] = [];
@@ -234,6 +236,94 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema> e
   // the values of the WHERE placeholders
   protected whereValues(): unknown[] {
     return this.params.filter(p => p !== undefined);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Writes on the rows the query matches
+  // ---------------------------------------------------------------------------
+
+  // the tables a write goes through and the conditions that tie them to this table: none without joins
+  protected writeJoins(_statement: 'update' | 'delete'): { tables: string[]; conditions: string[] } {
+    return { tables: [], conditions: [] };
+  }
+
+  // a bare column belongs to `table`: userId -> orders.user_id
+  protected qualify(column: string, table: string): string {
+    const snake = this.camelToSnakeCase(column);
+
+    return snake.includes('.') ? snake : `${table}.${snake}`;
+  }
+
+  /**
+   * UPDATE the rows this query matches and return them:
+   * `DB.table<User>('users').where('id', 1).update({ role: 'admin' })`.
+   * Values are sent as parameters; `column('users.credit')` copies a column instead.
+   * Without where(), every row of the table is updated.
+   */
+  async update(values: UpdateValues<O, T>): Promise<O[]> {
+    const rows = await this.execute<O>(this.buildUpdate(values as Record<string, unknown>));
+
+    return this.camelizeKeys(rows) as O[];
+  }
+
+  /** The SQL and parameters update() runs. */
+  buildUpdate(values: Record<string, unknown>): BuiltQuery {
+    const through = this.writeJoins('update');
+    const params = [...this.whereValues()];
+    const plain: Record<string, unknown> = {};
+    const sets: string[] = [];
+
+    for (const [key, value] of Object.entries(values)) {
+      if (value === undefined) continue;
+      if (value instanceof ColumnRef) {
+        sets.push(`${this.camelToSnakeCase(key)} = ${this.qualify(value.name, this.tableName)}`);
+      } else {
+        plain[key] = value;
+      }
+    }
+
+    // encrypted columns and ids are encrypted as in any other write
+    for (const [column, value] of Object.entries(this.convertKeysToSnakeCase(plain))) {
+      params.push(value);
+      sets.push(`${column} = $${params.length}`);
+    }
+
+    if (sets.length === 0) {
+      throw new Error("LakesORM: update() needs at least one column to set");
+    }
+    if (this.touchesUpdatedAt && !('updatedAt' in values)) sets.push('updated_at = NOW()');
+
+    const conditions = [...through.conditions, ...[this.whereConditionsSql()].filter(Boolean)];
+
+    let sql = `UPDATE ${this.tableName} SET ${sets.join(', ')}`;
+    if (through.tables.length > 0) sql += ` FROM ${through.tables.join(', ')}`;
+    if (conditions.length > 0) sql += ` WHERE ${conditions.join(' AND ')}`;
+
+    return { sql: `${sql} RETURNING ${this.tableName}.*`, params };
+  }
+
+  /**
+   * DELETE the rows this query matches and return how many went:
+   * `DB.table('sessions').where('userId', 1).delete()`.
+   * Without where(), every row of the table is deleted.
+   */
+  async delete(): Promise<number> {
+    const query = this.buildDelete();
+    const result: { rowCount?: number | null } = await this.lakesOrm.db.query(query.sql, query.params);
+
+    return result.rowCount ?? 0;
+  }
+
+  /** The SQL and parameters delete() runs. */
+  buildDelete(): BuiltQuery {
+    const through = this.writeJoins('delete');
+    const conditions = [...through.conditions, ...[this.whereConditionsSql()].filter(Boolean)];
+
+    let sql = `DELETE FROM ${this.tableName}`;
+    if (through.tables.length > 0) sql += ` USING ${through.tables.join(', ')}`;
+    if (conditions.length > 0) sql += ` WHERE ${conditions.join(' AND ')}`;
+
+    return { sql, params: this.whereValues() };
   }
 
   // Build the final SQL query

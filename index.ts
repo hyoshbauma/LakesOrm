@@ -18,4 +18,5 @@ export * from './src/database/lakes/lake.command.ts';
 export * from './src/database/database.service.ts';
 export * from './src/database/database.provider';
 export * from './src/database/lakes/builder/column-ref.ts';
+export * from './src/database/lakes/models/table.ts';
 export type { JoinUpdate } from './src/database/lakes/builder/query-joins.ts';

@@ -898,6 +898,73 @@ Good to know:
 
 The earlier methods still work: `find('email', value)`, `findWhere`, `getAll`, `fromQuery()`, `fromWithBuilder().withOnly(...)` and the other query builders. `insertSelectQuery()` and `updateSelectQuery()` are deprecated: use `insertUsing()` and `update()` on a join.
 
+## Queries without a model
+
+`DB.table()` queries a table without writing a model class. It has the same queries as a model (`find`, `where`, `join`, `create`, `insert`, `insertUsing`, `paginate`, ...). Pass the row's interface to type the columns and values; without one, any column name is accepted and rows are `Record<string, any>`.
+
+```typescript
+import { DB } from '@blm/lakesorm';
+import type { User } from './src/database/lakes/tables/user';
+
+const users = DB.table<User>('users');
+
+const does = await users.where('lastName', 'Doe').orderBy('firstName').get();
+// SELECT * FROM users WHERE last_name = $1 ORDER BY first_name ASC
+// params: ['Doe']
+
+const john = await users.find(1);                        // by primary key, or null
+await users.create({ firstName: 'John', lastName: 'Doe', email: 'john@doe.com' });
+
+// update or delete the rows a query matches
+const renamed = await users.whereNull('deletedAt').where('email', 'john@doe.com').update({ lastName: 'Smith' });
+// UPDATE users SET last_name = $2 WHERE deleted_at IS NULL AND email = $1 RETURNING users.*
+// params: ['john@doe.com', 'Smith']   -> the updated rows
+
+const removed = await DB.table('sessions').where('expiresAt', '<', new Date()).delete();
+// DELETE FROM sessions WHERE expires_at < $1   -> the number of rows deleted
+
+// without an interface: any column, rows are Record<string, any>
+const errors = await DB.table('logs').where('level', 'error').latest().take(50).get();
+
+// a model can join a table it has no model for
+await orderTable.join(DB.table<User>('users'), 'userId', 'id').select('orders.id', 'users.email').get();
+
+users.where('nickname', 'x');           // compile error: not a column of User
+users.where('id', 1).update({ id: 2 }); // compile error: id is readonly
+```
+
+Options, for what a model class would declare:
+
+| Option | Default | What it does |
+|---|---|---|
+| `primaryKey` | `'id'` | The column `find()`, `update(id, ...)` and `destroy()` use. |
+| `encryptedColumns` | `[]` | Columns stored encrypted, as on a model. |
+| `encryptedIds` | `[]` | Id columns stored encrypted (needs `APP_KEY`). |
+| `timestamps` | `false` | Whether updates set `updated_at = NOW()`. Off by default, since the table may have no such column; models always set it. |
+
+```typescript
+const accounts = DB.table<Account>('accounts', { primaryKey: 'email', timestamps: true });
+await accounts.where('id', 1).update({ lastName: 'Smith' });
+// UPDATE accounts SET last_name = $2, updated_at = NOW() WHERE id = $1 RETURNING accounts.*
+```
+
+`update()` and `delete()` work on model queries too, after `where()` or a `join()`:
+
+```typescript
+await orderTable.where('status', 'cancelled').update({ status: 'archived' });
+// UPDATE orders SET status = $2, updated_at = NOW() WHERE status = $1 RETURNING orders.*
+
+await orderTable.where('status', 'archived').delete();
+// DELETE FROM orders WHERE status = $1
+
+await orderTable.join(userTable, 'userId', 'id').whereNotNull('users.deletedAt').delete();
+// DELETE FROM orders USING users WHERE orders.user_id = users.id AND users.deleted_at IS NOT NULL
+```
+
+- `update()` returns the updated rows, `delete()` the number of rows deleted.
+- Without `where()`, they update or delete every row of the table, as the SQL would.
+- Through a join they work after `join()` and `crossJoin()`, and throw after `leftJoin()` / `rightJoin()`.
+
 ## Encrypted ids
 
 A model can ask for its id to be stored encrypted. The database then only ever holds ciphertext, while your code keeps working with the real id. `APP_KEY` must be set (32 random bytes, base64-encoded): encrypted ids never use the built-in key, which is public.

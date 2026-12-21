@@ -208,7 +208,7 @@ export class UpdateBuilder<T> extends Database {
       return `${this.camelToSnakeCase(c.column)} ${c.operator} $${paramIndex++}`;
     });
 
-    let sql = `UPDATE ${this.tableName} SET ${setClauses.join(', ')} , updated_at = NOW() `;
+    let sql = `UPDATE ${this.tableName} SET ${setClauses.join(', ')}${this.touchesUpdatedAt ? ' , updated_at = NOW() ' : ' '}`;
     if (whereClauses.length > 0) {
       sql += ` WHERE ${whereClauses.join(' AND ')}`;
     }
@@ -315,8 +315,8 @@ export class UpsertQueryBuilder<T> extends Database{
       ? this.updateColumns.map((col) => String(col))
       : insertKeys.map((col) => this.camelToSnakeCase(col)).filter((col) => col !== 'id'); // default fallback update all
     const updateList = [
-      ...updateColumns.filter((col) => col !== 'updated_at').map((col) => `${col} = EXCLUDED.${col}`),
-      'updated_at = NOW()',
+      ...updateColumns.filter((col) => !this.touchesUpdatedAt || col !== 'updated_at').map((col) => `${col} = EXCLUDED.${col}`),
+      ...(this.touchesUpdatedAt ? ['updated_at = NOW()'] : []),
     ].join(", ");
 
     const query : string = `
