@@ -745,11 +745,26 @@ await orderTable.join(userTable, 'userId', 'id').leftJoin(invoiceTable, 'users.i
 orderTable.join(userTable, 'status', 'id');   // compile error: status is a string, id a number
 ```
 
-- Operators: `=`, `!=`, `<`, `>`, `<=`, `>=`.
+Join methods, on the model (`orderTable.join(...)`) and on a query that already joins, to chain:
+
+| Method | SQL | Row type |
+|---|---|---|
+| `join(model, first, operator, second)`<br>`join(model, first, second)` | `INNER JOIN users ON orders.user_id = users.id`: only the rows that match on both sides | `Order & User` |
+| `leftJoin(model, first, operator, second)`<br>`leftJoin(model, first, second)` | `LEFT JOIN`: every row of the queried table, with the joined columns or null | `Order & Nullable<User>` |
+| `rightJoin(model, first, operator, second)`<br>`rightJoin(model, first, second)` | `RIGHT JOIN`: every row of the joined table, with the queried table's columns or null | `Nullable<Order> & User` |
+| `crossJoin(model)` | `CROSS JOIN users`: every row with every joined row; no `ON` | `Order & User` |
+| `selectJoinQuery<DatabaseSchema>()`<br>`.innerJoin(key, left, right)`<br>`.leftJoin(key, left, right)` | The earlier form: the joined table by its schema key (`'user'` gives `users`), always `=` | As `join` / `leftJoin` |
+
+| Argument | What it is |
+|---|---|
+| `model` | The model to join: an instance (`userTable`) or its class (`UserTable`). Its table name goes in the SQL, its interface types the joined columns. |
+| `first` | A column of the rows so far: the queried table, or a table joined before (`'users.id'`). A bare name (`'userId'`) gets the queried table in front: `orders.user_id`. |
+| `operator` | `=`, `!=`, `<`, `>`, `<=` or `>=`. Left out, it is `=`. |
+| `second` | A column of the joined model, with the same type as `first` (optional and null don't count). A bare name (`'id'`) gets the joined table in front: `users.id`. |
+
 - Columns both tables have (`id`, `createdAt`, `updatedAt`) are ambiguous on a join: write them with their table (`'orders.id'`, `'users.email'`) in `select`, `where`, `whereIn`, `whereNull`, `orderBy`, `latest`, `oldest` and `pluck`. The column is checked and types the value; the table part is not checked, so a misspelt table only fails in the database.
 - With `SELECT *`, both tables' columns end up in one flat row; where both have a column, the queried table's value is kept.
 - Encrypted columns of the joined table come back encrypted: only the queried table's are decrypted. Use `with()` to load such rows through their own model.
-- The earlier form still works: `orderTable.selectJoinQuery<DatabaseSchema>().innerJoin('user', 'userId', 'id')`, with your project's `DatabaseSchema`.
 
 Inserting, updating and deleting. The attributes are typed by the model's interface (`BaseModel<User>`):
 
