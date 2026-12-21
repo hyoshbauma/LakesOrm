@@ -590,6 +590,138 @@ consol.log(insertSelect)
 }
 ```
 
+## Eloquent-style models
+
+`BaseModel` follows Laravel's Eloquent. Models are singletons, so Eloquent's static calls become calls on the model instance: `User::find(1)` is `userTable.find(1)`.
+
+```typescript
+// src/database/lakes/tables/user.ts
+
+@Singleton
+@Injectable()
+export class UserTable extends BaseModel<User> {
+
+  protected override tableName = 'users';
+  // the primary key column ('id' by default)
+  protected override primaryKey: ColumnNames<User> = 'id';
+
+  constructor() {
+    super('users');
+  }
+
+  // relationships: name the related model and the foreign key
+  orders() {
+    return this.hasMany(OrderTable, 'userId');        // orders.user_id = users.id
+  }
+
+  profile() {
+    return this.hasOne(ProfileTable, 'userId');       // one row instead of a list
+  }
+}
+
+export class OrderTable extends BaseModel<Order> {
+  // ...
+  user() {
+    return this.belongsTo(UserTable, 'userId');       // orders.user_id = users.id
+  }
+}
+```
+
+Retrieving rows:
+
+```typescript
+const userTable = new UserTable();
+
+await userTable.all();                                  // User::all()
+await userTable.find(1);                                // User::find(1)           -> row or null
+await userTable.find(1, ['id', 'email']);               // only these columns
+await userTable.findOrFail(1);                          // throws an Error when there is no row
+await userTable.findMany([1, 2, 3]);                    // User::findMany([...])
+await userTable.first();                                // User::first()
+await userTable.firstWhere('email', 'john@doe.com');    // User::firstWhere(...)
+await userTable.count();                                // User::count()
+await userTable.pluck('email');                         // ['john@doe.com', ...]
+
+// where(column, value) means where(column, '=', value)
+await userTable.where('role', 'admin')
+  .where('age', '>', 18)
+  .whereNull('deletedAt')
+  .latest()                                             // ORDER BY created_at DESC
+  .take(10)
+  .get();
+
+await userTable.where('role', 'admin').first();
+await userTable.where('role', 'admin').firstOrFail();
+await userTable.where('role', 'admin').exists();
+
+// one page and the total: { data, total, perPage, currentPage, lastPage }
+await userTable.paginate(15, 2);
+await userTable.paginate(15, 2, userTable.where('role', 'admin'));
+```
+
+Inserting, updating and deleting. The attributes are typed by the model's interface (`BaseModel<User>`):
+
+- `create()` takes a whole `User`: every attribute the interface requires must be given.
+- `update()` takes any of its attributes except the `readonly` ones (`readonly id?`).
+- `firstOrCreate()` / `updateOrCreate()` take the attributes to search on, then the rest of a `User`, so the row they may create is complete. The second argument can be left out when the first one already holds every required attribute.
+
+```typescript
+// with: interface User { readonly id?: number; firstName: string; lastName: string; email: string; createdAt?: Date }
+
+await userTable.create({ firstName: 'John', lastName: 'Doe', email: 'john@doe.com' });   // returns the new row
+await userTable.update(1, { firstName: 'Jane' });                        // returns the updated row, or null
+await userTable.destroy(1);                                              // or destroy([1, 2, 3]); returns the count
+
+await userTable.firstOrCreate({ email: 'john@doe.com' }, { firstName: 'John', lastName: 'Doe' });
+await userTable.updateOrCreate({ email: 'john@doe.com' }, { firstName: 'Jane', lastName: 'Doe' });
+
+await userTable.create({ email: 'john@doe.com' });       // compile error: firstName and lastName are missing
+await userTable.update(1, { id: 2 });                     // compile error: id is readonly
+```
+
+`updateOrCreate` reads, then writes, as Eloquent does. When two requests can race, use `upsert()` on a unique column instead.
+
+Eager loading relationships: pass a model's relationship method to `with()` or `withOnly()`. The relation can come from either side of the link:
+
+```typescript
+// each order with its user: the relation is declared on the user's side
+const order = await orderTable.withOnly(userTable.orders()).where('id', 1).first();
+// order.user -> User | undefined
+
+// each user with their orders: the relation is declared on the order's side
+const johnWithOrders = await userTable.with(orderTable.user()).where('id', 1).first();
+// johnWithOrders.orders -> Order[]
+
+// from the model's own side, it loads as declared
+const users = await userTable.with(userTable.orders(), userTable.profile()).get();
+// users[0].orders  -> Order[]
+// users[0].profile -> Profile | undefined
+```
+
+One related row is attached under the related model's name (`UserTable` -> `user`), several under its table name (`orders`). The `where` applies to the table being queried.
+
+Relations are typed by the two table interfaces: `userTable.orders()` is a `Relation<User, Order>` (declared on `User`, pointing at `Order`), and `orderTable.user()` a `Relation<Order, User>`. `with()` / `withOnly()` only accept a relation in which the queried table's interface is one of the two, so a relation between two other tables does not compile:
+
+```typescript
+import type { Relation } from "@blm/lakesorm";
+
+// the return type can be written out, or left to inference
+orders(): Relation<User, Order> {
+  return this.hasMany(OrderTable, 'userId');
+}
+
+orderTable.with(invoiceTable.user());   // compile error: Relation<Invoice, User> does not involve Order
+```
+
+Differences from Eloquent:
+
+- Rows are plain objects, not model instances: update a row with `userTable.update(id, {...})` instead of `$user->save()`.
+- There is no `fillable` or `guarded`: the model's interface lists its attributes, and `create()` / `update()` set every attribute they are given. Pick the fields from user input yourself before passing them.
+- Relationships need the foreign key; it is not guessed from the class name.
+- `hidden` is not applied to results yet.
+
+The earlier methods still work: `find('email', value)`, `findWhere`, `getAll`, `fromQuery()`, `fromWithBuilder().withOnly(...)` and the other query builders.
+
 ## Encrypted ids
 
 A model can ask for its id to be stored encrypted. The database then only ever holds ciphertext, while your code keeps working with the real id. `APP_KEY` must be set (32 random bytes, base64-encoded): encrypted ids never use the built-in key, which is public.

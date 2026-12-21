@@ -3,17 +3,64 @@ import { QueryBuilder } from "../builder/query-builder";
 import { JoinableQueryBuilder } from "../builder/query-joins";
 import { QueryWithBuilder } from "../builder/query-relationship";
 import { AlterTableBuilder, CreateTableBuilder, DeleteTableBuilder } from "../builder/query-structure";
+import type { Relation, RelationOf } from "../interfaces/belongto";
 import type { DatabaseSchema } from "../interfaces/schema";
-import type { ColumnNames, ColumnType } from "../types/type-db";
+import type { ColumnNames, ColumnType, ValueOperator } from "../types/type-db";
+/** A primary key value. */
+export type ModelKey = string | number;
+
+type IfEquals<X, Y, A, B = never> = (<G>() => G extends X ? 1 : 2) extends (<G>() => G extends Y ? 1 : 2) ? A : B;
+
+/** The columns of T that are not readonly. */
+export type WritableKeys<T> = {
+  [K in keyof T]-?: IfEquals<{ [Q in K]: T[K] }, { -readonly [Q in K]: T[K] }, K>
+}[keyof T];
+
+/** T without its readonly columns (the id, usually): what update() may change. */
+export type Writable<T> = Pick<T, WritableKeys<T>>;
+
+/**
+ * The rest of a T once `A` is known: what firstOrCreate() / updateOrCreate()
+ * need besides the attributes they search on, so a created row is a whole T.
+ * Optional when `A` already holds every required attribute.
+ */
+export type RestOf<T, A, Without extends PropertyKey = never> =
+  {} extends Omit<T, keyof A | Without> ? [values?: Omit<T, keyof A | Without>] : [values: Omit<T, keyof A | Without>];
+
+/** The readonly columns of T. */
+export type ReadonlyKeys<T> = Exclude<keyof T, WritableKeys<T>>;
+
+/**
+ * A related model: an instance, or its class (as Eloquent takes `Order::class`).
+ * Matched on fromQuery() alone, so the row type R is inferred without walking
+ * the whole model.
+ */
+type ModelLike<R extends object> = { fromQuery(): QueryBuilder<R> };
+export type RelatedModel<R extends object> = ModelLike<R> | (new () => ModelLike<R>);
+
+/** One page of rows, as returned by paginate(). */
+export interface Paginated<T> {
+  data: T[];
+  total: number;
+  perPage: number;
+  currentPage: number;
+  lastPage: number;
+}
 
 
 /**
- * Base class of every table model. A model names its table and which columns
- * are encrypted, and hands out query builders already configured for it.
+ * Base class of every table model, modelled on Laravel's Eloquent.
+ *
+ * A model names its table, its primary key, which columns are encrypted and
+ * the interface T lists its attributes. It hands out query builders already configured
+ * for it. Models are singletons, so the Eloquent static calls become calls on
+ * the instance: `User::find(1)` is `userTable.find(1)`.
  */
 export abstract class BaseModel<T extends object = DatabaseSchema> {
 
   protected tableName: string;
+  // the primary key column (Eloquent's $primaryKey)
+  protected primaryKey: ColumnNames<T> = 'id' as ColumnNames<T>;
   // columns to encrypt
   protected encryptedColumns: ColumnNames<T>[] = [];
   // columns to hide
@@ -99,17 +146,241 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
   }
 
   // ---------------------------------------------------------------------------
-  // Shortcuts
+  // Eloquent: starting a query
   // ---------------------------------------------------------------------------
 
-  /** Insert one row and return it. */
-  async create(instance: T): Promise<T | null> {
-    return await this.createQuery().values(instance).save<T>() as T | null;
+  /** A new query on the table: `User::query()`. */
+  query(): QueryBuilder<T> {
+    return this.fromQuery();
+  }
+
+  /** `User::select('id', 'name')` */
+  select<K extends ColumnNames<T>>(...columns: K[]): QueryBuilder<T> {
+    return this.query().select(...columns);
+  }
+
+  /** `User::where('status', 'active')` or `User::where('age', '>', 18)` */
+  where<K extends ColumnNames<T>>(column: K, value: ColumnType<T, K>): QueryBuilder<T>;
+  where<K extends ColumnNames<T>>(column: K, operator: ValueOperator, value: ColumnType<T, K>): QueryBuilder<T>;
+  where(...args: unknown[]): QueryBuilder<T> {
+    const builder = this.query();
+    return (builder.where as Function).apply(builder, args);
+  }
+
+  /** `User::whereIn('id', [1, 2, 3])` */
+  whereIn<K extends ColumnNames<T>>(column: K, values: ColumnType<T, K>[]): QueryBuilder<T> {
+    return this.query().whereIn(column, values);
+  }
+
+  /** `User::whereNull('deletedAt')` */
+  whereNull<K extends ColumnNames<T>>(column: K): QueryBuilder<T> {
+    return this.query().whereNull(column);
+  }
+
+  /** `User::whereNotNull('emailVerifiedAt')` */
+  whereNotNull<K extends ColumnNames<T>>(column: K): QueryBuilder<T> {
+    return this.query().whereNotNull(column);
+  }
+
+  /** `User::orderBy('name')` */
+  orderBy<K extends ColumnNames<T>>(column: K, direction: 'ASC' | 'DESC' = 'ASC'): QueryBuilder<T> {
+    return this.query().orderBy(column, direction);
+  }
+
+  /** `User::latest()`: newest first, on createdAt unless another column is given. */
+  latest<K extends ColumnNames<T>>(column?: K): QueryBuilder<T> {
+    return this.query().latest(column);
+  }
+
+  /** `User::oldest()`: oldest first, on createdAt unless another column is given. */
+  oldest<K extends ColumnNames<T>>(column?: K): QueryBuilder<T> {
+    return this.query().oldest(column);
+  }
+
+  /**
+   * Eager load relations, given by a model's relationship method. The relation
+   * can come from either side of the link:
+   *
+   *   userTable.with(orderTable.user())     // each user gets `orders`: the orders that belong to them
+   *   userTable.with(userTable.orders())    // the same, from the user's side
+   *   orderTable.with(userTable.orders())   // each order gets `user`
+   *
+   * One related row is attached under the related model's name (`user`),
+   * several under its table name (`orders`).
+   */
+  with(...relations: RelationOf<T>[]): QueryWithBuilder<T> {
+    const builder = this.fromWithBuilder();
+
+    for (const relation of relations) {
+      builder.withOnly(this.loadable(relation));
+    }
+
+    return builder;
+  }
+
+  /** Eager load one relation: `orderTable.withOnly(userTable.orders())`. See with(). */
+  withOnly(relation: RelationOf<T>): QueryWithBuilder<T> {
+    return this.with(relation);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Eloquent: retrieving rows
+  // ---------------------------------------------------------------------------
+
+  /** Every row: `User::all()`. Selects every column when `columns` is empty. */
+  async all(columns: ColumnNames<T>[] = []): Promise<T[]> {
+    return await this.getAll(columns);
+  }
+
+  /**
+   * The row with this primary key, or null: `User::find(1)`.
+   *
+   * The older form `find(field, value, columns?)` still works: it returns
+   * the first row where `field` equals `value`.
+   */
+  async find(id: ModelKey, columns?: ColumnNames<T>[]): Promise<T | null>;
+  async find<K extends ColumnNames<T>>(field: K, value: ColumnType<T, K>, columns?: ColumnNames<T>[]): Promise<T | null>;
+  async find(...args: unknown[]): Promise<T | null> {
+    // find(field, value, columns?): the second argument is a value, not a column list
+    if (args.length >= 2 && !Array.isArray(args[1])) {
+      const [field, value, columns = []] = args as [ColumnNames<T>, never, ColumnNames<T>[]?];
+      return await this.query().select(...columns).whereEquals(field, value).first();
+    }
+
+    const [id, columns = []] = args as [ModelKey, ColumnNames<T>[]?];
+    return await this.query().select(...columns).where(this.primaryKey, '=', id as never).first();
+  }
+
+  /** The row with this primary key, or an error when there is none: `User::findOrFail(1)`. */
+  async findOrFail(id: ModelKey, columns: ColumnNames<T>[] = []): Promise<T> {
+    const row = await this.find(id, columns);
+
+    if (row == null) {
+      throw new Error(`No query results for table [${this.tableName}] ${id}`);
+    }
+
+    return row;
+  }
+
+  /** The rows with these primary keys: `User::findMany([1, 2])`. */
+  async findMany(ids: ModelKey[], columns: ColumnNames<T>[] = []): Promise<T[]> {
+    if (ids.length === 0) return [];
+
+    return await this.query().select(...columns).whereIn(this.primaryKey, ids as never[]).get();
+  }
+
+  /** The first row, or null: `User::first()`. */
+  async first(columns: ColumnNames<T>[] = []): Promise<T | null> {
+    return await this.query().select(...columns).first();
+  }
+
+  /** The first row where `column` matches, or null: `User::firstWhere('email', $email)`. */
+  async firstWhere<K extends ColumnNames<T>>(column: K, value: ColumnType<T, K>): Promise<T | null>;
+  async firstWhere<K extends ColumnNames<T>>(column: K, operator: ValueOperator, value: ColumnType<T, K>): Promise<T | null>;
+  async firstWhere(...args: unknown[]): Promise<T | null> {
+    return await (this.where as Function).apply(this, args).first();
+  }
+
+  /** The number of rows: `User::count()`. */
+  async count(): Promise<number> {
+    return await this.query().count();
+  }
+
+  /** The values of one column: `User::pluck('email')`. */
+  async pluck<K extends ColumnNames<T>>(column: K): Promise<T[K][]> {
+    return await this.query().pluck(column);
+  }
+
+  /**
+   * One page of rows with the total: `User::paginate(15)`. Pass a query to
+   * paginate filtered rows: `userTable.paginate(15, 2, userTable.where('active', true))`.
+   */
+  async paginate(perPage: number = 15, page: number = 1, query: QueryBuilder<T> = this.query()): Promise<Paginated<T>> {
+    const currentPage = Math.max(page, 1);
+    const total = await query.count();
+    const data = total === 0 ? [] : await query.forPage(currentPage, perPage).get();
+
+    return {
+      data,
+      total,
+      perPage,
+      currentPage,
+      lastPage: Math.max(Math.ceil(total / perPage), 1),
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Eloquent: inserting, updating and deleting
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Insert one row and return it: `User::create([...])`. The attributes are
+   * the model's interface T: every attribute it requires must be given.
+   */
+  async create(attributes: T): Promise<T | null> {
+    return await this.createQuery().values(attributes).save<T>() as T | null;
   }
 
   /** Insert several rows and return them. */
   async insert(instances: T[]): Promise<T[]> {
     return await this.insertQuery().values(instances).save<T>() as T[];
+  }
+
+  /**
+   * Update the row with this primary key and return it, or null when there is
+   * no such row. Takes any of the interface's attributes but the readonly ones.
+   */
+  async update(id: ModelKey, attributes: Partial<Writable<T>>): Promise<T | null> {
+    const columns = Object.keys(attributes) as WritableKeys<T>[];
+
+    // nothing to set: the row is unchanged
+    if (columns.length === 0) return await this.find(id);
+
+    const builder = this.updateQuery();
+    for (const column of columns) {
+      builder.set(column, attributes[column] as T[typeof column]);
+    }
+
+    const rows = await builder.where(this.primaryKey, '=', id as never).save<T>();
+    return rows[0] ?? null;
+  }
+
+  /** Delete the rows with these primary keys and return how many went: `User::destroy([1, 2])`. */
+  async destroy(ids: ModelKey | ModelKey[]): Promise<number> {
+    const list = Array.isArray(ids) ? ids : [ids];
+
+    // never send a DELETE without a WHERE
+    if (list.length === 0) return 0;
+
+    return await this.deleteQuery().whereIn(this.primaryKey, list as never[]).save();
+  }
+
+  /**
+   * The first row matching `attributes`, or a new row made of `attributes`
+   * and `values`: `User::firstOrCreate(['email' => $email], ['name' => $name])`.
+   * `values` holds the attributes of T that `attributes` leaves out.
+   */
+  async firstOrCreate<A extends Partial<T>>(attributes: A, ...[values]: RestOf<T, A>): Promise<T | null> {
+    const row = await this.matching(attributes).first();
+
+    return row ?? await this.create({ ...attributes, ...values } as unknown as T);
+  }
+
+  /**
+   * Update the first row matching `attributes` with `values`, or create a row
+   * made of both: `User::updateOrCreate(['email' => $email], ['name' => $name])`.
+   * `values` holds the attributes of T that `attributes` leaves out, but not
+   * the readonly ones, since they also update a found row.
+   * Like Eloquent, it reads then writes; use upsert() when it must be atomic.
+   */
+  async updateOrCreate<A extends Partial<T>>(attributes: A, ...[values]: RestOf<T, A, ReadonlyKeys<T>>): Promise<T | null> {
+    const row = await this.matching(attributes).first();
+
+    if (row == null) return await this.create({ ...attributes, ...values } as unknown as T);
+
+    if (values == null || Object.keys(values).length === 0) return row;
+
+    return await this.update(row[this.primaryKey] as ModelKey, values as unknown as Partial<Writable<T>>);
   }
 
   /**
@@ -124,17 +395,52 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
       .save<T>();
   }
 
-  /** The first row where `field` equals `value`, or null. Selects every column when `fieldsToSelect` is empty. */
-  async find<K extends ColumnNames<T>>(field: K, value: ColumnType<T, K>, fieldsToSelect: ColumnNames<T>[] = []): Promise<T | null> {
-    return await this.fromQuery()
-      .select(...fieldsToSelect)
-      .whereEquals(field, value)
-      .find() as T | null;
+  // ---------------------------------------------------------------------------
+  // Eloquent: relationships
+  // ---------------------------------------------------------------------------
+
+  /**
+   * This row has many rows of `related`, whose `foreignKey` holds this row's
+   * `localKey` (the primary key by default):
+   *
+   *   orders() { return this.hasMany(OrderTable, 'userId'); }
+   */
+  protected hasMany<R extends object>(related: RelatedModel<R>, foreignKey: ColumnNames<R>, localKey: ColumnNames<T> = this.primaryKey): Relation<T, R> {
+    return { type: 'many', targetModel: this.resolve(related), foreignKey, tableKey: localKey, sourceModel: this };
   }
+
+  /** Like hasMany(), with one related row (or undefined) instead of a list. */
+  protected hasOne<R extends object>(related: RelatedModel<R>, foreignKey: ColumnNames<R>, localKey: ColumnNames<T> = this.primaryKey): Relation<T, R> {
+    return { type: 'one', targetModel: this.resolve(related), foreignKey, tableKey: localKey, sourceModel: this };
+  }
+
+  /**
+   * This row belongs to one row of `related`: this row's `foreignKey` holds
+   * the related row's `ownerKey` (its primary key by default):
+   *
+   *   user() { return this.belongsTo(UserTable, 'userId'); }
+   */
+  protected belongsTo<R extends object>(related: RelatedModel<R>, foreignKey: ColumnNames<T>, ownerKey?: ColumnNames<R>): Relation<T, R> {
+    const target = this.resolve(related);
+
+    return {
+      type: 'one',
+      targetModel: target,
+      // the related table is searched on its owner key, with this row's foreign key
+      foreignKey: ownerKey ?? target.primaryKey,
+      tableKey: foreignKey,
+      isInverse: true,
+      sourceModel: this,
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Shortcuts kept from earlier versions
+  // ---------------------------------------------------------------------------
 
   /** Every row where `field` equals `value`. Selects every column when `fieldsToSelect` is empty. */
   async findWhere<K extends ColumnNames<T>>(field: K, value: ColumnType<T, K>, fieldsToSelect: ColumnNames<T>[] = []): Promise<T[]> {
-    return await this.fromQuery()
+    return await this.query()
       .select(...fieldsToSelect)
       .whereEquals(field, value)
       .get();
@@ -142,8 +448,72 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
 
   /** Every row of the table. Selects every column when `fieldsToSelect` is empty. */
   async getAll(fieldsToSelect: ColumnNames<T>[] = []): Promise<T[]> {
-    return await this.fromQuery()
+    return await this.query()
       .select(...fieldsToSelect)
       .get();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Internals
+  // ---------------------------------------------------------------------------
+
+  /** A query for the rows whose columns equal `attributes` (null means IS NULL). */
+  private matching(attributes: Partial<T>): QueryBuilder<T> {
+    const builder = this.query();
+
+    for (const [column, value] of Object.entries(attributes)) {
+      if (value === null) builder.whereNull(column as ColumnNames<T>);
+      else builder.where(column as ColumnNames<T>, '=', value as never);
+    }
+
+    return builder;
+  }
+
+  /**
+   * The relation as this table loads it. A relation declared on this model
+   * loads its target as it is; one declared on the target's side is turned
+   * around, to load the model that declared it.
+   */
+  private loadable(relation: RelationOf<T>): Relation {
+    // a relation written by hand, without the model that declared it: used as it is
+    if (relation.sourceModel == null) return relation;
+
+    const source = relation.sourceModel as BaseModel<object>;
+    const target = relation.targetModel as BaseModel<object>;
+
+    if (source.tableName === this.tableName) {
+      return { ...relation, name: relation.name ?? this.relationKey(target, relation.type) };
+    }
+
+    if (target.tableName === this.tableName) {
+      // hasMany / hasOne seen from the related row: it belongs to one row;
+      // belongsTo seen from the owner: it has many rows
+      const type = relation.isInverse ? 'many' : 'one';
+
+      return {
+        type,
+        targetModel: source,
+        foreignKey: relation.tableKey ?? source.primaryKey,
+        tableKey: relation.foreignKey,
+        sourceModel: this,
+        name: this.relationKey(source, type),
+      };
+    }
+
+    throw new Error(`LakesORM: the relation between ${source.tableName} and ${target.tableName} does not involve ${this.tableName}`);
+  }
+
+  /** Where loaded rows go: one row under the model's name (UserTable -> user), several under its table name (order_items -> orderItems). */
+  private relationKey(model: BaseModel<object>, type: string): string {
+    if (type === 'one') {
+      const name = model.constructor.name.replace(/Table$/, '');
+      if (name) return name.charAt(0).toLowerCase() + name.slice(1);
+    }
+
+    return model.tableName.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase());
+  }
+
+  private resolve<R extends object>(related: RelatedModel<R>): BaseModel<R> {
+    return (typeof related === 'function' ? new related() : related) as BaseModel<R>;
   }
 }

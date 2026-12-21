@@ -115,7 +115,7 @@ test("find() selects only the requested fields", async () => {
   }
 
   await new Users().find("id", 1, ["id", "firstName"]);
-  expect(seen[0]?.sql).toBe("SELECT id, first_name FROM users WHERE id = $1");
+  expect(seen[0]?.sql).toBe("SELECT id, first_name FROM users WHERE id = $1 LIMIT 1");
 });
 
 test("the relationship builder's copy of where and whereIn behaves the same", () => {

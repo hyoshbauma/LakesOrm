@@ -56,13 +56,14 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
 
     const tableTwoRepository: any =  table.targetModel;
 
-    // related rows are attached under the table name: a second relation to the same table would replace the first
-    if (this.tablesRelations.includes(tableTwoRepository.tableName)) {
-      throw new Error(`withOnly() already loads ${tableTwoRepository.tableName}: one relation per related table`);
+    // related rows are attached under the relation's name, or else the table name: a second relation under the same key would replace the first
+    const key: string = table.name ?? tableTwoRepository.tableName;
+    if (this.tablesRelations.includes(key)) {
+      throw new Error(`withOnly() already loads ${key}: one relation per key`);
     }
 
-    // push the relation table
-    this.tablesRelations.push(tableTwoRepository.tableName)
+    // push the key the related rows are attached under
+    this.tablesRelations.push(key)
 
     // push the foreign key
     this.foreignKeys.push(table.foreignKey);
@@ -93,6 +94,11 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
   //   column: K,
   //   operator: NullOperator
   // ): this;
+  // where('status', 'paid') means where('status', '=', 'paid'), as in Eloquent
+  where<K extends ColumnNames<T>>(
+    column: K,
+    value: ColumnType<T, K>
+  ): this;
   where<K extends ColumnNames<T>>(
     column: K,
     operator: ValueOperator,
@@ -100,9 +106,13 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
   ): this;
   where<K extends ColumnNames<T>>(
     column: K,
-    operator: Operator,
-    value?: ColumnType<T, K>
+    operatorOrValue: unknown,
+    ...rest: unknown[]
   ): this {
+    const isNullCheck = operatorOrValue === 'IS NULL' || operatorOrValue === 'IS NOT NULL';
+    const operator = (rest.length === 0 && !isNullCheck ? '=' : operatorOrValue) as Operator;
+    const value = (rest.length === 0 ? (isNullCheck ? undefined : operatorOrValue) : rest[0]) as ColumnType<T, K>;
+
     // the placeholder this condition will use
     this.whereParams.push(this.params.length + 1);
     this.whereConditions.push({ column, operator, value });
@@ -280,6 +290,14 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
   }
 
   
+
+  // the first row with its relations, or null
+  async first(): Promise<any>
+  {
+    const rows = await this.limit(1).get();
+
+    return rows[0] ?? null;
+  }
 
   // get all the data from the query
   async get(): Promise<any>

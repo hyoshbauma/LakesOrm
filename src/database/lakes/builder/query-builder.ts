@@ -44,6 +44,11 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema> e
   //   column: K,
   //   operator: NullOperator
   // ): this;
+  // where('status', 'paid') means where('status', '=', 'paid'), as in Eloquent
+  where<K extends ColumnNames<T>>(
+    column: K,
+    value: ColumnType<T, K>
+  ): this;
   where<K extends ColumnNames<T>>(
     column: K,
     operator: ValueOperator,
@@ -52,9 +57,14 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema> e
   
   where<K extends ColumnNames<T>>(
     column: K,
-    operator: Operator,
-    value?: ColumnType<T, K>
+    operatorOrValue: unknown,
+    ...rest: unknown[]
   ): this {
+    // two arguments: an equality, unless the second one is IS NULL / IS NOT NULL (whereNull uses that)
+    const isNullCheck = operatorOrValue === 'IS NULL' || operatorOrValue === 'IS NOT NULL';
+    const operator = (rest.length === 0 && !isNullCheck ? '=' : operatorOrValue) as Operator;
+    const value = (rest.length === 0 ? (isNullCheck ? undefined : operatorOrValue) : rest[0]) as ColumnType<T, K>;
+
     // the placeholder this condition will use
     this.whereParams.push(this.params.length + 1);
     this.whereConditions.push({ column, operator, value });
@@ -134,6 +144,16 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema> e
     return this.where(column, '=', value);
   }
 
+  // WHERE column IS NULL
+  whereNull<K extends ColumnNames<T>>(column: K): this {
+    return (this.where as Function).call(this, column, 'IS NULL');
+  }
+
+  // WHERE column IS NOT NULL
+  whereNotNull<K extends ColumnNames<T>>(column: K): this {
+    return (this.where as Function).call(this, column, 'IS NOT NULL');
+  }
+
   // Add ordering with type-safe column names
   orderBy<K extends ColumnNames<T>>(
     column: K,
@@ -141,6 +161,16 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema> e
   ): this {
     this.orderByColumns.push({ column, direction });
     return this;
+  }
+
+  // ORDER BY column DESC: newest first (createdAt by default)
+  latest<K extends ColumnNames<T>>(column: K = 'createdAt' as K): this {
+    return this.orderBy(column, 'DESC');
+  }
+
+  // ORDER BY column ASC: oldest first (createdAt by default)
+  oldest<K extends ColumnNames<T>>(column: K = 'createdAt' as K): this {
+    return this.orderBy(column, 'ASC');
   }
 
   // Limit results
@@ -153,6 +183,20 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema> e
   offset(count: number): this {
     this.offsetValue = count;
     return this;
+  }
+
+  // Eloquent's names for limit and offset
+  take(count: number): this {
+    return this.limit(count);
+  }
+
+  skip(count: number): this {
+    return this.offset(count);
+  }
+
+  // LIMIT / OFFSET for one page, pages counted from 1
+  forPage(page: number, perPage: number = 15): this {
+    return this.limit(perPage).offset((Math.max(page, 1) - 1) * perPage);
   }
 
   // Build the final SQL query
@@ -310,6 +354,38 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema> e
     const data : T[]  = await this.camelizeList(await this.execute(query));
 
     return data;
+  }
+
+  // the first row, or null
+  async first(): Promise<T | null>
+  {
+    return await this.limit(1).find() as T | null;
+  }
+
+  // the first row, or an error when there is none
+  async firstOrFail(): Promise<T>
+  {
+    const row = await this.first();
+
+    if (row == null) {
+      throw new Error(`No query results for table [${this.tableName}]`);
+    }
+
+    return row;
+  }
+
+  // whether any row matches
+  async exists(): Promise<boolean>
+  {
+    return (await this.count()) > 0;
+  }
+
+  // the values of one column
+  async pluck<K extends ColumnNames<T>>(column: K): Promise<T[K][]>
+  {
+    const rows = await this.select(column).get();
+
+    return rows.map((row) => row[column]);
   }
 
   // get only the first data
