@@ -81,7 +81,7 @@ cd my-app
 
 7. Install the npm dependency from Verdaccio
 ```bash
-bun add  @blm/lakeorm
+bun add  @blm/lakesorm
 ```
 
 ## Key Environment Variables
@@ -144,7 +144,7 @@ To initialize the command layer, you need to configure the Lakecopy the code bel
 ```typescript
 // ctl.ts
 
-import { LakesCtlFacade, LakesServiceProvider, lakesOrmCtl } from '@blm/lakeorm';
+import { LakesCtlFacade, LakesServiceProvider, lakesOrmCtl } from '@blm/lakesorm';
 
 // Instantiate the ORM Provider
 const lakesProvider = new LakesServiceProvider();
@@ -473,7 +473,7 @@ Example of relationship
 
 // src/database/lakes/tables/user.ts
 
-import type { belongsTo } from "@blm/lakeorm";
+import type { belongsTo } from "@blm/lakesorm";
 
 /*
 * User Table 
