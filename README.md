@@ -719,36 +719,37 @@ await userTable.paginate(15, 2);
 await userTable.paginate(15, 2, userTable.where('role', 'admin'));
 ```
 
-Joins come from `selectJoinQuery()`. Pass your project's `DatabaseSchema` (generated in `src/database/lakes/interfaces/schema.ts`) so the joined table and its columns are typed. The table is named by its schema key (`'user'`); the ORM adds the s (`users`). The two join columns must exist and have the same type.
+Joins work like Eloquent's: `Order::join('users', 'orders.user_id', '=', 'users.id')` is `orderTable.join(userTable, 'orders.userId', '=', 'users.id')`. Instead of a table name you pass the model (or its class), which types the joined columns. The first column belongs to the table being queried, the second to the joined one; bare names get their table in front, and without an operator it is `=`. The two columns must have the same type.
 
 ```typescript
-import type { DatabaseSchema } from "../database/lakes/interfaces/schema";
-
 // INNER JOIN: orders with their user's columns in the same row
-const paid = await orderTable.selectJoinQuery<DatabaseSchema>()
-  .innerJoin('user', 'userId', 'id')            // orders.user_id = users.id
+const paid = await orderTable.join(userTable, 'orders.userId', '=', 'users.id')
+  .select('orders.id', 'orders.total', 'users.email')
   .where('status', 'paid')
-  .select('status', 'price', 'firstName', 'email')
+  .latest('orders.createdAt')
   .get();
-// SELECT status, price, first_name, email FROM orders INNER JOIN users ON orders.user_id = users.id WHERE status = $1
+// SELECT orders.id, orders.total, users.email FROM orders INNER JOIN users ON orders.user_id = users.id
+//   WHERE status = $1 ORDER BY orders.created_at DESC
+
+// short form: bare columns, '=' by default, the model's class
+await orderTable.join(UserTable, 'userId', 'id').get();
 
 // LEFT JOIN: every user, with the order's columns or null; here, the users without any order
-const noOrders = await userTable.selectJoinQuery<DatabaseSchema>()
-  .leftJoin('order', 'id', 'userId')            // users.id = orders.user_id
-  .whereNull('orders.id' as 'id')
-  .get();
+await userTable.leftJoin(orderTable, 'users.id', '=', 'orders.userId').whereNull('orders.id').get();
 
-// a column both tables have (id, createdAt, updatedAt) is written with its table
-await orderTable.selectJoinQuery<DatabaseSchema>()
-  .innerJoin('user', 'userId', 'id')
-  .where('orders.id' as 'id', '=', 3)
-  .orderBy('orders.createdAt' as 'createdAt', 'DESC')
-  .first();
+// RIGHT JOIN, CROSS JOIN, and chained joins
+await orderTable.rightJoin(userTable, 'userId', 'id').get();
+await orderTable.crossJoin(userTable).get();
+await orderTable.join(userTable, 'userId', 'id').leftJoin(invoiceTable, 'users.id', 'userId').get();
+
+orderTable.join(userTable, 'status', 'id');   // compile error: status is a string, id a number
 ```
 
-- Columns both tables have are ambiguous in `where`, `select` and `orderBy`: prefix them with the table. The column types don't accept a prefix yet, so cast it to the column (`'orders.id' as 'id'`). `latest()` / `oldest()` order on the bare `createdAt`, so use `orderBy` on a join.
+- Operators: `=`, `!=`, `<`, `>`, `<=`, `>=`.
+- Columns both tables have (`id`, `createdAt`, `updatedAt`) are ambiguous on a join: write them with their table (`'orders.id'`, `'users.email'`) in `select`, `where`, `whereIn`, `whereNull`, `orderBy`, `latest`, `oldest` and `pluck`. The column is checked and types the value; the table part is not checked, so a misspelt table only fails in the database.
 - With `SELECT *`, both tables' columns end up in one flat row; where both have a column, the queried table's value is kept.
 - Encrypted columns of the joined table come back encrypted: only the queried table's are decrypted. Use `with()` to load such rows through their own model.
+- The earlier form still works: `orderTable.selectJoinQuery<DatabaseSchema>().innerJoin('user', 'userId', 'id')`, with your project's `DatabaseSchema`.
 
 Inserting, updating and deleting. The attributes are typed by the model's interface (`BaseModel<User>`):
 

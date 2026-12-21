@@ -1,11 +1,11 @@
 import { CreateBuilder, DeleteQueryBuilder, InsertBuilder, InsertSelectBuilder, UpdateBuilder, UpdateSelectBuilder, UpsertQueryBuilder } from "../builder/query-mutations";
 import { QueryBuilder } from "../builder/query-builder";
-import { JoinableQueryBuilder } from "../builder/query-joins";
+import { JoinableQueryBuilder, type JoinColumn, type JoinOperator, type JoinTarget } from "../builder/query-joins";
 import { QueryWithBuilder } from "../builder/query-relationship";
 import { AlterTableBuilder, CreateTableBuilder, DeleteTableBuilder } from "../builder/query-structure";
 import type { Relation, RelationOf } from "../interfaces/belongto";
 import type { DatabaseSchema } from "../interfaces/schema";
-import type { ColumnNames, ColumnType, ValueOperator } from "../types/type-db";
+import type { ColumnNames, ColumnType, JoinedTables, Nullable, QualifiedColumn, QualifiedType, ValueOperator } from "../types/type-db";
 /** A primary key value. */
 export type ModelKey = string | number;
 
@@ -173,7 +173,7 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
 
   /** `User::whereIn('id', [1, 2, 3])` */
   whereIn<K extends ColumnNames<T>>(column: K, values: ColumnType<T, K>[]): QueryBuilder<T> {
-    return this.query().whereIn(column, values);
+    return this.query().whereIn(column, values as never[]);
   }
 
   /** `User::whereNull('deletedAt')` */
@@ -220,6 +220,40 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
     }
 
     return builder;
+  }
+
+  /**
+   * INNER JOIN another model's table, as Eloquent's join(): `Order::join('users', 'orders.user_id', '=', 'users.id')`
+   * is `orderTable.join(userTable, 'orders.userId', '=', 'users.id')`. `first` is a column of this
+   * table, `second` one of the joined table; bare names get their table in front, and the
+   * operator defaults to `=`: `orderTable.join(userTable, 'userId', 'id')`.
+   */
+  join<R extends object, K extends QualifiedColumn<T>>(related: JoinTarget<R>, first: K, second: JoinColumn<R, QualifiedType<T, K>>): JoinableQueryBuilder<JoinedTables<T, R>>;
+  join<R extends object, K extends QualifiedColumn<T>>(related: JoinTarget<R>, first: K, operator: JoinOperator, second: JoinColumn<R, QualifiedType<T, K>>): JoinableQueryBuilder<JoinedTables<T, R>>;
+  join(...args: unknown[]): unknown {
+    const builder = this.selectJoinQuery();
+    return (builder.join as Function).apply(builder, args);
+  }
+
+  /** LEFT JOIN: every row of this table, with the joined columns or null. See join(). */
+  leftJoin<R extends object, K extends QualifiedColumn<T>>(related: JoinTarget<R>, first: K, second: JoinColumn<R, QualifiedType<T, K>>): JoinableQueryBuilder<JoinedTables<T, Nullable<R>>>;
+  leftJoin<R extends object, K extends QualifiedColumn<T>>(related: JoinTarget<R>, first: K, operator: JoinOperator, second: JoinColumn<R, QualifiedType<T, K>>): JoinableQueryBuilder<JoinedTables<T, Nullable<R>>>;
+  leftJoin(...args: unknown[]): unknown {
+    const builder = this.selectJoinQuery();
+    return (builder.leftJoin as Function).apply(builder, args);
+  }
+
+  /** RIGHT JOIN: every row of the joined table, with this table's columns or null. See join(). */
+  rightJoin<R extends object, K extends QualifiedColumn<T>>(related: JoinTarget<R>, first: K, second: JoinColumn<R, QualifiedType<T, K>>): JoinableQueryBuilder<JoinedTables<Nullable<T>, R>>;
+  rightJoin<R extends object, K extends QualifiedColumn<T>>(related: JoinTarget<R>, first: K, operator: JoinOperator, second: JoinColumn<R, QualifiedType<T, K>>): JoinableQueryBuilder<JoinedTables<Nullable<T>, R>>;
+  rightJoin(...args: unknown[]): unknown {
+    const builder = this.selectJoinQuery();
+    return (builder.rightJoin as Function).apply(builder, args);
+  }
+
+  /** CROSS JOIN: every row of this table with every row of the joined one. */
+  crossJoin<R extends object>(related: JoinTarget<R>): JoinableQueryBuilder<JoinedTables<T, R>> {
+    return this.selectJoinQuery().crossJoin(related);
   }
 
   /** Eager load one relation: `orderTable.withOnly(userTable.orders())`. See with(). */
@@ -292,7 +326,7 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
 
   /** The values of one column: `User::pluck('email')`. */
   async pluck<K extends ColumnNames<T>>(column: K): Promise<T[K][]> {
-    return await this.query().pluck(column);
+    return await this.query().pluck(column) as T[K][];
   }
 
   /**
@@ -446,7 +480,7 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
   async findWhere<K extends ColumnNames<T>>(field: K, value: ColumnType<T, K>, fieldsToSelect: ColumnNames<T>[] = []): Promise<T[]> {
     return await this.query()
       .select(...fieldsToSelect)
-      .whereEquals(field, value)
+      .whereEquals(field, value as never)
       .get();
   }
 
