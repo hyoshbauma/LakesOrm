@@ -1,0 +1,283 @@
+import { expect, test } from "bun:test";
+import { BaseModel } from "../src/database/lakes/models/model";
+import type { Relation } from "../src/database/lakes/interfaces/belongto";
+
+process.env.DB_CONNECTION = "pgsql";
+
+// shaped like the interfaces the table template generates: a readonly, optional id
+interface User { readonly id?: number; firstName: string; email: string; role: string; deletedAt?: Date | null; createdAt?: Date }
+interface Order { readonly id?: number; userId: number; total: number }
+
+// collapse runs of whitespace so the assertions do not depend on spacing
+const sql = (text: string) => text.replace(/\s+/g, " ").trim();
+
+type Seen = { sql: string; params: unknown[] }[];
+
+// every builder a model hands out sends its SQL to `seen` and answers with the next canned rows
+function capture<B>(builder: B, seen: Seen, replies: unknown[][]): B {
+  (builder as any).lakesOrm = {
+    driver: "pgsql",
+    db: {
+      query: async (text: string, params: unknown[]) => {
+        seen.push({ sql: sql(text), params });
+        const rows = replies.shift() ?? [];
+        return { rows, rowCount: rows.length };
+      },
+    },
+  };
+  return builder;
+}
+
+abstract class Captured<T extends object> extends BaseModel<T> {
+  seen: Seen = [];
+  replies: unknown[][] = [];
+
+  reply(...replies: unknown[][]): this { this.replies.push(...replies); return this; }
+
+  override fromQuery() { return capture(super.fromQuery(), this.seen, this.replies); }
+  override fromWithBuilder() { return capture(super.fromWithBuilder(), this.seen, this.replies); }
+  override createQuery() { return capture(super.createQuery(), this.seen, this.replies); }
+  override updateQuery() { return capture(super.updateQuery(), this.seen, this.replies); }
+  override deleteQuery() { return capture(super.deleteQuery(), this.seen, this.replies); }
+}
+
+class UserTable extends Captured<User> {
+  constructor() { super("users"); }
+
+  orders() { return this.hasMany(OrderTable, "userId"); }
+}
+
+class OrderTable extends Captured<Order> {
+  constructor() { super("orders"); }
+
+  user() { return this.belongsTo(UserTable, "userId"); }
+}
+
+test("find(id) looks the row up by primary key", async () => {
+  const users = new UserTable().reply([{ id: 1, first_name: "John" }]);
+
+  expect(await users.find(1) as unknown).toEqual({ id: 1, firstName: "John" });
+  expect(users.seen).toEqual([{ sql: "SELECT * FROM users WHERE id = $1 LIMIT 1", params: [1] }]);
+});
+
+test("find(id, columns) selects only those columns, and the primary key can be renamed", async () => {
+  class Accounts extends Captured<User> {
+    protected override primaryKey = "email" as const;
+    constructor() { super("accounts"); }
+  }
+  const accounts = new Accounts();
+
+  await accounts.find("a@b.c", ["id", "firstName"]);
+  expect(accounts.seen[0]).toEqual({ sql: "SELECT id, first_name FROM accounts WHERE email = $1 LIMIT 1", params: ["a@b.c"] });
+});
+
+test("the older find(field, value) form still works", async () => {
+  const users = new UserTable();
+
+  await users.find("email", "a@b.c");
+  expect(users.seen[0]).toEqual({ sql: "SELECT * FROM users WHERE email = $1 LIMIT 1", params: ["a@b.c"] });
+});
+
+test("findOrFail and firstOrFail throw when there is no row", async () => {
+  const users = new UserTable();
+
+  expect(users.findOrFail(9)).rejects.toThrow("No query results for table [users] 9");
+  expect(users.where("role", "admin").firstOrFail()).rejects.toThrow("No query results for table [users]");
+});
+
+test("findMany loads every id in one query, and nothing for no ids", async () => {
+  const users = new UserTable();
+
+  await users.findMany([1, 2]);
+  expect(users.seen).toEqual([{ sql: "SELECT * FROM users WHERE id IN ( $1 , $2 )", params: [1, 2] }]);
+
+  expect(await users.findMany([])).toEqual([]);
+  expect(users.seen).toHaveLength(1);
+});
+
+test("where takes an operator, or a value alone for =", async () => {
+  const users = new UserTable();
+
+  await users.where("role", "admin").where("id", ">", 3).whereNull("deletedAt").latest().get();
+  expect(users.seen[0]).toEqual({
+    sql: "SELECT * FROM users WHERE role = $1 AND id > $2 AND deleted_at IS NULL ORDER BY created_at DESC",
+    params: ["admin", 3],
+  });
+});
+
+test("firstWhere, first, pluck and exists", async () => {
+  const users = new UserTable().reply([], [{ email: "a@b.c" }, { email: "d@e.f" }], [{ count: "0" }]);
+
+  expect(await users.firstWhere("email", "x@y.z")).toBeNull();
+  expect(await users.pluck("email")).toEqual(["a@b.c", "d@e.f"]);
+  expect(await users.where("role", "admin").exists()).toBe(false);
+
+  expect(users.seen.map((s) => s.sql)).toEqual([
+    "SELECT * FROM users WHERE email = $1 LIMIT 1",
+    "SELECT email FROM users",
+    "SELECT COUNT(*) FROM users WHERE role = $1",
+  ]);
+});
+
+test("paginate counts, then loads one page", async () => {
+  const users = new UserTable().reply([{ count: "31" }], [{ id: 16 }]);
+
+  const page = await users.paginate(15, 2, users.where("role", "admin"));
+
+  expect(page as unknown).toEqual({ data: [{ id: 16 }], total: 31, perPage: 15, currentPage: 2, lastPage: 3 });
+  expect(users.seen.map((s) => s.sql)).toEqual([
+    "SELECT COUNT(*) FROM users WHERE role = $1",
+    "SELECT * FROM users WHERE role = $1 LIMIT 15 OFFSET 15",
+  ]);
+});
+
+test("create sets every attribute it is given", async () => {
+  const users = new UserTable();
+  await users.create({ firstName: "John", email: "a@b.c", role: "admin" });
+  expect(users.seen[0]).toEqual({ sql: "INSERT INTO users (first_name, email, role) VALUES ($1, $2, $3) RETURNING *", params: ["John", "a@b.c", "admin"] });
+});
+
+test("update sets the attributes on the row with that id and returns it", async () => {
+  const users = new UserTable().reply([{ id: 1, first_name: "Jane" }]);
+
+  expect(await users.update(1, { firstName: "Jane" }) as unknown).toEqual({ id: 1, firstName: "Jane" });
+  expect(users.seen[0]).toEqual({
+    sql: "UPDATE users SET first_name = $1 , updated_at = NOW() WHERE id = $2 RETURNING *",
+    params: ["Jane", 1],
+  });
+});
+
+test("destroy deletes the ids in one query, and never runs without ids", async () => {
+  const users = new UserTable().reply([{}, {}]);
+
+  expect(await users.destroy([1, 2])).toBe(2);
+  expect(users.seen[0]).toEqual({ sql: "DELETE FROM users WHERE id IN ( $1 , $2 ) ;", params: [1, 2] });
+
+  expect(await users.destroy([])).toBe(0);
+  expect(users.seen).toHaveLength(1);
+});
+
+test("firstOrCreate returns the match, or creates the row", async () => {
+  const found = new UserTable().reply([{ id: 1, email: "a@b.c" }]);
+  expect(await found.firstOrCreate({ email: "a@b.c" }, { firstName: "John", role: "user" }) as unknown).toEqual({ id: 1, email: "a@b.c" });
+  expect(found.seen).toHaveLength(1);
+
+  const missing = new UserTable().reply([], [{ id: 2 }]);
+  await missing.firstOrCreate({ email: "a@b.c", deletedAt: null }, { firstName: "John", role: "user" });
+  expect(missing.seen.map((s) => s.sql)).toEqual([
+    "SELECT * FROM users WHERE email = $1 AND deleted_at IS NULL LIMIT 1",
+    "INSERT INTO users (email, deleted_at, first_name, role) VALUES ($1, $2, $3, $4) RETURNING *",
+  ]);
+});
+
+test("updateOrCreate updates the match by its primary key", async () => {
+  const users = new UserTable().reply([{ id: 7, email: "a@b.c" }], [{ id: 7, first_name: "Jane" }]);
+
+  await users.updateOrCreate({ email: "a@b.c" }, { firstName: "Jane", role: "admin" });
+  expect(users.seen[1]).toEqual({
+    sql: "UPDATE users SET first_name = $1, role = $2 , updated_at = NOW() WHERE id = $3 RETURNING *",
+    params: ["Jane", "admin", 7],
+  });
+});
+
+test("writes are typed by the model's interface", () => {
+  const users = new UserTable();
+
+  // compile-time checks only (run tsc on this file): the function is never called
+  const typeChecks = () => {
+    // @ts-expect-error firstName and role are required by User
+    users.create({ email: "a@b.c" });
+    // @ts-expect-error not a column of User
+    users.create({ firstName: "J", email: "a@b.c", role: "user", nickname: "J" });
+    // @ts-expect-error id is readonly in User
+    users.update(1, { id: 2 });
+    // @ts-expect-error not a column of User
+    users.update(1, { nickname: "J" });
+    // @ts-expect-error role is missing: the created row would not be a whole User
+    users.firstOrCreate({ email: "a@b.c" }, { firstName: "John" });
+    // @ts-expect-error firstName and role are needed to create the row
+    users.updateOrCreate({ email: "a@b.c" });
+    // @ts-expect-error id is readonly: updateOrCreate could update it
+    users.updateOrCreate({ email: "a@b.c" }, { firstName: "J", role: "user", id: 3 });
+
+    // attributes that already make a whole User need no values
+    users.firstOrCreate({ firstName: "John", email: "a@b.c", role: "user" });
+    users.update(1, { role: "admin" });
+  };
+
+  expect(typeChecks).toBeFunction();
+});
+
+test("orderTable.withOnly(userTable.orders()) gives each order its user", async () => {
+  const userTable = new UserTable().reply([{ id: 1, first_name: "John" }]);
+  const orderTable = new OrderTable().reply([{ id: 10, user_id: 1 }]);
+
+  const order = await orderTable.withOnly(userTable.orders()).where("id", 10).first();
+
+  expect(order).toEqual({ id: 10, userId: 1, user: { id: 1, firstName: "John" } });
+  expect(orderTable.seen[0]).toEqual({ sql: "SELECT * FROM orders WHERE id = $1 LIMIT 1", params: [10] });
+  expect(userTable.seen[0]).toEqual({ sql: "SELECT * FROM users WHERE id IN ( $1 )", params: [1] });
+});
+
+test("userTable.with(orderTable.user()) gives each user their orders", async () => {
+  const userTable = new UserTable().reply([{ id: 1 }, { id: 2 }]);
+  const orderTable = new OrderTable().reply([{ id: 10, user_id: 1 }, { id: 11, user_id: 1 }]);
+
+  expect(await userTable.with(orderTable.user()).get()).toEqual([
+    { id: 1, orders: [{ id: 10, userId: 1 }, { id: 11, userId: 1 }] },
+    { id: 2, orders: [] },
+  ]);
+  expect(orderTable.seen[0]).toEqual({ sql: "SELECT * FROM orders WHERE user_id IN ( $1 , $2 )", params: [1, 2] });
+
+  const john = await new UserTable().reply([{ id: 1 }]).with(orderTable.user()).where("id", 1).first();
+  expect(john).toEqual({ id: 1, orders: [] });
+});
+
+test("a relation from the model's own side loads as declared", async () => {
+  const userTable = new UserTable().reply([{ id: 1 }]);
+  const orderTable = new OrderTable().reply([{ id: 10, user_id: 1 }]);
+  // the relation resolves the OrderTable class: hand it the capturing instance instead
+  userTable.orders = () => (userTable as any).hasMany(orderTable, "userId");
+
+  expect(await userTable.with(userTable.orders()).get()).toEqual([{ id: 1, orders: [{ id: 10, userId: 1 }] }]);
+});
+
+test("a relation that does not involve the table is refused", () => {
+  interface Invoice { readonly id?: number; userId: number; amount: number }
+  class InvoiceTable extends Captured<Invoice> {
+    constructor() { super("invoices"); }
+    user() { return this.belongsTo(UserTable, "userId"); }
+  }
+  const userTable = new UserTable();
+  const orderTable = new OrderTable();
+  const invoiceTable = new InvoiceTable();
+
+  // compile-time checks only (run tsc on this file): the function is never called
+  const typeChecks = () => {
+    // relations are typed by the two interfaces
+    const ordersOfUser: Relation<User, Order> = userTable.orders();
+    const userOfOrder: Relation<Order, User> = orderTable.user();
+
+    // either side of the link is accepted
+    orderTable.withOnly(ordersOfUser);
+    userTable.with(userOfOrder);
+    userTable.with(userTable.orders(), invoiceTable.user());
+
+    // @ts-expect-error invoices -> users does not involve orders
+    orderTable.with(invoiceTable.user());
+    // @ts-expect-error users -> orders does not involve invoices
+    invoiceTable.withOnly(userTable.orders());
+  };
+  expect(typeChecks).toBeFunction();
+
+  // a relation written by hand has no types to check: it is refused when the query is built
+  expect(() => orderTable.with(invoiceTable.user() as Relation))
+    .toThrow("LakesORM: the relation between invoices and users does not involve orders");
+});
+
+test("relationship helpers accept the model class", () => {
+  const relation = new UserTable().orders();
+
+  expect(relation).toMatchObject({ type: "many", foreignKey: "userId", tableKey: "id" });
+  expect(relation.targetModel).toBeInstanceOf(OrderTable);
+});

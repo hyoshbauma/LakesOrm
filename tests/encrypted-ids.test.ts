@@ -186,7 +186,7 @@ test("where, whereIn and find compare against the encrypted value", async () => 
   }
 
   expect(await new Users().find("id", "user-1")).toEqual({ id: "user-1", firstName: "John" });
-  expect(seen[0]).toEqual({ sql: "SELECT * FROM users WHERE id = $1", params: [enc("user-1")] });
+  expect(seen[0]).toEqual({ sql: "SELECT * FROM users WHERE id = $1 LIMIT 1", params: [enc("user-1")] });
 });
 
 test("an encrypted id cannot be compared with a range or pattern operator", () => {

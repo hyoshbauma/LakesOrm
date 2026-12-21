@@ -364,6 +364,12 @@ export class DeleteQueryBuilder<T> extends Database {
     return this;
   }
 
+  // WHERE column IN (...): an empty list matches no row
+  whereIn<K extends keyof T & string>(column: K, values: T[K][]): this {
+    this.conditions.push({ column, operator: 'IN', value: values });
+    return this;
+  }
+
   // Compile the internal state into an executable SQL string and parameters
   build(): BuiltQuery {
 
@@ -372,6 +378,17 @@ export class DeleteQueryBuilder<T> extends Database {
 
     // Build WHERE clause
     const whereClauses = this.conditions.map(c => {
+      if (c.operator === 'IN' && Array.isArray(c.value)) {
+        if (c.value.length === 0) return 'FALSE';
+
+        const placeholders = c.value.map((value) => {
+          params.push(this.idParam(c.column, value));
+          return `$${paramIndex++}`;
+        });
+
+        return `${this.camelToSnakeCase(c.column)} IN ( ${placeholders.join(' , ')} )`;
+      }
+
       params.push(this.idParam(c.column, c.value, c.operator));
       return `${this.camelToSnakeCase(c.column)} ${c.operator} $${paramIndex++}`;
     });
