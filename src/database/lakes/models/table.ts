@@ -1,0 +1,45 @@
+// table.ts
+import { BaseModel } from "./model";
+import type { ColumnNames } from "../types/type-db";
+
+/** What a model class would declare, for a table queried without one. */
+export interface TableOptions<T> {
+  /** The primary key column; 'id' unless given. */
+  primaryKey?: ColumnNames<T>;
+  /** Columns stored encrypted. */
+  encryptedColumns?: ColumnNames<T>[];
+  /** Id columns stored encrypted (needs APP_KEY). */
+  encryptedIds?: ColumnNames<T>[];
+  /** Whether updates set updated_at = NOW(); false unless given, since the table may have no such column. */
+  timestamps?: boolean;
+}
+
+/**
+ * A table queried without a model class: what DB.table() returns.
+ * It has every query of a model: find(), where(), join(), create(), insert(),
+ * insertUsing(), paginate()..., typed by T, the interface of a row.
+ */
+export class Table<T extends object = Record<string, any>> extends BaseModel<T> {
+  constructor(name: string, options: TableOptions<T> = {}) {
+    super(name);
+    if (options.primaryKey) this.primaryKey = options.primaryKey;
+    this.encryptedColumns = options.encryptedColumns ?? [];
+    this.encryptedIds = options.encryptedIds ?? [];
+    this.timestamps = options.timestamps ?? false;
+  }
+}
+
+/**
+ * Queries without a model:
+ *
+ *   const vips = await DB.table<User>('users').where('role', 'vip').get();
+ *   await DB.table<User>('users').where('id', 1).update({ role: 'admin' });
+ *   await DB.table('sessions').where('expiresAt', '<', new Date()).delete();
+ *
+ * Without an interface, any column name is accepted and rows are Record<string, any>.
+ */
+export const DB = {
+  table<T extends object = Record<string, any>>(name: string, options?: TableOptions<T>): Table<T> {
+    return new Table<T>(name, options);
+  },
+};

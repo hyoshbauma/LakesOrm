@@ -59,6 +59,8 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
   protected hidden: ColumnNames<T>[] = [];
   // id columns to store encrypted: the id, and foreign keys that point at an encrypted id
   protected encryptedIds: ColumnNames<T>[] = [];
+  // whether updates set updated_at = NOW()
+  protected timestamps: boolean = true;
 
   constructor(tableName: string) {
     this.tableName = tableName;
@@ -94,7 +96,7 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
 
   /** SELECT from the table */
   fromQuery(): QueryBuilder<T> {
-    return new QueryBuilder<T>(this.tableName, this.encryptedColumns).withEncryptedIds(this.encryptedIds);
+    return new QueryBuilder<T>(this.tableName, this.encryptedColumns).withEncryptedIds(this.encryptedIds).withTimestamps(this.timestamps);
   }
 
   /** SELECT from the table, with related tables loaded through `withOnly(...)` */
@@ -108,7 +110,7 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
    * `orderTable.selectJoinQuery<DatabaseSchema>().innerJoin('user', 'userId', 'id')`.
    */
   selectJoinQuery<S extends object = DatabaseSchema>(): JoinableQueryBuilder<T, S> {
-    return new JoinableQueryBuilder<T, S>(this.tableName, this.encryptedColumns).withEncryptedIds(this.encryptedIds);
+    return new JoinableQueryBuilder<T, S>(this.tableName, this.encryptedColumns).withEncryptedIds(this.encryptedIds).withTimestamps(this.timestamps);
   }
 
   /** INSERT several rows */
@@ -118,12 +120,12 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
 
   /** UPDATE rows */
   updateQuery(): UpdateBuilder<T> {
-    return new UpdateBuilder<T>(this.tableName, this.encryptedColumns).withEncryptedIds(this.encryptedIds);
+    return new UpdateBuilder<T>(this.tableName, this.encryptedColumns).withEncryptedIds(this.encryptedIds).withTimestamps(this.timestamps);
   }
 
   /** INSERT ... ON CONFLICT DO UPDATE */
   upsetQuery(): UpsertQueryBuilder<T> {
-    return new UpsertQueryBuilder<T>(this.tableName, this.encryptedColumns).withEncryptedIds(this.encryptedIds);
+    return new UpsertQueryBuilder<T>(this.tableName, this.encryptedColumns).withEncryptedIds(this.encryptedIds).withTimestamps(this.timestamps);
   }
 
   /** DELETE rows */
