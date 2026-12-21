@@ -19,9 +19,11 @@ export type JoinedTables<T, U> = T & U;
 
 export type Nullable<T> = { [K in keyof T]: T[K] | null };
 
+// the columns of T whose type matches V, optional or not: a join never matches on null,
+// so `readonly id?: number` joins with `userId: number`
 export type CompatibleColumnNames<T, V> = {
-  [K in ColumnNames<T>]: T[K] extends V
-    ? V extends T[K]
+  [K in ColumnNames<T>]-?: [NonNullable<T[K]>] extends [NonNullable<V>]
+    ? [NonNullable<V>] extends [NonNullable<T[K]>]
       ? K
       : never
     : never;

@@ -110,9 +110,13 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
     return new QueryWithBuilder<T>(this.tableName, this.encryptedColumns).withEncryptedIds(this.encryptedIds);
   }
 
-  /** SELECT with INNER / LEFT JOINs */
-  selectJoinQuery(): JoinableQueryBuilder<T> {
-    return new JoinableQueryBuilder<T>(this.tableName, this.encryptedColumns).withEncryptedIds(this.encryptedIds);
+  /**
+   * SELECT with INNER / LEFT JOINs. Pass your project's DatabaseSchema
+   * (src/database/lakes/interfaces/schema.ts) so the joined tables are typed:
+   * `orderTable.selectJoinQuery<DatabaseSchema>().innerJoin('user', 'userId', 'id')`.
+   */
+  selectJoinQuery<S extends object = DatabaseSchema>(): JoinableQueryBuilder<T, S> {
+    return new JoinableQueryBuilder<T, S>(this.tableName, this.encryptedColumns).withEncryptedIds(this.encryptedIds);
   }
 
   /** INSERT several rows */
