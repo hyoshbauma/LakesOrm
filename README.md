@@ -670,6 +670,9 @@ consol.log(insertSelect)
 
 ```typescript
 // src/database/lakes/tables/user.ts
+import { BaseModel, Injectable, Singleton, type Relation } from "@blm/lakesorm";
+import { OrderTable, type Order } from "./order";
+import { ProfileTable, type Profile } from "./profile";
 
 @Singleton
 @Injectable()
@@ -683,19 +686,21 @@ export class UserTable extends BaseModel<User> {
     super('users');
   }
 
-  // relationships: name the related model and the foreign key
-  orders() {
+  // relationships: name the related model and the foreign key.
+  // Relation<User, Order>: declared on User, pointing at Order
+  orders(): Relation<User, Order> {
     return this.hasMany(OrderTable, 'userId');        // orders.user_id = users.id
   }
 
-  profile() {
+  profile(): Relation<User, Profile> {
     return this.hasOne(ProfileTable, 'userId');       // one row instead of a list
   }
 }
 
+// src/database/lakes/tables/order.ts
 export class OrderTable extends BaseModel<Order> {
   // ...
-  user() {
+  user(): Relation<Order, User> {
     return this.belongsTo(UserTable, 'userId');       // orders.user_id = users.id
   }
 }
@@ -866,15 +871,24 @@ One related row is attached under the related model's name (`UserTable` -> `user
 Relations are typed by the two table interfaces: `userTable.orders()` is a `Relation<User, Order>` (declared on `User`, pointing at `Order`), and `orderTable.user()` a `Relation<Order, User>`. `with()` / `withOnly()` only accept a relation in which the queried table's interface is one of the two, so a relation between two other tables does not compile:
 
 ```typescript
-import type { Relation } from "@blm/lakesorm";
+import type { Relation, RelationOf } from "@blm/lakesorm";
 
-// the return type can be written out, or left to inference
-orders(): Relation<User, Order> {
-  return this.hasMany(OrderTable, 'userId');
+// recommended: both interfaces named, so with() / withOnly() are checked at compile time
+user(): Relation<Order, User> {
+  return this.belongsTo(UserTable, 'userId');
 }
 
 orderTable.with(invoiceTable.user());   // compile error: Relation<Invoice, User> does not involve Order
+
+// also allowed: RelationOf<Order>, "a relation that involves Order"
+user(): RelationOf<Order> {
+  return this.belongsTo(UserTable, 'userId');
+}
+
+invoiceTable.with(orderTable.user());   // compiles, then throws when it runs: the relation doesn't involve Invoice
 ```
+
+`RelationOf<Order>` names only one side of the relation, so TypeScript no longer knows the other one (`User`). A relation typed that way is accepted by every model's `with()` / `withOnly()`, and a wrong one is only caught when the query runs (`LakesORM: the relation between orders and users does not involve invoices`). Write `Relation<Order, User>`, or leave the return type out to let TypeScript infer it, to keep the check.
 
 Differences from Eloquent:
 
