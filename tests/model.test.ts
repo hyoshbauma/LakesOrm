@@ -349,7 +349,7 @@ test("a column can carry its table: 'orders.id' on a join", async () => {
   expect(typeChecks).toBeFunction();
 });
 
-test("join(), leftJoin(), rightJoin() and crossJoin() join another model, as in Eloquent", async () => {
+test("join(), leftJoin(), rightJoin() and crossJoin() join another model", async () => {
   interface Invoice { readonly id?: number; userId: number; amount: number }
   class InvoiceTable extends Captured<Invoice> { constructor() { super("invoices"); } }
   const userTable = new UserTable();
@@ -398,7 +398,7 @@ test("join(), leftJoin(), rightJoin() and crossJoin() join another model, as in 
   expect(typeChecks).toBeFunction();
 });
 
-test("update() through a join writes the queried table, as Eloquent's join()->update()", async () => {
+test("update() through a join writes the queried table", async () => {
   const orderTable = new OrderTable().reply([{ id: 3, user_id: 1, total: 0 }]);
   const userTable = new UserTable();
 
@@ -430,7 +430,7 @@ test("update() through a join writes the queried table, as Eloquent's join()->up
   expect(typeChecks).toBeFunction();
 });
 
-test("insertUsing() inserts the rows a query selects, as in Eloquent", async () => {
+test("insertUsing() inserts the rows a query selects", async () => {
   const orderTable = new OrderTable().reply([{ id: 7, user_id: 1, total: 0 }]);
   const userTable = new UserTable();
 

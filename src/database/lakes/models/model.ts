@@ -23,7 +23,7 @@ export type RestOf<T, A, Without extends PropertyKey = never> =
 export type ReadonlyKeys<T> = Exclude<keyof T, WritableKeys<T>>;
 
 /**
- * A related model: an instance, or its class (as Eloquent takes `Order::class`).
+ * A related model: an instance, or its class (`OrderTable`).
  * Matched on fromQuery() alone, so the row type R is inferred without walking
  * the whole model.
  */
@@ -41,17 +41,17 @@ export interface Paginated<T> {
 
 
 /**
- * Base class of every table model, modelled on Laravel's Eloquent.
+ * Base class of every table model.
  *
  * A model names its table, its primary key, which columns are encrypted and
  * the interface T lists its attributes. It hands out query builders already configured
- * for it. Models are singletons, so the Eloquent static calls become calls on
- * the instance: `User::find(1)` is `userTable.find(1)`.
+ * for it. Models are singletons, so every call goes through the one instance:
+ * `userTable.find(1)`.
  */
 export abstract class BaseModel<T extends object = DatabaseSchema> {
 
   protected tableName: string;
-  // the primary key column (Eloquent's $primaryKey)
+  // the primary key column
   protected primaryKey: ColumnNames<T> = 'id' as ColumnNames<T>;
   // columns to encrypt
   protected encryptedColumns: ColumnNames<T>[] = [];
@@ -133,7 +133,7 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
 
   /**
    * UPDATE ... FROM another table.
-   * @deprecated Update through a join, as Eloquent does:
+   * @deprecated Update through a join:
    * `orderTable.join(userTable, 'userId', 'id').where(...).update({ ... })`.
    */
   updateSelectQuery(): UpdateSelectBuilder {
@@ -142,7 +142,7 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
 
   /**
    * INSERT ... SELECT from another table.
-   * @deprecated Use insertUsing(), as in Eloquent:
+   * @deprecated Use insertUsing():
    * `orderTable.insertUsing(['userId'], userTable.select('id').where(...))`.
    */
   insertSelectQuery(): InsertSelectBuilder<T> {
@@ -155,20 +155,20 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
   }
 
   // ---------------------------------------------------------------------------
-  // Eloquent: starting a query
+  // Starting a query
   // ---------------------------------------------------------------------------
 
-  /** A new query on the table: `User::query()`. */
+  /** A new query on the table: `userTable.query()`. */
   query(): QueryBuilder<T> {
     return this.fromQuery();
   }
 
-  /** `User::select('id', 'name')` */
+  /** `userTable.select('id', 'name')` */
   select<const K extends ColumnNames<T>[]>(...columns: K): QueryBuilder<T> & Selected<SelectedTypes<T, K>> {
     return this.query().select(...columns);
   }
 
-  /** `User::where('status', 'active')` or `User::where('age', '>', 18)` */
+  /** `userTable.where('status', 'active')` or `userTable.where('age', '>', 18)` */
   where<K extends ColumnNames<T>>(column: K, value: ColumnType<T, K>): QueryBuilder<T>;
   where<K extends ColumnNames<T>>(column: K, operator: ValueOperator, value: ColumnType<T, K>): QueryBuilder<T>;
   where(...args: unknown[]): QueryBuilder<T> {
@@ -176,32 +176,32 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
     return (builder.where as Function).apply(builder, args);
   }
 
-  /** `User::whereIn('id', [1, 2, 3])` */
+  /** `userTable.whereIn('id', [1, 2, 3])` */
   whereIn<K extends ColumnNames<T>>(column: K, values: ColumnType<T, K>[]): QueryBuilder<T> {
     return this.query().whereIn(column, values as never[]);
   }
 
-  /** `User::whereNull('deletedAt')` */
+  /** `userTable.whereNull('deletedAt')` */
   whereNull<K extends ColumnNames<T>>(column: K): QueryBuilder<T> {
     return this.query().whereNull(column);
   }
 
-  /** `User::whereNotNull('emailVerifiedAt')` */
+  /** `userTable.whereNotNull('emailVerifiedAt')` */
   whereNotNull<K extends ColumnNames<T>>(column: K): QueryBuilder<T> {
     return this.query().whereNotNull(column);
   }
 
-  /** `User::orderBy('name')` */
+  /** `userTable.orderBy('name')` */
   orderBy<K extends ColumnNames<T>>(column: K, direction: 'ASC' | 'DESC' = 'ASC'): QueryBuilder<T> {
     return this.query().orderBy(column, direction);
   }
 
-  /** `User::latest()`: newest first, on createdAt unless another column is given. */
+  /** `userTable.latest()`: newest first, on createdAt unless another column is given. */
   latest<K extends ColumnNames<T>>(column?: K): QueryBuilder<T> {
     return this.query().latest(column);
   }
 
-  /** `User::oldest()`: oldest first, on createdAt unless another column is given. */
+  /** `userTable.oldest()`: oldest first, on createdAt unless another column is given. */
   oldest<K extends ColumnNames<T>>(column?: K): QueryBuilder<T> {
     return this.query().oldest(column);
   }
@@ -228,8 +228,8 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
   }
 
   /**
-   * INNER JOIN another model's table, as Eloquent's join(): `Order::join('users', 'orders.user_id', '=', 'users.id')`
-   * is `orderTable.join(userTable, 'orders.userId', '=', 'users.id')`. `first` is a column of this
+   * INNER JOIN another model's table: `orderTable.join(userTable, 'orders.userId', '=', 'users.id')`
+   * gives `INNER JOIN users ON orders.user_id = users.id`. `first` is a column of this
    * table, `second` one of the joined table; bare names get their table in front, and the
    * operator defaults to `=`: `orderTable.join(userTable, 'userId', 'id')`.
    */
@@ -267,16 +267,16 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
   }
 
   // ---------------------------------------------------------------------------
-  // Eloquent: retrieving rows
+  // Retrieving rows
   // ---------------------------------------------------------------------------
 
-  /** Every row: `User::all()`. Selects every column when `columns` is empty. */
+  /** Every row: `userTable.all()`. Selects every column when `columns` is empty. */
   async all(columns: ColumnNames<T>[] = []): Promise<T[]> {
     return await this.getAll(columns);
   }
 
   /**
-   * The row with this primary key, or null: `User::find(1)`.
+   * The row with this primary key, or null: `userTable.find(1)`.
    *
    * The older form `find(field, value, columns?)` still works: it returns
    * the first row where `field` equals `value`.
@@ -294,7 +294,7 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
     return await this.query().select(...columns).where(this.primaryKey, '=', id as never).first();
   }
 
-  /** The row with this primary key, or an error when there is none: `User::findOrFail(1)`. */
+  /** The row with this primary key, or an error when there is none: `userTable.findOrFail(1)`. */
   async findOrFail(id: ModelKey, columns: ColumnNames<T>[] = []): Promise<T> {
     const row = await this.find(id, columns);
 
@@ -305,37 +305,37 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
     return row;
   }
 
-  /** The rows with these primary keys: `User::findMany([1, 2])`. */
+  /** The rows with these primary keys: `userTable.findMany([1, 2])`. */
   async findMany(ids: ModelKey[], columns: ColumnNames<T>[] = []): Promise<T[]> {
     if (ids.length === 0) return [];
 
     return await this.query().select(...columns).whereIn(this.primaryKey, ids as never[]).get();
   }
 
-  /** The first row, or null: `User::first()`. */
+  /** The first row, or null: `userTable.first()`. */
   async first(columns: ColumnNames<T>[] = []): Promise<T | null> {
     return await this.query().select(...columns).first();
   }
 
-  /** The first row where `column` matches, or null: `User::firstWhere('email', $email)`. */
+  /** The first row where `column` matches, or null: `userTable.firstWhere('email', email)`. */
   async firstWhere<K extends ColumnNames<T>>(column: K, value: ColumnType<T, K>): Promise<T | null>;
   async firstWhere<K extends ColumnNames<T>>(column: K, operator: ValueOperator, value: ColumnType<T, K>): Promise<T | null>;
   async firstWhere(...args: unknown[]): Promise<T | null> {
     return await (this.where as Function).apply(this, args).first();
   }
 
-  /** The number of rows: `User::count()`. */
+  /** The number of rows: `userTable.count()`. */
   async count(): Promise<number> {
     return await this.query().count();
   }
 
-  /** The values of one column: `User::pluck('email')`. */
+  /** The values of one column: `userTable.pluck('email')`. */
   async pluck<K extends ColumnNames<T>>(column: K): Promise<T[K][]> {
     return await this.query().pluck(column) as T[K][];
   }
 
   /**
-   * One page of rows with the total: `User::paginate(15)`. Pass a query to
+   * One page of rows with the total: `userTable.paginate(15)`. Pass a query to
    * paginate filtered rows: `userTable.paginate(15, 2, userTable.where('active', true))`.
    */
   async paginate(perPage: number = 15, page: number = 1, query: QueryBuilder<T> = this.query()): Promise<Paginated<T>> {
@@ -353,11 +353,11 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
   }
 
   // ---------------------------------------------------------------------------
-  // Eloquent: inserting, updating and deleting
+  // Inserting, updating and deleting
   // ---------------------------------------------------------------------------
 
   /**
-   * Insert one row and return it: `User::create([...])`. The attributes are
+   * Insert one row and return it: `userTable.create({ ... })`. The attributes are
    * the model's interface T: every attribute it requires must be given.
    */
   async create(attributes: T): Promise<T | null> {
@@ -370,7 +370,7 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
   }
 
   /**
-   * Insert the rows a query selects, as Eloquent's insertUsing():
+   * Insert the rows a query selects (INSERT INTO ... SELECT):
    * `columns` of this table take the selected columns in order. The query must
    * select() as many columns, each with the type of the column it goes into:
    * ['userId', 'total'] (number, number) takes select('id', 'credit') (number, number).
@@ -410,7 +410,7 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
     return rows[0] ?? null;
   }
 
-  /** Delete the rows with these primary keys and return how many went: `User::destroy([1, 2])`. */
+  /** Delete the rows with these primary keys and return how many went: `userTable.destroy([1, 2])`. */
   async destroy(ids: ModelKey | ModelKey[]): Promise<number> {
     const list = Array.isArray(ids) ? ids : [ids];
 
@@ -422,7 +422,7 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
 
   /**
    * The first row matching `attributes`, or a new row made of `attributes`
-   * and `values`: `User::firstOrCreate(['email' => $email], ['name' => $name])`.
+   * and `values`: `userTable.firstOrCreate({ email }, { firstName })`.
    * `values` holds the attributes of T that `attributes` leaves out.
    */
   async firstOrCreate<A extends Partial<T>>(attributes: A, ...[values]: RestOf<T, A>): Promise<T | null> {
@@ -433,10 +433,10 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
 
   /**
    * Update the first row matching `attributes` with `values`, or create a row
-   * made of both: `User::updateOrCreate(['email' => $email], ['name' => $name])`.
+   * made of both: `userTable.updateOrCreate({ email }, { firstName })`.
    * `values` holds the attributes of T that `attributes` leaves out, but not
    * the readonly ones, since they also update a found row.
-   * Like Eloquent, it reads then writes; use upsert() when it must be atomic.
+   * It reads, then writes; use upsert() when it must be atomic.
    */
   async updateOrCreate<A extends Partial<T>>(attributes: A, ...[values]: RestOf<T, A, ReadonlyKeys<T>>): Promise<T | null> {
     const row = await this.matching(attributes).first();
@@ -461,7 +461,7 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
   }
 
   // ---------------------------------------------------------------------------
-  // Eloquent: relationships
+  // Relationships
   // ---------------------------------------------------------------------------
 
   /**
