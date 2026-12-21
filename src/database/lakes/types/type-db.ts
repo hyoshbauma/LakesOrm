@@ -27,6 +27,27 @@ export type QualifiedType<T, K extends string> = T[Unqualified<K> & keyof T];
 // This allows selecting columns from joined tables
 export type JoinedTables<T, U> = T & U;
 
+type IfEquals<X, Y, A, B = never> = (<G>() => G extends X ? 1 : 2) extends (<G>() => G extends Y ? 1 : 2) ? A : B;
+
+/** The columns of T that are not readonly. */
+export type WritableKeys<T> = {
+  [K in keyof T]-?: IfEquals<{ [Q in K]: T[K] }, { -readonly [Q in K]: T[K] }, K>
+}[keyof T];
+
+/**
+ * The types of the columns K of T, in order: what a query that selected them returns per row.
+ * An optional column counts without undefined (`readonly id?: number` is a number in a row).
+ */
+export type SelectedTypes<T, K extends readonly string[]> = {
+  -readonly [I in keyof K]: Exclude<QualifiedType<T, K[I] & string>, undefined>
+};
+
+/** Carried by a query once select() is called: the types of its selected columns, in order. */
+export type Selected<V extends readonly unknown[]> = { readonly __selected?: V };
+
+/** T without its readonly columns (the id, usually): what update() may change. */
+export type Writable<T> = Pick<T, WritableKeys<T>>;
+
 export type Nullable<T> = { [K in keyof T]: T[K] | null };
 
 // the columns of T whose type matches V, optional or not: a join never matches on null,

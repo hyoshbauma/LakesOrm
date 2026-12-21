@@ -1,23 +1,15 @@
-import { CreateBuilder, DeleteQueryBuilder, InsertBuilder, InsertSelectBuilder, UpdateBuilder, UpdateSelectBuilder, UpsertQueryBuilder } from "../builder/query-mutations";
+import { CreateBuilder, DeleteQueryBuilder, InsertBuilder, InsertSelectBuilder, InsertUsingBuilder, UpdateBuilder, UpdateSelectBuilder, UpsertQueryBuilder, type SelectSource } from "../builder/query-mutations";
 import { QueryBuilder } from "../builder/query-builder";
 import { JoinableQueryBuilder, type JoinColumn, type JoinOperator, type JoinTarget } from "../builder/query-joins";
 import { QueryWithBuilder } from "../builder/query-relationship";
 import { AlterTableBuilder, CreateTableBuilder, DeleteTableBuilder } from "../builder/query-structure";
 import type { Relation, RelationOf } from "../interfaces/belongto";
 import type { DatabaseSchema } from "../interfaces/schema";
-import type { ColumnNames, ColumnType, JoinedTables, Nullable, QualifiedColumn, QualifiedType, ValueOperator } from "../types/type-db";
+import type { ColumnNames, ColumnType, JoinedTables, Nullable, QualifiedColumn, QualifiedType, Selected, SelectedTypes, ValueOperator, Writable, WritableKeys } from "../types/type-db";
 /** A primary key value. */
 export type ModelKey = string | number;
 
-type IfEquals<X, Y, A, B = never> = (<G>() => G extends X ? 1 : 2) extends (<G>() => G extends Y ? 1 : 2) ? A : B;
-
-/** The columns of T that are not readonly. */
-export type WritableKeys<T> = {
-  [K in keyof T]-?: IfEquals<{ [Q in K]: T[K] }, { -readonly [Q in K]: T[K] }, K>
-}[keyof T];
-
-/** T without its readonly columns (the id, usually): what update() may change. */
-export type Writable<T> = Pick<T, WritableKeys<T>>;
+export type { WritableKeys, Writable };
 
 /**
  * The rest of a T once `A` is known: what firstOrCreate() / updateOrCreate()
@@ -139,14 +131,27 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
     return new DeleteQueryBuilder<T>(this.tableName).withEncryptedIds(this.encryptedIds);
   }
 
-  /** UPDATE ... FROM another table */
+  /**
+   * UPDATE ... FROM another table.
+   * @deprecated Update through a join, as Eloquent does:
+   * `orderTable.join(userTable, 'userId', 'id').where(...).update({ ... })`.
+   */
   updateSelectQuery(): UpdateSelectBuilder {
     return new UpdateSelectBuilder(this.tableName, this.encryptedColumns);
   }
 
-  /** INSERT ... SELECT from another table */
+  /**
+   * INSERT ... SELECT from another table.
+   * @deprecated Use insertUsing(), as in Eloquent:
+   * `orderTable.insertUsing(['userId'], userTable.select('id').where(...))`.
+   */
   insertSelectQuery(): InsertSelectBuilder<T> {
     return new InsertSelectBuilder(this.tableName, this.encryptedColumns);
+  }
+
+  /** INSERT ... SELECT, what insertUsing() runs */
+  insertUsingQuery(): InsertUsingBuilder<T> {
+    return new InsertUsingBuilder<T>(this.tableName, this.encryptedColumns).withEncryptedIds(this.encryptedIds);
   }
 
   // ---------------------------------------------------------------------------
@@ -159,7 +164,7 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
   }
 
   /** `User::select('id', 'name')` */
-  select<K extends ColumnNames<T>>(...columns: K[]): QueryBuilder<T> {
+  select<const K extends ColumnNames<T>[]>(...columns: K): QueryBuilder<T> & Selected<SelectedTypes<T, K>> {
     return this.query().select(...columns);
   }
 
@@ -228,31 +233,31 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
    * table, `second` one of the joined table; bare names get their table in front, and the
    * operator defaults to `=`: `orderTable.join(userTable, 'userId', 'id')`.
    */
-  join<R extends object, K extends QualifiedColumn<T>>(related: JoinTarget<R>, first: K, second: JoinColumn<R, QualifiedType<T, K>>): JoinableQueryBuilder<JoinedTables<T, R>>;
-  join<R extends object, K extends QualifiedColumn<T>>(related: JoinTarget<R>, first: K, operator: JoinOperator, second: JoinColumn<R, QualifiedType<T, K>>): JoinableQueryBuilder<JoinedTables<T, R>>;
+  join<R extends object, K extends QualifiedColumn<T>>(related: JoinTarget<R>, first: K, second: JoinColumn<R, QualifiedType<T, K>>): JoinableQueryBuilder<JoinedTables<T, R>, DatabaseSchema, T>;
+  join<R extends object, K extends QualifiedColumn<T>>(related: JoinTarget<R>, first: K, operator: JoinOperator, second: JoinColumn<R, QualifiedType<T, K>>): JoinableQueryBuilder<JoinedTables<T, R>, DatabaseSchema, T>;
   join(...args: unknown[]): unknown {
     const builder = this.selectJoinQuery();
     return (builder.join as Function).apply(builder, args);
   }
 
   /** LEFT JOIN: every row of this table, with the joined columns or null. See join(). */
-  leftJoin<R extends object, K extends QualifiedColumn<T>>(related: JoinTarget<R>, first: K, second: JoinColumn<R, QualifiedType<T, K>>): JoinableQueryBuilder<JoinedTables<T, Nullable<R>>>;
-  leftJoin<R extends object, K extends QualifiedColumn<T>>(related: JoinTarget<R>, first: K, operator: JoinOperator, second: JoinColumn<R, QualifiedType<T, K>>): JoinableQueryBuilder<JoinedTables<T, Nullable<R>>>;
+  leftJoin<R extends object, K extends QualifiedColumn<T>>(related: JoinTarget<R>, first: K, second: JoinColumn<R, QualifiedType<T, K>>): JoinableQueryBuilder<JoinedTables<T, Nullable<R>>, DatabaseSchema, T>;
+  leftJoin<R extends object, K extends QualifiedColumn<T>>(related: JoinTarget<R>, first: K, operator: JoinOperator, second: JoinColumn<R, QualifiedType<T, K>>): JoinableQueryBuilder<JoinedTables<T, Nullable<R>>, DatabaseSchema, T>;
   leftJoin(...args: unknown[]): unknown {
     const builder = this.selectJoinQuery();
     return (builder.leftJoin as Function).apply(builder, args);
   }
 
   /** RIGHT JOIN: every row of the joined table, with this table's columns or null. See join(). */
-  rightJoin<R extends object, K extends QualifiedColumn<T>>(related: JoinTarget<R>, first: K, second: JoinColumn<R, QualifiedType<T, K>>): JoinableQueryBuilder<JoinedTables<Nullable<T>, R>>;
-  rightJoin<R extends object, K extends QualifiedColumn<T>>(related: JoinTarget<R>, first: K, operator: JoinOperator, second: JoinColumn<R, QualifiedType<T, K>>): JoinableQueryBuilder<JoinedTables<Nullable<T>, R>>;
+  rightJoin<R extends object, K extends QualifiedColumn<T>>(related: JoinTarget<R>, first: K, second: JoinColumn<R, QualifiedType<T, K>>): JoinableQueryBuilder<JoinedTables<Nullable<T>, R>, DatabaseSchema, T>;
+  rightJoin<R extends object, K extends QualifiedColumn<T>>(related: JoinTarget<R>, first: K, operator: JoinOperator, second: JoinColumn<R, QualifiedType<T, K>>): JoinableQueryBuilder<JoinedTables<Nullable<T>, R>, DatabaseSchema, T>;
   rightJoin(...args: unknown[]): unknown {
     const builder = this.selectJoinQuery();
     return (builder.rightJoin as Function).apply(builder, args);
   }
 
   /** CROSS JOIN: every row of this table with every row of the joined one. */
-  crossJoin<R extends object>(related: JoinTarget<R>): JoinableQueryBuilder<JoinedTables<T, R>> {
+  crossJoin<R extends object>(related: JoinTarget<R>): JoinableQueryBuilder<JoinedTables<T, R>, DatabaseSchema, T> {
     return this.selectJoinQuery().crossJoin(related);
   }
 
@@ -362,6 +367,28 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
   /** Insert several rows and return them. */
   async insert(instances: T[]): Promise<T[]> {
     return await this.insertQuery().values(instances).save<T>() as T[];
+  }
+
+  /**
+   * Insert the rows a query selects, as Eloquent's insertUsing():
+   * `columns` of this table take the selected columns in order. The query must
+   * select() as many columns, each with the type of the column it goes into:
+   * ['userId', 'total'] (number, number) takes select('id', 'credit') (number, number).
+   * Readonly columns, which the database fills, can't be listed.
+   * `values` sets the same constant on every row. Returns the inserted rows.
+   *
+   *   await orderTable.insertUsing(['userId', 'total'],
+   *     userTable.select('id', 'credit').where('role', 'vip'),
+   *     { status: 'pending' });
+   *   // INSERT INTO orders (user_id, total, status)
+   *   //   SELECT source.*, $2 FROM (SELECT id, credit FROM users WHERE role = $1) AS source RETURNING *
+   */
+  async insertUsing<const C extends readonly (WritableKeys<T> & string)[]>(
+    columns: C,
+    query: SelectSource & Selected<{ -readonly [I in keyof C]: T[C[I] & keyof T] }>,
+    values: Partial<Writable<T>> = {},
+  ): Promise<T[]> {
+    return await this.insertUsingQuery().save([...columns], query, values as Record<string, unknown>);
   }
 
   /**
