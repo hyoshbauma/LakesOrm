@@ -31,7 +31,7 @@ test("a committed transaction uses one client and releases it", async () => {
   await tx.begin();
   tx.addOperation(async (client) => { await client.query("INSERT 1"); });
 
-  expect(await tx.execute()).toEqual({ success: true, message: "Transaction completed." });
+  expect(await tx.commit()).toEqual({ success: true, message: "Transaction completed." });
   expect(state.statements).toEqual(["BEGIN", "INSERT 1", "COMMIT"]);
   expect(state.connects).toBe(1);
   expect(state.releases).toBe(1);
@@ -43,7 +43,7 @@ test("a failing operation rolls back, releases the client and rejects", async ()
   await tx.begin();
   tx.addOperation(async () => { throw new Error("boom"); });
 
-  await expect(tx.execute()).rejects.toThrow("boom");
+  await expect(tx.commit()).rejects.toThrow("boom");
   expect(state.statements).toEqual(["BEGIN", "ROLLBACK"]);
   expect(state.connects).toBe(1);
   expect(state.releases).toBe(1);
@@ -55,7 +55,7 @@ test("a builder can run a second transaction on a new client", async () => {
   for (const n of [1, 2]) {
     await tx.begin();
     tx.addOperation(async (client) => { await client.query(`INSERT ${n}`); });
-    await tx.execute();
+    await tx.commit();
   }
 
   expect(state.connects).toBe(2);
@@ -67,7 +67,7 @@ test("calling begin() twice keeps one client", async () => {
   const tx = new Tx(pool);
   await tx.begin();
   await tx.begin();
-  await tx.execute();
+  await tx.commit();
 
   expect(state.connects).toBe(1);
   expect(state.releases).toBe(1);
@@ -79,7 +79,13 @@ test("a client whose ROLLBACK failed is released with the error, so the pool des
   await tx.begin();
   tx.addOperation(async () => { throw new Error("boom"); });
 
-  await expect(tx.execute()).rejects.toThrow("boom");
+  await expect(tx.commit()).rejects.toThrow("boom");
   expect(state.releases).toBe(1);
   expect(state.releaseErrors[0]).toBeInstanceOf(Error);
+});
+
+test("a TransactionBuilder is committed: only query builders have execute()", () => {
+  const tx = new Tx(fakePool().pool);
+  expect(typeof tx.commit).toBe("function");
+  expect((tx as any).execute).toBeUndefined();
 });

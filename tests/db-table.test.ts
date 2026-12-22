@@ -85,7 +85,7 @@ test("where(...).update() updates the matching rows; DB.table() leaves updated_a
 
   // update(id, ...) of the model API too
   await users.update(1, { role: "user" });
-  expect(users.seen[1]!.sql).toBe("UPDATE users SET role = $1 WHERE id = $2 RETURNING *");
+  expect(users.seen[1]!.sql).toBe("UPDATE users SET role = $2 WHERE id = $1 RETURNING users.*");
 
   // with timestamps: true, as a model
   const stamped = new CapturedTable<User>("users", { timestamps: true });
@@ -134,7 +134,7 @@ test("delete() through a join is DELETE ... USING; a model can join a DB.table()
 test("without an interface any column is accepted; with one, columns and values are checked", () => {
   const logs = DB.table("logs");
   expect(sql(logs.where("level", "error").whereIn("source", ["api", "cli"]).build().sql))
-    .toBe("SELECT * FROM logs WHERE level = $1 AND source IN ( $2 , $3 )");
+    .toBe("SELECT * FROM logs WHERE level = $1 AND source IN ($2, $3)");
 
   // compile-time checks only (run tsc on this file): the function is never called
   const typeChecks = () => {

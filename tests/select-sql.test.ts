@@ -49,11 +49,11 @@ test("selected columns on a join are kept as they are", () => {
 
 test("placeholders follow the parameter order, whatever the call order", () => {
   const inFirst = new QueryBuilder<Order>("orders").whereIn("userId", [7, 8]).where("status", "=", "paid").build();
-  expect(sql(inFirst.sql)).toBe("SELECT * FROM orders WHERE status = $3 AND user_id IN ( $1 , $2 )");
+  expect(sql(inFirst.sql)).toBe("SELECT * FROM orders WHERE status = $3 AND user_id IN ($1, $2)");
   expect(inFirst.params).toEqual([7, 8, "paid"]);
 
   const whereFirst = new QueryBuilder<Order>("orders").where("status", "=", "paid").whereIn("userId", [7, 8]).build();
-  expect(sql(whereFirst.sql)).toBe("SELECT * FROM orders WHERE status = $1 AND user_id IN ( $2 , $3 )");
+  expect(sql(whereFirst.sql)).toBe("SELECT * FROM orders WHERE status = $1 AND user_id IN ($2, $3)");
   expect(whereFirst.params).toEqual(["paid", 7, 8]);
 });
 
@@ -76,7 +76,7 @@ test("count() keeps the whereIn condition and returns a number", async () => {
 
   expect(await builder.count()).toBe(2);
   expect(seen[0]).toEqual({
-    sql: "SELECT COUNT(*) FROM orders WHERE status = $1 AND user_id IN ( $2 , $3 )",
+    sql: "SELECT COUNT(*) FROM orders WHERE status = $1 AND user_id IN ($2, $3)",
     params: ["paid", 7, 8],
   });
 });
@@ -87,7 +87,7 @@ test("count() numbers placeholders by parameter order when whereIn comes first",
 
   expect(await builder.count()).toBe(2);
   expect(seen[0]).toEqual({
-    sql: "SELECT COUNT(*) FROM orders WHERE status = $3 AND user_id IN ( $1 , $2 )",
+    sql: "SELECT COUNT(*) FROM orders WHERE status = $3 AND user_id IN ($1, $2)",
     params: [7, 8, "paid"],
   });
 });
@@ -121,7 +121,7 @@ test("find() selects only the requested fields", async () => {
 
 test("the relationship builder's copy of where and whereIn behaves the same", () => {
   const [built] = new QueryWithBuilder<Order>("orders").whereIn("userId", [7, 8]).where("status", "=", "paid").build();
-  expect(sql(built!.sql)).toBe("SELECT * FROM orders WHERE status = $3 AND user_id IN ( $1 , $2 )");
+  expect(sql(built!.sql)).toBe("SELECT * FROM orders WHERE status = $3 AND user_id IN ($1, $2)");
   expect(built!.params).toEqual([7, 8, "paid"]);
 
   const [empty] = new QueryWithBuilder<Order>("orders").whereIn("userId", []).build();

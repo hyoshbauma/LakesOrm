@@ -54,11 +54,12 @@ export class TransactionBuilder extends Database {
     }
 
     /**
-     * Executes all queued operations within a single transaction.
-     * This method handles the BEGIN, execution, COMMIT, and ROLLBACK logic.
-     * @returns A promise that resolves with the results of the transaction.
+     * Runs the queued operations in one transaction: BEGIN, each operation in
+     * order, then COMMIT; if one throws, ROLLBACK and the error is thrown again.
+     * Only query builders have execute(); a transaction is committed.
+     * @returns `{ success: true, message: 'Transaction completed.' }`
      */
-    public async execute(): Promise<any> {
+    public async commit(): Promise<{ success: true; message: string }> {
 
         let transactionSuccessful = false;
         let failedRollback: Error | undefined;

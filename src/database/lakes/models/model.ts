@@ -1,11 +1,12 @@
-import { CreateBuilder, DeleteQueryBuilder, InsertBuilder, InsertSelectBuilder, InsertUsingBuilder, UpdateBuilder, UpdateSelectBuilder, UpsertQueryBuilder, type SelectSource } from "../builder/query-mutations";
+import { CreateBuilder, DeleteQueryBuilder, InsertBuilder, InsertUsingBuilder, UpdateBuilder, UpsertQueryBuilder, type SelectSource } from "../builder/query-mutations";
 import { QueryBuilder } from "../builder/query-builder";
+import type { UpdateValues } from "../builder/column-ref";
 import { JoinableQueryBuilder, type JoinColumn, type JoinOperator, type JoinTarget } from "../builder/query-joins";
 import { QueryWithBuilder } from "../builder/query-relationship";
 import { AlterTableBuilder, CreateTableBuilder, DeleteTableBuilder } from "../builder/query-structure";
 import type { Relation, RelationOf } from "../interfaces/belongto";
 import type { DatabaseSchema } from "../interfaces/schema";
-import type { ColumnNames, ColumnType, JoinedTables, Nullable, QualifiedColumn, QualifiedType, Selected, SelectedTypes, ValueOperator, Writable, WritableKeys } from "../types/type-db";
+import type { ColumnNames, ColumnType, JoinedTables, JSONValue, Nullable, QualifiedColumn, QualifiedType, Selected, SelectedTypes, ValueOperator, Writable, WritableKeys } from "../types/type-db";
 /** A primary key value. */
 export type ModelKey = string | number;
 
@@ -125,31 +126,13 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
   }
 
   /** INSERT ... ON CONFLICT DO UPDATE */
-  upsetQuery(): UpsertQueryBuilder<T> {
+  upsertQuery(): UpsertQueryBuilder<T> {
     return new UpsertQueryBuilder<T>(this.tableName, this.encryptedColumns).withEncryptedIds(this.encryptedIds).withTimestamps(this.timestamps);
   }
 
   /** DELETE rows */
   deleteQuery(): DeleteQueryBuilder<T> {
-    return new DeleteQueryBuilder<T>(this.tableName).withEncryptedIds(this.encryptedIds);
-  }
-
-  /**
-   * UPDATE ... FROM another table.
-   * @deprecated Update through a join:
-   * `orderTable.join(userTable, 'userId', 'id').where(...).update({ ... })`.
-   */
-  updateSelectQuery(): UpdateSelectBuilder {
-    return new UpdateSelectBuilder(this.tableName, this.encryptedColumns);
-  }
-
-  /**
-   * INSERT ... SELECT from another table.
-   * @deprecated Use insertUsing():
-   * `orderTable.insertUsing(['userId'], userTable.select('id').where(...))`.
-   */
-  insertSelectQuery(): InsertSelectBuilder<T> {
-    return new InsertSelectBuilder(this.tableName, this.encryptedColumns);
+    return new DeleteQueryBuilder<T>(this.tableName, this.encryptedColumns).withEncryptedIds(this.encryptedIds);
   }
 
   /** INSERT ... SELECT, what insertUsing() runs */
@@ -192,6 +175,25 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
   /** `userTable.whereNotNull('emailVerifiedAt')` */
   whereNotNull<K extends ColumnNames<T>>(column: K): QueryBuilder<T> {
     return this.query().whereNotNull(column);
+  }
+
+  /**
+   * Rows whose JSON column contains this JSON value (`@>`):
+   * `userTable.whereJsonContains('settings', { theme: 'dark' })`
+   * gives `WHERE settings @> $1::jsonb`. The column must be `jsonb`.
+   */
+  whereJsonContains<K extends ColumnNames<T>>(column: K, value: JSONValue): QueryBuilder<T> {
+    return this.query().whereJsonContains(column, value);
+  }
+
+  /**
+   * Rows where a key of a JSON column, followed through `path`, equals `value`:
+   * `userTable.whereJsonEquals('settings', ['notifications', 'email'], 'weekly')`
+   * gives `WHERE settings -> $1::text ->> $2::text = $3`. The keys are
+   * parameters, never SQL; the last key's value is compared as text.
+   */
+  whereJsonEquals<K extends ColumnNames<T>>(column: K, path: string[], value: JSONValue): QueryBuilder<T> {
+    return this.query().whereJsonEquals(column, path, value);
   }
 
   /** `userTable.orderBy('name')` */
@@ -364,12 +366,12 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
    * the model's interface T: every attribute it requires must be given.
    */
   async create(attributes: T): Promise<T | null> {
-    return await this.createQuery().values(attributes).execute<T>() as T | null;
+    return await this.createQuery().values(attributes).execute();
   }
 
   /** Insert several rows and return them. */
   async insert(instances: T[]): Promise<T[]> {
-    return await this.insertQuery().values(instances).execute<T>() as T[];
+    return await this.insertQuery().values(instances).execute();
   }
 
   /**
@@ -391,7 +393,7 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
     query: SelectSource & Selected<{ -readonly [I in keyof C]: T[C[I] & keyof T] }>,
     values: Partial<Writable<T>> = {},
   ): Promise<T[]> {
-    return await this.insertUsingQuery().execute([...columns], query, values as Record<string, unknown>);
+    return await this.insertUsingQuery().columns(columns).from(query).values(values).execute();
   }
 
   /**
@@ -399,17 +401,15 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
    * no such row. Takes any of the interface's attributes but the readonly ones.
    */
   async update(id: ModelKey, attributes: Partial<Writable<T>>): Promise<T | null> {
-    const columns = Object.keys(attributes) as WritableKeys<T>[];
+    const columns = Object.keys(attributes);
 
     // nothing to set: the row is unchanged
     if (columns.length === 0) return await this.find(id);
 
-    const builder = this.updateQuery();
-    for (const column of columns) {
-      builder.set(column, attributes[column] as T[typeof column]);
-    }
-
-    const rows = await builder.where(this.primaryKey, '=', id as never).execute<T>();
+    const rows = await this.updateQuery()
+      .set(attributes as UpdateValues<T, T>)
+      .where(this.primaryKey, id as never)
+      .execute();
     return rows[0] ?? null;
   }
 
@@ -456,11 +456,11 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
    * constraint), update the `doUpdateSet` columns instead. Returns the rows.
    */
   async upsert(instances: T[], conflict: ColumnNames<T>[], doUpdateSet: ColumnNames<T>[]): Promise<T[]> {
-    return await this.upsetQuery()
+    return await this.upsertQuery()
       .values(instances)
       .conflictOn(...conflict)
       .doUpdateSet(...doUpdateSet)
-      .execute<T>();
+      .execute();
   }
 
   // ---------------------------------------------------------------------------
