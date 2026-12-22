@@ -282,7 +282,8 @@ Pending migrations:
 - `migrate -i` creates the tracking tables; the other `migrate` commands create them too when they are missing.
 - `migrate -d` rolls back one migration, the last one that ran. Run it again to go further back.
 - One run at a time: a lock in `schema_migrations_lock` makes a second run fail with `Could not acquire migration lock`. A lock left by a crashed run expires after 10 minutes.
-- A failing migration stops the run and is not recorded; the ones before it stay applied. Statements it already ran are not undone, so check the database, fix the file and run `migrate -u` again.
+- Each migration runs in its own transaction: everything its `up()` or `down()` does (`createTable().save()`, `alterTable()`, `DB.rawQuery()`, model calls) runs inside it. A failing migration is rolled back whole and not recorded, and the run stops there; the ones before it stay applied. Fix the file and run `migrate -u` again.
+- Statements PostgreSQL refuses inside a transaction, such as `CREATE INDEX CONCURRENTLY`, cannot be used in a migration.
 
 ## Some Migration codes (Don't copy this code)
 

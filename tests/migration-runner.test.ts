@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MigrationService } from "../src/database/lakes/migration.service";
 import { ormPaths } from "../src/database/path-registry";
+import { Database } from "../src/database/lakes/builder/database";
 
 process.env.DB_CONNECTION = "pgsql";
 
@@ -163,4 +164,96 @@ test("two migrations with the same name are refused", async () => {
   } finally {
     ormPaths.pop();
   }
+});
+
+// a migration whose up() and down() use the schema builders and DB.rawQuery(), as generated migrations do
+const builderMigration = (name: string, failOn?: string) => `
+import { CreateTableBuilder } from ${JSON.stringify(join(import.meta.dir, "../src/database/lakes/builder/query-structure"))};
+import { DB } from ${JSON.stringify(join(import.meta.dir, "../src/database/lakes/models/table"))};
+export class Migration {
+  name = '${name}';
+  timestamp = 1;
+  async up() {
+    await new CreateTableBuilder('widgets').addColumn('id', 'SERIAL', { primaryKey: true }).save();
+    await DB.rawQuery('INSERT INTO widgets DEFAULT VALUES');
+    ${failOn ? `await DB.rawQuery('${failOn}');` : ""}
+  }
+  async down() {
+    await DB.rawQuery('DROP TABLE widgets');
+  }
+}
+`;
+
+// runs up() or down() over one migration file; the runner's client and the shared pool record apart
+async function runWith(file: string, action: "up" | "down") {
+  const own = await mkdtemp(join(tmpdir(), "lakes-migrations-"));
+  await mkdir(join(own, "migration"), { recursive: true });
+  await writeFile(join(own, "migration", "1_widgets.ts"), file);
+
+  const log: string[] = [];
+  const record = (where: string) => async (text: string) => {
+    log.push(`${where}: ${text.replace(/\s+/g, " ").trim()}`);
+    if (/FAIL/.test(text)) throw new Error("statement failed");
+    if (/SET locked_at = NOW\(\)/.test(text)) return { rows: [], rowCount: 1 };
+    if (/SELECT \* FROM schema_migrations/.test(text) && action === "down") {
+      return { rows: [{ name: "widgets", timestamp: 1 }], rowCount: 1 };
+    }
+    return { rows: [], rowCount: 0 };
+  };
+
+  const pools = (Database as unknown as { pools: Map<string | undefined, unknown> }).pools;
+  const key = process.env.DATABASE_URL;
+  const original = pools.get(key);
+  pools.set(key, { ending: false, query: record("pool"), connect: async () => { throw new Error("no pool connections"); } });
+
+  const svc = new MigrationService();
+  (svc as any).lakesOrm = { driver: "pgsql", db: { query: record("lock"), connect: async () => ({ query: record("client"), release() {} }) } };
+
+  ormPaths.push({ path: own, referencesPath: "" });
+  try {
+    const outcome = await svc[action]().then(() => "done", (error: Error) => error.message);
+    return { outcome, log: log.filter((line) => !line.startsWith("lock:")) };
+  } finally {
+    ormPaths.pop();
+    if (original) pools.set(key, original); else pools.delete(key);
+    await rm(own, { recursive: true, force: true });
+  }
+}
+
+test("a migration's schema statements run inside its transaction", async () => {
+  const { outcome, log } = await runWith(builderMigration("widgets"), "up");
+
+  expect(outcome).toBe("done");
+  expect(log[0]).toBe("client: BEGIN");
+  expect(log[1]).toBe('client: CREATE TABLE "widgets" ( "id" SERIAL PRIMARY KEY );');
+  expect(log.slice(2)).toEqual([
+    "client: INSERT INTO widgets DEFAULT VALUES",
+    "client: INSERT INTO schema_migrations (name, timestamp, checksum) VALUES ($1, $2, $3)",
+    "client: COMMIT",
+  ]);
+});
+
+test("a failing migration rolls back the statements it already ran", async () => {
+  const { outcome, log } = await runWith(builderMigration("widgets", "FAIL"), "up");
+
+  expect(outcome).toBe("statement failed");
+  expect(log[0]).toBe("client: BEGIN");
+  expect(log[1]).toBe('client: CREATE TABLE "widgets" ( "id" SERIAL PRIMARY KEY );');
+  expect(log.slice(2)).toEqual([
+    "client: INSERT INTO widgets DEFAULT VALUES",
+    "client: FAIL",
+    "client: ROLLBACK",
+  ]);
+});
+
+test("a rollback's statements run inside its transaction", async () => {
+  const { outcome, log } = await runWith(builderMigration("widgets"), "down");
+
+  expect(outcome).toBe("done");
+  expect(log).toEqual([
+    "client: BEGIN",
+    "client: DROP TABLE widgets",
+    "client: DELETE FROM schema_migrations WHERE name = $1",
+    "client: COMMIT",
+  ]);
 });
