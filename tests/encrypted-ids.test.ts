@@ -148,19 +148,19 @@ test("a foreign key encrypts to the same ciphertext as the id it points at", () 
 
 test("update encrypts ids in SET and in WHERE, delete in WHERE", () => {
   const update = new OrderTable().updateQuery().set("userId", "user-2").set("total", 9).where("id", "=", "order-1").build();
-  expect(sql(update.sql)).toBe("UPDATE orders SET user_id = $1, total = $2 , updated_at = NOW() WHERE id = $3 RETURNING *");
-  expect(update.params).toEqual([enc("user-2"), 9, enc("order-1")]);
+  expect(sql(update.sql)).toBe("UPDATE orders SET user_id = $2, total = $3, updated_at = NOW() WHERE id = $1 RETURNING orders.*");
+  expect(update.params).toEqual([enc("order-1"), enc("user-2"), 9]);
 
   const remove = new OrderTable().deleteQuery().where("userId", "=", "user-1").build();
-  expect(sql(remove.sql)).toBe("DELETE FROM orders WHERE user_id = $1 ;");
+  expect(sql(remove.sql)).toBe("DELETE FROM orders WHERE user_id = $1");
   expect(remove.params).toEqual([enc("user-1")]);
 });
 
 test("upsert generates ids but never updates the id of an existing row", () => {
-  const built = new UserTable().upsetQuery().values([{ firstName: "John", telephone: "243" }]).conflictOn("telephone").build();
+  const built = new UserTable().upsertQuery().values([{ firstName: "John", telephone: "243" }]).conflictOn("telephone").build();
 
   expect(sql(built.sql)).toBe(
-    'INSERT INTO users (first_name, telephone, id) VALUES ($1, $2, $3) ON CONFLICT ("telephone") DO UPDATE SET first_name = EXCLUDED.first_name, telephone = EXCLUDED.telephone, updated_at = NOW() RETURNING *;',
+    'INSERT INTO users (first_name, telephone, id) VALUES ($1, $2, $3) ON CONFLICT (telephone) DO UPDATE SET first_name = EXCLUDED.first_name, telephone = EXCLUDED.telephone, updated_at = NOW() RETURNING *',
   );
   expect(cipher.decryptDeterministic(built.params[2] as string)).toMatch(uuid);
 });
@@ -173,7 +173,7 @@ test("where, whereIn and find compare against the encrypted value", async () => 
   expect(where.params).toEqual([enc("user-1"), 3]);
 
   const whereIn = new UserTable().selectQuery().whereIn("id", ["user-1", "user-2"]).build();
-  expect(sql(whereIn.sql)).toBe("SELECT * FROM users WHERE id IN ( $1 , $2 )");
+  expect(sql(whereIn.sql)).toBe("SELECT * FROM users WHERE id IN ($1, $2)");
   expect(whereIn.params).toEqual([enc("user-1"), enc("user-2")]);
 
   let seen: { sql: string; params: unknown[] }[] = [];
@@ -224,7 +224,7 @@ test("relationship loading works across encrypted ids", async () => {
     { id: "user-2", firstName: "Linda", orders: [{ id: "order-2", userId: "user-2", total: 7 }] },
   ]);
   expect(childQueries).toEqual([
-    { sql: "SELECT * FROM orders WHERE user_id IN ( $1 , $2 )", params: [enc("user-1"), enc("user-2")] },
+    { sql: "SELECT * FROM orders WHERE user_id IN ($1, $2)", params: [enc("user-1"), enc("user-2")] },
   ]);
 });
 
@@ -257,7 +257,7 @@ test("a model that does not opt in behaves exactly as before", async () => {
   expect(created).toEqual({ sql: "INSERT INTO plains (name) VALUES ($1) RETURNING *", params: ["a"] });
 
   const where = new PlainTable().selectQuery().where("id", ">", 5).whereIn("id", [1, 2]).build();
-  expect(sql(where.sql)).toBe("SELECT * FROM plains WHERE id > $1 AND id IN ( $2 , $3 )");
+  expect(sql(where.sql)).toBe("SELECT * FROM plains WHERE id > $1 AND id IN ($2, $3)");
   expect(where.params).toEqual([5, 1, 2]);
 
   const { builder } = fake(new PlainTable().selectQuery(), () => [{ id: 5, name: "a" }]);
@@ -303,7 +303,7 @@ test("!= compares against the encrypted value too", () => {
 });
 
 test("upsert encrypts the id and the foreign keys of its rows", () => {
-  const built = new OrderTable().upsetQuery().values([{ id: "order-1", userId: "user-1", total: 5 }]).conflictOn("id").build();
+  const built = new OrderTable().upsertQuery().values([{ id: "order-1", userId: "user-1", total: 5 }]).conflictOn("id").build();
 
   expect(built.params).toEqual([enc("order-1"), enc("user-1"), 5]);
 });
@@ -314,7 +314,7 @@ test("bulk insert, update and upsert return their rows decrypted", async () => {
 
   expect(await fake(new OrderTable().insertQuery().values([{ userId: "user-1", total: 5 }]), row).builder.execute()).toEqual(decrypted);
   expect(await fake(new OrderTable().updateQuery().set("total", 5).where("id", "=", "order-1"), row).builder.execute()).toEqual(decrypted);
-  expect(await fake(new OrderTable().upsetQuery().values([{ id: "order-1", userId: "user-1", total: 5 }]).conflictOn("id"), row).builder.execute()).toEqual(decrypted);
+  expect(await fake(new OrderTable().upsertQuery().values([{ id: "order-1", userId: "user-1", total: 5 }]).conflictOn("id"), row).builder.execute()).toEqual(decrypted);
 });
 
 test("a value that cannot be a ciphertext, such as a joined table's numeric id, is returned as it is", async () => {

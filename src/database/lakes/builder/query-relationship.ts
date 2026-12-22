@@ -129,30 +129,9 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
       return this;
     }
 
-    // in operator
-    const paramKey = this.params.length+1;
-
-    let sqlValue : string = '';
-    // get the last element index
-    const lastValue : number = values.length - 1;
-
-    // loop into the values
-    for (let index = 0; index < values.length; index++) {
-      // const element = values[index];
-      // check if is last element
-      if(lastValue == index){
-        //without commer if it is the last element
-        sqlValue += `$${index + paramKey} `;
-        continue;
-      }
-      // set the commer
-      sqlValue += `$${index + paramKey} , `;
-    }
-
-    // Converts columns values
-    this.conditions.push(
-      `${this.camelToSnakeCase(column)} IN ( ${sqlValue} )`
-    );
+    // IN ($1, $2, ...), numbered after the parameters already given
+    const placeholders = values.map((_, index) => `$${this.params.length + index + 1}`);
+    this.conditions.push(`${this.camelToSnakeCase(column)} IN (${placeholders.join(', ')})`);
 
      // global params
     this.params.push(...values.map((value) => this.idParam(column, value)));
@@ -298,6 +277,12 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
     const rows = await this.limit(1).execute();
 
     return rows[0] ?? null;
+  }
+
+  /** The rows with their relations: the same as execute(). */
+  async get(): Promise<any>
+  {
+    return this.execute();
   }
 
   // run the queries: the rows with their relations

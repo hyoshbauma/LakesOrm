@@ -46,22 +46,24 @@ for (const [name, make, expected] of builders) {
   });
 }
 
-test("InsertUsingBuilder: execute() takes the columns and the source query", async () => {
+test("InsertUsingBuilder: columns() and from() are set fluently, then build() or execute()", async () => {
   const source = new QueryBuilder<User>("users").select("id").where("role", "=", "vip");
-  const built = new InsertUsingBuilder<User>("orders", []).build(["id"], source);
+  const built = new InsertUsingBuilder<User>("orders", []).columns(["firstName"]).from(source).build();
+  expect(built.sql).toBe("INSERT INTO orders (first_name) SELECT id FROM users WHERE role = $1 RETURNING *");
 
-  const viaExecute = capture(new InsertUsingBuilder<User>("orders", []));
-  expect(await viaExecute.execute(["id"], source)).toEqual([{ id: 1, firstName: "Ann" }]);
+  const viaExecute = capture(new InsertUsingBuilder<User>("orders", []).columns(["firstName"]).from(source));
+  expect(await viaExecute.execute()).toEqual([{ id: 1, firstName: "Ann" }]);
   expect(viaExecute.seen).toEqual([{ sql: sql(built.sql), params: built.params }]);
   expect(typeof (viaExecute as any).save).toBe("undefined");
 });
 
-test("a SELECT builder runs with execute(): the camelCase rows; get() and find() are gone", async () => {
+test("a SELECT builder runs with execute() or get(): the camelCase rows; find() is gone", async () => {
   const query = capture(new QueryBuilder<User>("users").where("role", "=", "admin"), [{ id: 1, first_name: "Ann" }]);
 
   expect(await query.execute()).toEqual([{ id: 1, firstName: "Ann" }]);
   expect(query.seen).toEqual([{ sql: "SELECT * FROM users WHERE role = $1", params: ["admin"] }]);
-  expect((query as any).get).toBeUndefined();
+  expect(await query.get()).toEqual([{ id: 1, firstName: "Ann" }]);
+  expect(query.seen[1]).toEqual(query.seen[0]);
   expect((query as any).find).toBeUndefined();
 });
 
@@ -74,16 +76,16 @@ test("first() returns the first row of execute(), or null", async () => {
   expect(await none.first()).toBeNull();
 });
 
-test("the relationship builder runs with execute(); get() is gone", async () => {
+test("the relationship builder runs with execute() or get()", async () => {
   const query = capture(new QueryWithBuilder<User>("users").selectAll(), [{ id: 1, first_name: "Ann" }]);
 
   expect(await query.execute()).toEqual([{ id: 1, firstName: "Ann" }]);
-  expect(query.seen).toEqual([{ sql: "SELECT * FROM users", params: [] }]);
-  expect((query as any).get).toBeUndefined();
+  expect(await query.get()).toEqual([{ id: 1, firstName: "Ann" }]);
+  expect(query.seen).toEqual([{ sql: "SELECT * FROM users", params: [] }, { sql: "SELECT * FROM users", params: [] }]);
 });
 
 test("DeleteTableBuilder has a build() like every other builder", () => {
-  expect(new DeleteTableBuilder<User>("users").build()).toEqual({ sql: "DROP TABLE IF EXISTS users CASCADE ;", params: [] });
+  expect(new DeleteTableBuilder<User>("users").build()).toEqual({ sql: "DROP TABLE IF EXISTS users CASCADE", params: [] });
 });
 
 test("a multi-row insert keeps the columns that only later rows set", () => {
@@ -106,8 +108,8 @@ test("a multi-row upsert keeps the columns that only later rows set", () => {
   ]).conflictOn("firstName").build();
 
   expect(sql(built.sql)).toBe(
-    "INSERT INTO users (first_name, role) VALUES ($1, DEFAULT), ($2, $3) ON CONFLICT (\"first_name\") " +
-    "DO UPDATE SET first_name = EXCLUDED.first_name, role = EXCLUDED.role, updated_at = NOW() RETURNING *;",
+    "INSERT INTO users (first_name, role) VALUES ($1, DEFAULT), ($2, $3) ON CONFLICT (first_name) " +
+    "DO UPDATE SET first_name = EXCLUDED.first_name, role = EXCLUDED.role, updated_at = NOW() RETURNING *",
   );
   expect(built.params).toEqual(["Ann", "Bob", "admin"]);
 });

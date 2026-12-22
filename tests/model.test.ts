@@ -6,7 +6,7 @@ import { column } from "../src/database/lakes/builder/column-ref";
 process.env.DB_CONNECTION = "pgsql";
 
 // shaped like the interfaces the table template generates: a readonly, optional id
-interface User { readonly id?: number; firstName: string; email: string; role: string; deletedAt?: Date | null; createdAt?: Date }
+interface User { readonly id?: number; firstName: string; email: string; role: string; settings?: Record<string, unknown> | null; deletedAt?: Date | null; createdAt?: Date }
 interface Order { readonly id?: number; userId: number; total: number }
 
 // collapse runs of whitespace so the assertions do not depend on spacing
@@ -92,7 +92,7 @@ test("findMany loads every id in one query, and nothing for no ids", async () =>
   const users = new UserTable();
 
   await users.findMany([1, 2]);
-  expect(users.seen).toEqual([{ sql: "SELECT * FROM users WHERE id IN ( $1 , $2 )", params: [1, 2] }]);
+  expect(users.seen).toEqual([{ sql: "SELECT * FROM users WHERE id IN ($1, $2)", params: [1, 2] }]);
 
   expect(await users.findMany([])).toEqual([]);
   expect(users.seen).toHaveLength(1);
@@ -145,8 +145,8 @@ test("update sets the attributes on the row with that id and returns it", async 
 
   expect(await users.update(1, { firstName: "Jane" }) as unknown).toEqual({ id: 1, firstName: "Jane" });
   expect(users.seen[0]).toEqual({
-    sql: "UPDATE users SET first_name = $1 , updated_at = NOW() WHERE id = $2 RETURNING *",
-    params: ["Jane", 1],
+    sql: "UPDATE users SET first_name = $2, updated_at = NOW() WHERE id = $1 RETURNING users.*",
+    params: [1, "Jane"],
   });
 });
 
@@ -154,7 +154,7 @@ test("destroy deletes the ids in one query, and never runs without ids", async (
   const users = new UserTable().reply([{}, {}]);
 
   expect(await users.destroy([1, 2])).toBe(2);
-  expect(users.seen[0]).toEqual({ sql: "DELETE FROM users WHERE id IN ( $1 , $2 ) ;", params: [1, 2] });
+  expect(users.seen[0]).toEqual({ sql: "DELETE FROM users WHERE id IN ($1, $2)", params: [1, 2] });
 
   expect(await users.destroy([])).toBe(0);
   expect(users.seen).toHaveLength(1);
@@ -178,8 +178,8 @@ test("updateOrCreate updates the match by its primary key", async () => {
 
   await users.updateOrCreate({ email: "a@b.c" }, { firstName: "Jane", role: "admin" });
   expect(users.seen[1]).toEqual({
-    sql: "UPDATE users SET first_name = $1, role = $2 , updated_at = NOW() WHERE id = $3 RETURNING *",
-    params: ["Jane", "admin", 7],
+    sql: "UPDATE users SET first_name = $2, role = $3, updated_at = NOW() WHERE id = $1 RETURNING users.*",
+    params: [7, "Jane", "admin"],
   });
 });
 
@@ -219,7 +219,7 @@ test("orderTable.withOnly(userTable.orders()) gives each order its user", async 
 
   expect(order).toEqual({ id: 10, userId: 1, user: { id: 1, firstName: "John" } });
   expect(orderTable.seen[0]).toEqual({ sql: "SELECT * FROM orders WHERE id = $1 LIMIT 1", params: [10] });
-  expect(userTable.seen[0]).toEqual({ sql: "SELECT * FROM users WHERE id IN ( $1 )", params: [1] });
+  expect(userTable.seen[0]).toEqual({ sql: "SELECT * FROM users WHERE id IN ($1)", params: [1] });
 });
 
 test("userTable.with(orderTable.user()) gives each user their orders", async () => {
@@ -230,7 +230,7 @@ test("userTable.with(orderTable.user()) gives each user their orders", async () 
     { id: 1, orders: [{ id: 10, userId: 1 }, { id: 11, userId: 1 }] },
     { id: 2, orders: [] },
   ]);
-  expect(orderTable.seen[0]).toEqual({ sql: "SELECT * FROM orders WHERE user_id IN ( $1 , $2 )", params: [1, 2] });
+  expect(orderTable.seen[0]).toEqual({ sql: "SELECT * FROM orders WHERE user_id IN ($1, $2)", params: [1, 2] });
 
   const john = await new UserTable().reply([{ id: 1 }]).with(orderTable.user()).where("id", 1).first();
   expect(john).toEqual({ id: 1, orders: [] });
@@ -328,7 +328,7 @@ test("a column can carry its table: 'orders.id' on a join", async () => {
     .execute();
   expect(orderTable.seen[0]).toEqual({
     sql: "SELECT orders.id, users.email FROM orders INNER JOIN users ON orders.user_id = users.id"
-      + " WHERE orders.id > $1 AND users.created_at IS NOT NULL AND users.id IN ( $2 , $3 ) ORDER BY orders.created_at DESC",
+      + " WHERE orders.id > $1 AND users.created_at IS NOT NULL AND users.id IN ($2, $3) ORDER BY orders.created_at DESC",
     params: [3, 1, 2],
   });
 
@@ -446,7 +446,7 @@ test("insertUsing() inserts the rows a query selects", async () => {
   expect(orderTable.seen[1]!.sql).toBe("INSERT INTO orders (user_id, total) SELECT id, id FROM users WHERE role = $1 RETURNING *");
 
   // @ts-expect-error no columns for the selected one: refused by the compiler, and at run time
-  expect(orderTable.insertUsing([], userTable.select("id"))).rejects.toThrow("insertUsing() needs at least one column");
+  expect(orderTable.insertUsing([], userTable.select("id"))).rejects.toThrow("insertUsingQuery() needs at least one column");
 
   const typeChecks = () => {
     // @ts-expect-error not a column of orders
@@ -477,4 +477,49 @@ test("selectQuery() and selectWithQuery() build the model's SELECT; the old name
 
   expect((users as any).fromQuery).toBeUndefined();
   expect((users as any).fromWithBuilder).toBeUndefined();
+});
+
+test("the model names the upsert builder upsertQuery(); the update-select builders are gone", () => {
+  const users = new UserTable();
+  expect(users.upsertQuery()).toBeDefined();
+  expect((users as any).upsetQuery).toBeUndefined();
+  expect((users as any).insertSelectQuery).toBeUndefined();
+  expect((users as any).updateSelectQuery).toBeUndefined();
+});
+
+test("whereJsonContains() and whereJsonEquals() start a query from the model", async () => {
+  const users = new UserTable().reply([{ id: 1, first_name: "Ann" }], [{ id: 2 }], [{ id: 3 }]);
+
+  expect(await users.whereJsonContains("settings", { theme: "dark" }).execute() as unknown).toEqual([{ id: 1, firstName: "Ann" }]);
+  expect(users.seen[0]).toEqual({ sql: "SELECT * FROM users WHERE settings @> $1::jsonb", params: ['{"theme":"dark"}'] });
+
+  await users.whereJsonEquals("settings", ["notifications", "email"], "weekly").where("role", "admin").first();
+  expect(users.seen[1]).toEqual({
+    sql: "SELECT * FROM users WHERE role = $4 AND settings -> $1::text ->> $2::text = $3 LIMIT 1",
+    params: ["notifications", "email", "weekly", "admin"],
+  });
+
+  // chain like any query: other conditions, ordering, count()
+  await users.whereJsonContains("settings", { beta: true }).whereNull("deletedAt").latest().execute();
+  expect(users.seen[2]!.sql).toBe("SELECT * FROM users WHERE deleted_at IS NULL AND settings @> $1::jsonb ORDER BY created_at DESC");
+
+  const typeChecks = () => {
+    // @ts-expect-error not a column of users
+    users.whereJsonContains("meta", { a: 1 });
+    // @ts-expect-error the path is a list of keys
+    users.whereJsonEquals("settings", "notifications", "weekly");
+  };
+  expect(typeChecks).toBeFunction();
+});
+
+test("get() runs a model query or a join like execute()", async () => {
+  const users = new UserTable().reply([{ id: 1, first_name: "Ann" }], [{ id: 1, first_name: "Ann" }]);
+  expect(await users.where("role", "admin").get() as unknown).toEqual([{ id: 1, firstName: "Ann" }]);
+  expect(await users.where("role", "admin").execute() as unknown).toEqual([{ id: 1, firstName: "Ann" }]);
+  expect(users.seen[0]).toEqual(users.seen[1]);
+
+  const orders = new OrderTable().reply([{ id: 7, user_id: 1, email: "a@b.c" }]);
+  const rows = await orders.join(UserTable, "userId", "id").select("orders.id", "users.email").get();
+  expect(rows as unknown).toEqual([{ id: 7, userId: 1, email: "a@b.c" }]);
+  expect(orders.seen[0]!.sql).toBe("SELECT orders.id, users.email FROM orders INNER JOIN users ON orders.user_id = users.id");
 });

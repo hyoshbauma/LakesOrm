@@ -155,7 +155,7 @@ export class DeleteTableBuilder<T extends object, S extends object = DatabaseSch
 
   build(): BuiltQuery {
     return {
-      sql: `DROP TABLE IF EXISTS ${this.tableName} CASCADE ;`,
+      sql: `DROP TABLE IF EXISTS ${this.tableName} CASCADE`,
       params: []
     };
   }

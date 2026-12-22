@@ -446,8 +446,8 @@ const insertBulkQuery = await userTable.insertQuery()
 
 
 
-// upset Query
-const upsetQuery  = await userTable.upsetQuery()
+// upsert Query
+const upserted = await userTable.upsertQuery()
     .values(
       [
         {
@@ -466,7 +466,7 @@ const upsetQuery  = await userTable.upsetQuery()
     .doUpdateSet('firstName', 'lastName', 'telephone')
     .execute()
 
-console.log(upsetQuery);
+console.log(upserted);
 
 ```
 
@@ -578,7 +578,7 @@ try {
 
 
   // 3. Execute the transaction block
-  const result = await txBuilder.execute();
+  const result = await txBuilder.commit();
   console.log("✅ Final Result:", result);
 
 
@@ -694,39 +694,6 @@ const inserted = await orderTable.insertUsing(
 // -> [ { id: 4, quanty: 2, price: 1900, total: 3800, createdAt: ..., updatedAt: ..., userId: 1 } ]
 ```
 
-The same with the earlier builder, deprecated:
-
-```typescript
-
-const insertSelect = await  orderTable.insertSelectQuery()
-            .setSourceTable('user')
-            .mapColumn('userId', 'id')
-            .value(
-                {
-                    quanty: 2,
-                    price: 1900,
-                    createdAt: new Date(),
-                    updatedAt: new Date()
-                },
-            )
-            .where('telephone', '=', '24398321432141')
-            .execute();
-
-consol.log(insertSelect)
-
-// Result of the Insert Select Consol Log
-// result from logs
-{
-  id: 4,
-  quanty: 2,
-  price: 1900,
-  total: 3800,
-  createdAt: 2026-10-24T11:56:42.253Z,
-  updatedAt: 2026-10-24T11:56:42.253Z,
-  userId: 1,
-}
-```
-
 ## Models
 
 A table model extends `BaseModel`, typed by the table's interface. Models are singletons, so every call goes through the one model instance: `userTable.find(1)`.
@@ -769,7 +736,7 @@ export class OrderTable extends BaseModel<Order> {
 }
 ```
 
-Retrieving rows:
+Retrieving rows: a query of rows runs with `get()` (the same as `execute()`), and `first()` gives the first row, or null.
 
 ```typescript
 const userTable = new UserTable();
@@ -790,7 +757,7 @@ await userTable.where('role', 'admin')
   .whereNull('deletedAt')
   .latest()                                             // ORDER BY created_at DESC
   .take(10)
-  .execute();
+  .get();
 
 await userTable.where('role', 'admin').first();
 await userTable.where('role', 'admin').firstOrFail();
@@ -801,16 +768,34 @@ await userTable.paginate(15, 2);
 await userTable.paginate(15, 2, userTable.where('role', 'admin'));
 
 // limit() / offset() are the same as take() / skip()
-await userTable.query().orderBy('id').limit(10).offset(20).execute();
+await userTable.query().orderBy('id').limit(10).offset(20).get();
 // SELECT * FROM users ORDER BY id ASC LIMIT 10 OFFSET 20
-
-// JSON / JSONB columns (with: interface User { ...; settings?: object })
-await userTable.query().whereJsonContains('settings', { theme: 'dark' }).execute();
-// SELECT * FROM users WHERE settings @> $1::jsonb          params: ['{"theme":"dark"}']
-await userTable.query().whereJsonEquals('settings', ['notifications', 'email'], 'weekly').execute();
-// SELECT * FROM users WHERE settings -> $1::text ->> $2::text = $3    params: ['notifications', 'email', 'weekly']
-// the key names are parameters like the value, so they can come from user input
 ```
+
+By the content of a JSON column: `whereJsonContains()` and `whereJsonEquals()` start a query from the model, like `where()`. Here `settings` is a `JSONB` column (`settings?: Record<string, unknown> | null` in the `User` interface) holding `{ theme: 'dark', notifications: { email: 'weekly' } }`:
+
+```typescript
+// the JSON value contains this object (@>)
+await userTable.whereJsonContains('settings', { theme: 'dark' }).get();
+// SELECT * FROM users WHERE settings @> $1::jsonb          params: ['{"theme":"dark"}']
+
+// a nested key equals a value: settings -> 'notifications' ->> 'email'
+await userTable.whereJsonEquals('settings', ['notifications', 'email'], 'weekly').get();
+// SELECT * FROM users WHERE settings -> $1::text ->> $2::text = $3    params: ['notifications', 'email', 'weekly']
+
+// they chain like any query
+await userTable.whereJsonContains('settings', { theme: 'dark' }).whereNull('deletedAt').latest().first();
+// SELECT * FROM users WHERE deleted_at IS NULL AND settings @> $1::jsonb ORDER BY created_at DESC LIMIT 1
+```
+
+| Method | Matches |
+|---|---|
+| `whereJsonContains(column, value)` | Rows whose JSON contains `value`: every key and value it lists, at any depth (`@>`). The column must be `JSONB`. |
+| `whereJsonEquals(column, path, value)` | Rows where the key reached by `path` (`['notifications', 'email']`) equals `value`. The value at the end of the path is read as text, so `'5'` and `5` both match `5`. |
+
+- The key names and the value are sent as parameters, never written into the SQL, so they can come from user input.
+- The column must be an attribute of the model's interface; the key names are not checked against it.
+- Both also work on `query()`, `selectQuery()`, `selectWithQuery()` and `DB.table()` queries.
 
 Joins: `orderTable.join(userTable, 'orders.userId', '=', 'users.id')` gives `INNER JOIN users ON orders.user_id = users.id`. You pass the model to join (or its class), which types the joined columns. The first column belongs to the table being queried, the second to the joined one; bare names get their table in front, and without an operator it is `=`. The two columns must have the same type.
 
@@ -820,20 +805,20 @@ const paid = await orderTable.join(userTable, 'orders.userId', '=', 'users.id')
   .select('orders.id', 'orders.total', 'users.email')
   .where('status', 'paid')
   .latest('orders.createdAt')
-  .execute();
+  .get();
 // SELECT orders.id, orders.total, users.email FROM orders INNER JOIN users ON orders.user_id = users.id
 //   WHERE status = $1 ORDER BY orders.created_at DESC
 
 // short form: bare columns, '=' by default, the model's class
-await orderTable.join(UserTable, 'userId', 'id').execute();
+await orderTable.join(UserTable, 'userId', 'id').get();
 
 // LEFT JOIN: every user, with the order's columns or null; here, the users without any order
-await userTable.leftJoin(orderTable, 'users.id', '=', 'orders.userId').whereNull('orders.id').execute();
+await userTable.leftJoin(orderTable, 'users.id', '=', 'orders.userId').whereNull('orders.id').get();
 
 // RIGHT JOIN, CROSS JOIN, and chained joins
-await orderTable.rightJoin(userTable, 'userId', 'id').execute();
-await orderTable.crossJoin(userTable).execute();
-await orderTable.join(userTable, 'userId', 'id').leftJoin(invoiceTable, 'users.id', 'userId').execute();
+await orderTable.rightJoin(userTable, 'userId', 'id').get();
+await orderTable.crossJoin(userTable).get();
+await orderTable.join(userTable, 'userId', 'id').leftJoin(invoiceTable, 'users.id', 'userId').get();
 
 orderTable.join(userTable, 'status', 'id');   // compile error: status is a string, id a number
 ```
@@ -923,7 +908,7 @@ await orderTable.insertUsing(['userId'], userTable.where('role', 'vip'));       
 - `updated_at` is set to `NOW()` unless `updatedAt` is given, as `update()` does.
 - Both return the written rows of the model's table, like `create()` and `update()`; use `.length` for the count.
 - A column copied with `column()` or `insertUsing()` is copied as stored: an encrypted value stays encrypted, so copy it only into a column that is encrypted too.
-- `insertSelectQuery()` and `updateSelectQuery()` still work but are deprecated in favour of these.
+- `insertSelectQuery()` and `updateSelectQuery()` were removed in 0.2.3: use these.
 
 Eager loading relationships: pass a model's relationship method to `with()` or `withOnly()`. The relation can come from either side of the link:
 
@@ -974,7 +959,7 @@ Good to know:
 - `hidden` is not applied to results yet.
 - A column as a value is written `column('users.credit')`: it takes a typed column name, never SQL.
 
-The earlier methods still work: `find('email', value)`, `findWhere`, `getAll`, `selectQuery()`, `selectWithQuery().withOnly(...)` and the other query builders. `fromQuery()` and `fromWithBuilder()` are now `selectQuery()` and `selectWithQuery()`, and a query runs with `execute()` (`get()` and the query's `find()` were removed; use `first()` for one row). `insertSelectQuery()` and `updateSelectQuery()` are deprecated: use `insertUsing()` and `update()` on a join.
+The earlier methods still work: `find('email', value)`, `findWhere`, `getAll`, `selectQuery()`, `selectWithQuery().withOnly(...)` and the other query builders. `fromQuery()` and `fromWithBuilder()` are now `selectQuery()` and `selectWithQuery()`, and a query runs with `get()` or `execute()` (the query's `find()` was removed; use `first()` for one row). `insertSelectQuery()` and `updateSelectQuery()` were removed: use `insertUsing()` and `update()` on a join. `upsetQuery()` is now `upsertQuery()`.
 
 ## Queries without a model
 
@@ -1091,7 +1076,7 @@ await DB.transaction(async () => {
 
 ### The older TransactionBuilder
 
-Operations are queued with `addOperation()` and run in one transaction by `execute()`. Each operation receives the transaction's connection `c`; build each query with `.build()` and send it with `c.query(sql, params)`. A full example is in [Some Migration codes](#some-migration-codes-dont-copy-this-code).
+Operations are queued with `addOperation()` and run in one transaction by `commit()`. Each operation receives the transaction's connection `c`; build each query with `.build()` and send it with `c.query(sql, params)`. A full example is in [Some Migration codes](#some-migration-codes-dont-copy-this-code).
 
 ```typescript
 import { TransactionBuilder } from '@blm/lakesorm';
@@ -1104,7 +1089,7 @@ tx.addOperation(async (c) => {
   await c.query(q.sql, q.params);
 });
 
-const result = await tx.execute();   // BEGIN, the operations in order, COMMIT
+const result = await tx.commit();   // BEGIN, the operations in order, COMMIT
 // { success: true, message: 'Transaction completed.' }
 ```
 
@@ -1112,9 +1097,9 @@ const result = await tx.execute();   // BEGIN, the operations in order, COMMIT
 |---|---|
 | `begin()` | Starts the transaction and takes a connection from the pool. Call it before `addOperation()`, which throws otherwise. |
 | `addOperation(fn)` | Queues `async (c) => { ... }`. Returns the builder, so calls can be chained. |
-| `execute()` | Sends BEGIN, runs the operations one after another, then COMMIT. If one throws: ROLLBACK, the error is thrown again, and the connection goes back to the pool. |
+| `commit()` | Sends BEGIN, runs the operations one after another, then COMMIT. If one throws: ROLLBACK, the error is thrown again, and the connection goes back to the pool. |
 
-- Nothing is sent before `execute()`, so one operation cannot use a value returned by another: choose ids up front (`crypto.randomUUID()`) when a later row needs them.
+- Nothing is sent before `commit()`, so one operation cannot use a value returned by another: choose ids up front (`crypto.randomUUID()`) when a later row needs them.
 - Rows returned by `c.query()` are raw: snake_case keys, and encrypted columns and ids are not decrypted.
 - Only queries sent with `c.query()` are in the transaction. A model call such as `userTable.create()` inside an operation runs outside it; use `DB.transaction()` for that.
 
@@ -1141,7 +1126,13 @@ await orderTable.join(userTable, 'userId', 'id').whereNotNull('users.deletedAt')
 
 Every builder has the same two methods: `build()` returns the SQL and its params without running anything (for logs, tests, or `c.query()` in a `TransactionBuilder`), and `execute()` runs it. That covers the write builders below, the schema builders (`createTable()`, `alterTable()`, `dropTable()`), and every query: on a SELECT, `execute()` returns the rows (camelCase, decrypted) and `first()` returns the first one, or null. Values go through encryption like any other write.
 
-`save()` was removed: use `execute()`. Migrations written before this version call `.save()` and must be changed to `.execute()` (a search and replace in `src/database/lakes/migration/`).
+`execute()` is typed by the model's interface: `userTable.createQuery()...execute()` is a `Promise<User | null>`, `orderTable.updateQuery()...execute()` a `Promise<Order[]>`. It takes no type argument.
+
+`execute()` belongs to builders only. A `TransactionBuilder` is not one: it runs its operations with `commit()`.
+
+`save()` was removed: use `execute()`. Migrations written before 0.2.0 call `.save()` and must be changed to `.execute()` (a search and replace in `src/database/lakes/migration/`).
+
+### Insert
 
 ```typescript
 const insert = userTable.createQuery()
@@ -1150,25 +1141,90 @@ const insert = userTable.createQuery()
 // insert.sql:    INSERT INTO users (first_name, last_name, email) VALUES ($1, $2, $3) RETURNING *
 // insert.params: ['John', 'Doe', 'john@doe.com']
 
-await orderTable.insertQuery().values([ /* rows */ ]).execute();             // several rows
+const john = await userTable.createQuery()
+  .values({ firstName: 'John', lastName: 'Doe' })
+  .set('email', 'john@doe.com')            // one column at a time works too
+  .execute();                              // User | null
 
-await orderTable.updateQuery().set('status', 'paid').where('id', '=', 3).execute();
-// UPDATE orders SET status = $1 , updated_at = NOW() WHERE id = $2 RETURNING *
+const orders = await orderTable.insertQuery()
+  .values([
+    { userId: 1, quantity: 2, price: 10, status: 'pending' },
+    { userId: 2, quantity: 1, price: 25, status: 'pending' },
+  ])
+  .execute();                              // Order[]
+// INSERT INTO orders (user_id, quantity, price, status) VALUES ($1, $2, $3, $4), ($5, $6, $7, $8) RETURNING *
+```
 
-await orderTable.deleteQuery().where('status', '=', 'cancelled').execute();  // the number deleted
-await orderTable.deleteQuery().whereIn('id', [4, 5]).execute();
+### Update and delete
 
+`updateQuery()` and `deleteQuery()` take the same conditions as a SELECT: `where(column, value)`, `where(column, operator, value)`, `whereIn()`, `whereNull()` and `whereNotNull()`. `set()` takes one column and its value, or an object of columns.
+
+```typescript
+await orderTable.updateQuery().set('status', 'paid').where('id', 3).execute();
+// UPDATE orders SET status = $2, updated_at = NOW() WHERE id = $1 RETURNING orders.*
+
+await orderTable.updateQuery()
+  .set({ status: 'shipped', price: 12 })
+  .where('status', 'paid')
+  .whereIn('userId', [1, 2])
+  .execute();                              // Order[], the updated rows
+// UPDATE orders SET status = $4, price = $5, updated_at = NOW()
+//   WHERE status = $1 AND user_id IN ($2, $3) RETURNING orders.*
+
+await orderTable.deleteQuery().where('status', 'cancelled').execute();   // the number deleted
+// DELETE FROM orders WHERE status = $1
+await orderTable.deleteQuery().where('price', '<', 1).whereNull('userId').execute();
+// DELETE FROM orders WHERE price < $1 AND user_id IS NULL
+```
+
+An update or a delete without a condition would change every row of the table, so `build()` and `execute()` throw instead. Call `all()` when that is what you mean:
+
+```typescript
+await sessionTable.deleteQuery().execute();
+// Error: LakesORM: deleteQuery() without where() would change every row of sessions; call all() if that is meant
+
+await sessionTable.deleteQuery().all().execute();
+// DELETE FROM sessions
+```
+
+An empty `whereIn('id', [])` counts as a condition: it matches no row (`WHERE FALSE`).
+
+### Upsert
+
+```typescript
 // insert, or update the row that has the same email (needs a UNIQUE constraint on email)
-await userTable.upsetQuery()
+const users = await userTable.upsertQuery()
   .values([{ firstName: 'John', lastName: 'Doe', email: 'john@doe.com' }])
   .conflictOn('email')
   .doUpdateSet('firstName', 'lastName')
-  .execute();
+  .execute();                              // User[]
 // INSERT INTO users (first_name, last_name, email) VALUES ($1, $2, $3)
-//   ON CONFLICT ("email") DO UPDATE SET first_name = EXCLUDED.first_name,
-//   last_name = EXCLUDED.last_name, updated_at = NOW() RETURNING *;
+//   ON CONFLICT (email) DO UPDATE SET first_name = EXCLUDED.first_name,
+//   last_name = EXCLUDED.last_name, updated_at = NOW() RETURNING *
+```
 
-// any query: the SELECT, or the UPDATE / DELETE it would send
+Without `doUpdateSet()`, every inserted column but `id` is updated.
+
+### Insert the rows of another query
+
+`insertUsingQuery()` is the builder `insertUsing()` runs: `columns()` lists the columns the selected values go into, in order, `from()` takes the query, and `values()` sets the same constants on every row.
+
+```typescript
+const created = await orderTable.insertUsingQuery()
+  .columns(['userId', 'price'])
+  .from(userTable.select('id', 'credit').where('role', 'vip'))
+  .values({ status: 'pending' })
+  .execute();                              // Order[]
+// INSERT INTO orders (user_id, price, status)
+//   SELECT source.*, $2 FROM (SELECT id, credit FROM users WHERE role = $1) AS source RETURNING *
+```
+
+`insertUsing(columns, query, values)` also checks at compile time that the selected columns have the types of the columns they go into; prefer it in application code.
+
+### Any query
+
+```typescript
+// the SELECT, or the UPDATE / DELETE it would send
 userTable.where('email', 'john@doe.com').select('id', 'email').build();
 // SELECT id, email FROM users WHERE email = $1
 await userTable.where('email', 'john@doe.com').select('id', 'email').execute();   // the rows
@@ -1181,15 +1237,29 @@ orderTable.where('status', 'cancelled').buildDelete();
 | Builder | `execute()` returns |
 |---|---|
 | `createQuery()` | the new row, or null |
-| `insertQuery()`, `updateQuery()`, `upsetQuery()` | the rows written |
+| `insertQuery()`, `updateQuery()`, `upsertQuery()`, `insertUsingQuery()` | the rows written |
 | `deleteQuery()` | the number of rows deleted |
-| `insertUsingQuery()` | the rows inserted; takes the same `(columns, query, values)` as `build()` |
 | `createTable()`, `alterTable()`, `dropTable()` | null |
-| any SELECT query (`where()`, `query()`, `selectQuery()`, `selectWithQuery()`, `join()`...) | the rows; `first()` gives the first one, or null |
+| any SELECT query (`where()`, `query()`, `selectQuery()`, `selectWithQuery()`, `join()`...) | the rows, with `execute()` or `get()` (the same); `first()` gives the first one, or null |
 
-- `insertQuery()` and `upsetQuery()` write every column any row sets; a row that leaves one out gets the column's `DEFAULT`.
+- `insertQuery()` and `upsertQuery()` write every column any row sets; a row that leaves one out gets the column's `DEFAULT`. An attribute set to `undefined` is left out.
 - In an upsert, give every row the same columns: on conflict, a column a row left out is updated to its default.
-- `updateQuery()` and `deleteQuery()` without `where()` affect every row of the table.
+- `updateQuery()` and `deleteQuery()` refuse to run without a condition; `all()` allows it.
+- `createQuery()` with no values sends `INSERT INTO table DEFAULT VALUES`.
+
+### Changes in 0.2.3
+
+| Before | Now |
+|---|---|
+| `upsetQuery()` | `upsertQuery()` |
+| `insertUsingQuery().execute(columns, query, values)` | `insertUsingQuery().columns(columns).from(query).values(values).execute()` |
+| `execute<User>()` on a write builder | `execute()`, typed by the model |
+| `updateQuery().where('id', '=', 3)` | still works; `where('id', 3)` too, plus `whereIn()`, `whereNull()`, `whereNotNull()` |
+| `updateQuery()` / `deleteQuery()` without `where()` changed every row | throws; add `all()` |
+| `insertSelectQuery()`, `updateSelectQuery()` | removed: `insertUsing()`, `join(...).update()` |
+| `TransactionBuilder.execute()` | `commit()`: only query builders have `execute()` |
+| `IN ( $1 , $2 )`, `... ;` at the end, `ON CONFLICT ("email")` | `IN ($1, $2)`, no `;`, `ON CONFLICT (email)` |
+| `UPDATE ... SET a = $1 WHERE id = $2 RETURNING *` | `UPDATE ... SET a = $2 WHERE id = $1 RETURNING orders.*` (same result) |
 
 ## Encrypted columns
 
