@@ -35,8 +35,8 @@ abstract class Captured<T extends object> extends BaseModel<T> {
 
   reply(...replies: unknown[][]): this { this.replies.push(...replies); return this; }
 
-  override fromQuery() { return capture(super.fromQuery(), this.seen, this.replies); }
-  override fromWithBuilder() { return capture(super.fromWithBuilder(), this.seen, this.replies); }
+  override selectQuery() { return capture(super.selectQuery(), this.seen, this.replies); }
+  override selectWithQuery() { return capture(super.selectWithQuery(), this.seen, this.replies); }
   override createQuery() { return capture(super.createQuery(), this.seen, this.replies); }
   override updateQuery() { return capture(super.updateQuery(), this.seen, this.replies); }
   override deleteQuery() { return capture(super.deleteQuery(), this.seen, this.replies); }
@@ -101,7 +101,7 @@ test("findMany loads every id in one query, and nothing for no ids", async () =>
 test("where takes an operator, or a value alone for =", async () => {
   const users = new UserTable();
 
-  await users.where("role", "admin").where("id", ">", 3).whereNull("deletedAt").latest().get();
+  await users.where("role", "admin").where("id", ">", 3).whereNull("deletedAt").latest().execute();
   expect(users.seen[0]).toEqual({
     sql: "SELECT * FROM users WHERE role = $1 AND id > $2 AND deleted_at IS NULL ORDER BY created_at DESC",
     params: ["admin", 3],
@@ -226,7 +226,7 @@ test("userTable.with(orderTable.user()) gives each user their orders", async () 
   const userTable = new UserTable().reply([{ id: 1 }, { id: 2 }]);
   const orderTable = new OrderTable().reply([{ id: 10, user_id: 1 }, { id: 11, user_id: 1 }]);
 
-  expect(await userTable.with(orderTable.user()).get()).toEqual([
+  expect(await userTable.with(orderTable.user()).execute()).toEqual([
     { id: 1, orders: [{ id: 10, userId: 1 }, { id: 11, userId: 1 }] },
     { id: 2, orders: [] },
   ]);
@@ -242,7 +242,7 @@ test("a relation from the model's own side loads as declared", async () => {
   // the relation resolves the OrderTable class: hand it the capturing instance instead
   userTable.orders = () => (userTable as any).hasMany(orderTable, "userId");
 
-  expect(await userTable.with(userTable.orders()).get()).toEqual([{ id: 1, orders: [{ id: 10, userId: 1 }] }]);
+  expect(await userTable.with(userTable.orders()).execute()).toEqual([{ id: 1, orders: [{ id: 10, userId: 1 }] }]);
 });
 
 test("a relation that does not involve the table is refused", () => {
@@ -290,9 +290,9 @@ test("selectJoinQuery<Schema>() joins tables of the project's schema, on an opti
   const orderTable = new OrderTable().reply([{ id: 10, user_id: 1, first_name: "John" }]);
 
   const builder = orderTable.selectJoinQuery<Schema>().innerJoin("user", "userId", "id").where("total", ">", 100);
-  (builder as any).lakesOrm = (orderTable.fromQuery() as any).lakesOrm;
+  (builder as any).lakesOrm = (orderTable.selectQuery() as any).lakesOrm;
 
-  expect(await builder.get() as unknown).toEqual([{ id: 10, userId: 1, firstName: "John" }]);
+  expect(await builder.execute() as unknown).toEqual([{ id: 10, userId: 1, firstName: "John" }]);
   expect(orderTable.seen[0]).toEqual({
     sql: "SELECT *, orders.* FROM orders INNER JOIN users ON orders.user_id = users.id WHERE total > $1",
     params: [100],
@@ -315,7 +315,7 @@ test("a column can carry its table: 'orders.id' on a join", async () => {
   const orderTable = new OrderTable().reply([], [{ id: 10 }, { id: 11 }]);
   const join = () => {
     const builder = orderTable.selectJoinQuery<Schema>().innerJoin("user", "userId", "id");
-    (builder as any).lakesOrm = (orderTable.fromQuery() as any).lakesOrm;
+    (builder as any).lakesOrm = (orderTable.selectQuery() as any).lakesOrm;
     return builder;
   };
 
@@ -325,7 +325,7 @@ test("a column can carry its table: 'orders.id' on a join", async () => {
     .whereIn("users.id", [1, 2])
     .whereNotNull("users.createdAt")
     .latest("orders.createdAt")
-    .get();
+    .execute();
   expect(orderTable.seen[0]).toEqual({
     sql: "SELECT orders.id, users.email FROM orders INNER JOIN users ON orders.user_id = users.id"
       + " WHERE orders.id > $1 AND users.created_at IS NOT NULL AND users.id IN ( $2 , $3 ) ORDER BY orders.created_at DESC",
@@ -358,7 +358,7 @@ test("join(), leftJoin(), rightJoin() and crossJoin() join another model", async
   const rows = await orderTable.join(userTable, "orders.userId", "=", "users.id")
     .select("orders.id", "users.email")
     .where("total", ">", 100)
-    .get();
+    .execute();
   expect(rows as unknown).toEqual([{ id: 10, email: "a@b.c" }]);
   expect(orderTable.seen[0]).toEqual({
     sql: "SELECT orders.id, users.email FROM orders INNER JOIN users ON orders.user_id = users.id WHERE total > $1",
@@ -467,4 +467,14 @@ test("insertUsing() inserts the rows a query selects", async () => {
     orderTable.insertUsing(["userId"], userTable.where("role", "vip"));
   };
   expect(typeChecks).toBeFunction();
+});
+
+test("selectQuery() and selectWithQuery() build the model's SELECT; the old names are gone", () => {
+  const users = new UserTable();
+
+  expect(users.selectQuery().where("role", "=", "admin").build().sql).toBe("SELECT * FROM users WHERE role = $1");
+  expect(users.selectWithQuery().selectAll().build()[0]!.sql.replace(/\s+/g, " ").trim()).toBe("SELECT * FROM users");
+
+  expect((users as any).fromQuery).toBeUndefined();
+  expect((users as any).fromWithBuilder).toBeUndefined();
 });

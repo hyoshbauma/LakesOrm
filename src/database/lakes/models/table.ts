@@ -34,7 +34,7 @@ export class Table<T extends object = Record<string, any>> extends BaseModel<T> 
 /**
  * Queries without a model:
  *
- *   const vips = await DB.table<User>('users').where('role', 'vip').get();
+ *   const vips = await DB.table<User>('users').where('role', 'vip').execute();
  *   await DB.table<User>('users').where('id', 1).update({ role: 'admin' });
  *   await DB.table('sessions').where('expiresAt', '<', new Date()).delete();
  *

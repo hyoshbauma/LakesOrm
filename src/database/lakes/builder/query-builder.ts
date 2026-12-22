@@ -2,7 +2,6 @@
 import type { BuiltQuery, WhereCondition } from "../interfaces/structure";
 import type { DatabaseSchema } from "../interfaces/schema";
 import { CryptoAes256C } from "../tools/crypto";
-import type { CamelizeKeys } from "../types/type-case";
 import type { ColumnNames, ColumnType, JSONValue, Operator, QualifiedColumn, QualifiedType, Selected, SelectedTypes, ValueOperator } from "../types/type-db";
 import { Database } from "./database";
 import { ColumnRef, type UpdateValues } from "./column-ref";
@@ -428,14 +427,8 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
     return this.runQuery(query);
   }
 
-  // run the SELECT: the rows, as get() returns them
-  execute(): Promise<T[]>
-  {
-    return this.get();
-  }
-
-  // get all the data from the query
-  async get(): Promise<T[]>
+  // run the SELECT: the rows, camelCase and decrypted
+  async execute(): Promise<T[]>
   {
     const query =  this.build();
 
@@ -447,7 +440,9 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
   // the first row, or null
   async first(): Promise<T | null>
   {
-    return await this.limit(1).find() as T | null;
+    const rows = await this.limit(1).execute();
+
+    return rows[0] ?? null;
   }
 
   // the first row, or an error when there is none
@@ -471,24 +466,9 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
   // the values of one column; 'orders.id' comes back under its column name, id
   async pluck<K extends QualifiedColumn<T>>(column: K): Promise<QualifiedType<T, K>[]>
   {
-    const rows = await this.select(column).get();
+    const rows = await this.select(column).execute();
     const key = column.slice(column.lastIndexOf('.') + 1) as keyof T;
 
     return rows.map((row) => row[key] as QualifiedType<T, K>);
-  }
-
-  // get only the first data
-  async find(): Promise<CamelizeKeys<T> | null >
-  {
-    const query =  this.build();
-
-    const data : any = await this.executeOne(query);
-
-    if(data == null)
-    {
-      return null;
-    }
-
-    return this.camelizeKeys(data);
   }
 }

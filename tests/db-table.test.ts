@@ -36,7 +36,7 @@ class CapturedTable<T extends object = Record<string, any>> extends Table<T> {
 
   reply(...replies: unknown[][]): this { this.replies.push(...replies); return this; }
 
-  override fromQuery() { return capture(super.fromQuery(), this.seen, this.replies); }
+  override selectQuery() { return capture(super.selectQuery(), this.seen, this.replies); }
   override createQuery() { return capture(super.createQuery(), this.seen, this.replies); }
   override insertQuery() { return capture(super.insertQuery(), this.seen, this.replies); }
   override updateQuery() { return capture(super.updateQuery(), this.seen, this.replies); }
@@ -49,7 +49,7 @@ class OrderTable extends BaseModel<Order> {
   replies: unknown[][] = [];
   constructor() { super("orders"); }
   reply(...replies: unknown[][]): this { this.replies.push(...replies); return this; }
-  override fromQuery() { return capture(super.fromQuery(), this.seen, this.replies); }
+  override selectQuery() { return capture(super.selectQuery(), this.seen, this.replies); }
   override selectJoinQuery<S extends object>() { return capture(super.selectJoinQuery<S>(), this.seen, this.replies); }
 }
 
@@ -58,7 +58,7 @@ test("DB.table() queries a table without a model class", async () => {
 
   const users = new CapturedTable<User>("users").reply([{ id: 1, email: "a@b.c", role: "vip", created_at: null }], [{ id: 1 }]);
 
-  const vips = await users.where("role", "vip").latest().get();
+  const vips = await users.where("role", "vip").latest().execute();
   expect(vips as unknown).toEqual([{ id: 1, email: "a@b.c", role: "vip", createdAt: null }]);
   expect(users.seen[0]).toEqual({ sql: "SELECT * FROM users WHERE role = $1 ORDER BY created_at DESC", params: ["vip"] });
 
@@ -147,7 +147,7 @@ test("without an interface any column is accepted; with one, columns and values 
     users.where("email", "a@b.c").update({ id: 2 });
     // @ts-expect-error email is required to create a User
     users.create({ role: "vip" });
-    const rows: Promise<User[]> = users.where("role", "vip").get();
+    const rows: Promise<User[]> = users.where("role", "vip").execute();
   };
   expect(typeChecks).toBeFunction();
 });

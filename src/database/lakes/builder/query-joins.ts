@@ -7,8 +7,8 @@ import type { UpdateValues } from "./column-ref";
 /** The operators a join condition can use. */
 export type JoinOperator = '=' | '!=' | '<' | '>' | '<=' | '>=';
 
-/** A model to join: an instance, or its class. Matched on fromQuery() so its row type R is inferred. */
-type JoinableModel<R extends object> = { fromQuery(): QueryBuilder<R> };
+/** A model to join: an instance, or its class. Matched on selectQuery() so its row type R is inferred. */
+type JoinableModel<R extends object> = { selectQuery(): QueryBuilder<R> };
 export type JoinTarget<R extends object> = JoinableModel<R> | (new () => JoinableModel<R>);
 
 /** A column of R, bare or table-prefixed, whose type matches V: what the other side of `ON` may be. */
