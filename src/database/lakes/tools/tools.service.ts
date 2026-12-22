@@ -1,6 +1,7 @@
 
 import { Injectable } from "../../../../container";
 import type { DateTimeLakes } from "../interfaces/structure";
+import { uuidv4, uuidv7 } from "./uuid";
 
 
 @Injectable()
@@ -15,6 +16,16 @@ export class ToolLakesService
     }
 
 
+
+    /** A random UUID, version 4. */
+    uuidv4(): string {
+        return uuidv4();
+    }
+
+    /** A time-ordered UUID, version 7: sorts by creation time. */
+    uuidv7(): string {
+        return uuidv7();
+    }
 
     getDateTime(date:Date = new Date()): DateTimeLakes {
         // getMonth() is 0-indexed, so add 1

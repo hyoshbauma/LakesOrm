@@ -1099,7 +1099,7 @@ const result = await tx.commit();   // BEGIN, the operations in order, COMMIT
 | `addOperation(fn)` | Queues `async (c) => { ... }`. Returns the builder, so calls can be chained. |
 | `commit()` | Sends BEGIN, runs the operations one after another, then COMMIT. If one throws: ROLLBACK, the error is thrown again, and the connection goes back to the pool. |
 
-- Nothing is sent before `commit()`, so one operation cannot use a value returned by another: choose ids up front (`crypto.randomUUID()`) when a later row needs them.
+- Nothing is sent before `commit()`, so one operation cannot use a value returned by another: choose ids up front (`uuidv7()`, see [Generating ids](#generating-ids-uuidv4-and-uuidv7)) when a later row needs them.
 - Rows returned by `c.query()` are raw: snake_case keys, and encrypted columns and ids are not decrypted.
 - Only queries sent with `c.query()` are in the transaction. A model call such as `userTable.create()` inside an operation runs outside it; use `DB.transaction()` for that.
 
@@ -1260,6 +1260,32 @@ orderTable.where('status', 'cancelled').buildDelete();
 | `TransactionBuilder.execute()` | `commit()`: only query builders have `execute()` |
 | `IN ( $1 , $2 )`, `... ;` at the end, `ON CONFLICT ("email")` | `IN ($1, $2)`, no `;`, `ON CONFLICT (email)` |
 | `UPDATE ... SET a = $1 WHERE id = $2 RETURNING *` | `UPDATE ... SET a = $2 WHERE id = $1 RETURNING orders.*` (same result) |
+
+## Generating ids: uuidv4() and uuidv7()
+
+LakesORM exports two id generators, so your code can choose an id before the row is written (for example to use it in several inserts):
+
+```ts
+import { uuidv4, uuidv7, uuidv7Date } from '@blm/lakesorm';
+
+uuidv4();   // 'f3ec177a-0c1f-4c2e-8e66-6ae4710fbb5d'  random
+uuidv7();   // '01a29fad-6338-76f7-9313-ea898af206f3'  starts with the creation time
+
+const id = uuidv7();
+await paymentTable.create({ id, orderId: 3, amount: 400 });   // a model whose id column is UUID
+uuidv7Date(id);   // Date the id was made (to the millisecond); throws if id is not a UUIDv7
+```
+
+| Function | Returns | Use it for |
+|---|---|---|
+| `uuidv4()` | a random UUID (RFC 9562 version 4) | ids that must not reveal anything |
+| `uuidv7()` | a time-ordered UUID (version 7): 48-bit Unix milliseconds, then random bits | primary keys: new ids sort after older ones, so index inserts stay at the end of the index |
+| `uuidv7Date(id)` | the `Date` stored in a UUIDv7 | reading when an id was created |
+
+- Ids made by one process always come out in increasing order, even several in the same millisecond or when the system clock goes back.
+- The same functions are on `ToolLakesService`: `tools.uuidv4()`, `tools.uuidv7()`.
+- To let PostgreSQL generate the id instead, use `defaultFn: 'gen_random_uuid()'` or `defaultFn: 'uuidv7()'` (PostgreSQL 18+) on a `UUID` column.
+- A UUIDv7 shows when the row was created. Use `uuidv4()` where that must stay hidden.
 
 ## Encrypted columns
 
