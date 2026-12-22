@@ -30,7 +30,6 @@ export function Singleton<T extends { new (...args: any[]): {} }>(constructor: T
 }
 
 
-
 export class Container {
   
   protected dependencies : any[] = [];

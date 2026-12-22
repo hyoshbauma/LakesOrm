@@ -3,36 +3,27 @@ import * as path from 'path';
 import { readdir } from "node:fs/promises";
 import type { Migration, MigrationContext, MigrationRecord, MigrationResult } from './interfaces/migration';
 import { Database, type TransactionContext } from './builder/database';
-import { lakesTableMigrationPath, lakesMigrationsPath } from './tools/location';
-import { Injectable, Singleton } from '../../../container';
+import { lakesTableMigrationPath } from './tools/location';
+import { Injectable } from '../../../container';
 import { ormPaths, type OrmPath } from '../path-registry';
 import console from 'node:console';
 
-// @Singleton
 @Injectable()
 export class MigrationService extends Database {
   private migrationsPaths: OrmPath;
   private tableName: string;
 
   constructor(
-  //   options: {
-  //   connectionString: string;
-  //   migrationsPath: string;
-  //   tableName?: string;
-  // }
 ) {
     super();
-    // this.migrationsPath = options.migrationsPath;
     this.migrationsPaths = ormPaths;
-    // this.tableName = options.tableName || 'schema_migrations';
     this.tableName = 'schema_migrations';
   }
 
   // Initialize migration tracking table
   async initialize(): Promise<void> {
-    
-    // console.log('creating the migration table');
-    
+
+
     await this.lakesOrm.db.query(`
       CREATE TABLE IF NOT EXISTS ${this.tableName} (
         id SERIAL PRIMARY KEY,
@@ -43,7 +34,6 @@ export class MigrationService extends Database {
       )
     `);
 
-    // console.log('creating the migration lock table');
 
     // Create lock table for preventing concurrent migrations
     await this.lakesOrm.db.query(`
@@ -55,7 +45,6 @@ export class MigrationService extends Database {
       )
     `);
 
-    // console.log('Inserting the the migration lock table');
 
     await this.lakesOrm.db.query(`
       INSERT INTO ${this.tableName}_lock (id) VALUES (1)

@@ -2,8 +2,6 @@ import { Command } from 'commander';
 import { LakesCtlFacade } from './lakes/lake.command';
 
 
-
-
 export function lakesOrmCtl (lakesClt : LakesCtlFacade){
 
 const program = new Command();
@@ -12,7 +10,6 @@ program
   .name('lakesOrm')
   .description('Database migration tool')
   .version('1.0.0');
-
 
 
 program
@@ -46,7 +43,6 @@ program
     if(options.down) await lakesClt.migrationDown();
 
   });
-
 
 
 program.parseAsync().catch((error) => {

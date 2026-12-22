@@ -1,4 +1,4 @@
-import { Container, Injectable, Singleton } from "../../../container";
+import { Container, Injectable } from "../../../container";
 import { ToolLakesService } from "./tools/tools.service";
 import { MigrationService } from "./migration.service";
 import { MigrationTemplateService } from "./templates/migration.template";

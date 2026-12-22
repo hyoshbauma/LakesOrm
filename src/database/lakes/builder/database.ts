@@ -1,7 +1,5 @@
 import  { Pool, type PoolClient, type QueryResult } from 'pg';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { Singleton } from '../../../../container';
-import type { CamelizeKeys } from '../types/type-case';
 import { CryptoAes256C } from '../tools/crypto';
 import type { BuiltQuery } from '../interfaces/structure';
 import type { LakesOrm } from '../interfaces/driver';
@@ -17,7 +15,6 @@ export interface TransactionContext {
 }
 
 // connection to the db
-// @Singleton
 export class Database {
 
     // the open DB.transaction() of the code running now: every query made inside its callback,
@@ -94,24 +91,6 @@ export class Database {
         return pool;
     }
 
-    /**
-     *  Prostgres connection
-     **/
-    private mysqlConnection()
-    {
-        const connectionString: string = process.env.DATABASE_URL!;
-        // Create the connection pool
-        // const pool = this.mysql.createPool({
-        //     host: process.env.DB_HOST || 'localhost',
-        //     user: process.env.DB_USER || 'root',
-        //     password: process.env.DB_PASSWORD || '',
-        //     database: process.env.DB_NAME || 'test_db',
-        //     waitForConnections: true,
-        //     connectionLimit: 10,
-        //     queueLimit: 0,
-        // });
-    }
-
 
 
     /**
@@ -173,20 +152,6 @@ export class Database {
         return str.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
     }
 
-    protected camelToSnakeCaseList(str: string[]): string[] {
-
-        let listString : string[] = [];
-
-        for (let index = 0; index < str.length; index++) {
-
-            const element:string = str[index]!;
-
-            listString.push(this.camelToSnakeCase(element));
-                
-        }
-        return listString;
-    }
-
     protected convertKeysToSnakeCase(obj: Record<string, any>): any {
         //
         const result: Record<string, any> = {};
@@ -217,9 +182,6 @@ export class Database {
         if (obj instanceof Date) {
             return obj as any;
         }
-        // if (obj instanceof encrypted) {
-        //     return obj as any;
-        // }
         if (Array.isArray(obj)) {
             return obj.map((v) => this.camelizeKeys(v, nested)) as any;
         }
@@ -235,7 +197,7 @@ export class Database {
                         ];
                     }
 
-                    // // get the encrypted columns and decrypt them
+                    // encrypted columns are decrypted
                     if(this.encryptedColumns.includes(key)){
                         return [
                             key.replace(/_([a-z])/g, (_, char) => char.toUpperCase()),

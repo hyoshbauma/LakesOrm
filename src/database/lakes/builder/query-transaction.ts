@@ -1,6 +1,4 @@
-import type { Pool, PoolClient } from "pg";
-import { Singleton } from "../../../../container";
-import type { BuiltQuery } from "../interfaces/structure";
+import type { PoolClient } from "pg";
 import { Database } from "./database";
 
 
@@ -10,7 +8,6 @@ import { Database } from "./database";
 type TransactionOperation = (client: PoolClient) => Promise<void>;
 
 // The Transaction Manager Class
-// @Singleton
 export class TransactionBuilder extends Database {
 
     private client: PoolClient | null = null;
@@ -61,7 +58,6 @@ export class TransactionBuilder extends Database {
      */
     public async commit(): Promise<{ success: true; message: string }> {
 
-        let transactionSuccessful = false;
         let failedRollback: Error | undefined;
 
         // reuse the client acquired by begin()
@@ -80,7 +76,6 @@ export class TransactionBuilder extends Database {
 
             // 3. If successful, commit the transaction
             await this.client.query('COMMIT');
-            transactionSuccessful = true;
             console.log("Transaction successfully committed.");
             return { success: true, message: "Transaction completed." };
 
@@ -116,146 +111,6 @@ export class TransactionBuilder extends Database {
             // Reset state regardless of success or failure
             this.isTransactionActive = false;
             this.operations = [];
-
-            
         }
     }
-
-    /**
-     * Finalizes the sequence and returns the full SQL log.
-     * Note: This is usually called after commit() or rollback().
-     */
-    // public getTransactionLog(): { sql: string; success: boolean }[] {
-    //     return this.sqlCommands.map(sql => ({ sql, success: true }));
-    // }
-    
-    // private isActive: boolean = false;
-
-    // constructor() { 
-    //     // 'any' represents your actual DB connection/client
-    //     super();
-    //     console.log("Transaction Manager initialized.");
-    // }
-
-    // /**
-    //  * Begins a transaction.
-    //  */
-    // public async begin(): Promise<void> {
-    //     if (this.isActive) {
-    //         throw new Error("Transaction is already active.");
-    //     }
-    //     this.isActive = true;
-
-    //     console.log("Transaction is activated.");
-
-    //     try {
-    //         // -- This cleans the slate.,
-    //         await this.execute({
-    //             sql : `BEGIN ;` ,
-    //             params: []
-    //         });
-            
-    //     } catch (error: any) {
-
-    //         console.log("Error : "+error.message);
-    //     }
-    // }
-
-    // /**
-    //  * Adds a statement to the transaction log.
-    //  */
-    // public async query(statement: BuiltQuery): Promise<void> {
-    //     if (!this.isActive) {
-    //         throw new Error("Cannot add statement. Transaction must be started first.");
-    //     }
-
-    //     console.log(`[SQL Queued]: ${statement.sql}`);
-        
-
-    //     try {
-    //         // run the query
-    //         await this.execute(statement);
-            
-    //     } catch (error: any) {
-
-    //         console.log("Error : "+error.message);
-    //     }
-        
-    // }
-
-    // /**
-    //  *  Set a checkpoint
-    //  */
-    // public async setCheckpoint(checkpoint: string): Promise<void> {
-    //     // check if transaction has started
-    //     if (!this.isActive) {
-    //         throw new Error("Cannot add statement. Transaction must be started first.");
-    //     }
-
-    //     console.log("Set Transaction check point");
-
-    //     // -- Set a transaction checkpoint
-    //     await this.execute({
-    //         sql: `SAVEPOINT ${checkpoint};`,
-    //         params: []
-    //     });
-    // }
-
-    // /**
-    //  * Commits all pending operations successfully.
-    //  */
-    // public async commit(): Promise<void> {
-    //     if (!this.isActive) {
-    //         throw new Error("No active transaction to commit.");
-    //     }
-
-    //     console.log("Transaction has been commited");
-
-    //     try {
-    //          // -- Permanently saves all update
-    //         await this.execute({
-    //             sql: `COMMIT ; `,
-    //             params: []
-    //         });
-            
-    //     } catch (error: any) {
-
-    //         console.log("Error : "+error.message);
-    //     }
-    // }
-
-    // /**
-    //  * Rolls back all operations if an error occurs.
-    //  */
-    // public async rollback(): Promise<void> {
-    //     if (!this.isActive) {
-    //         console.log("No active transaction to rollback.");
-    //         return;
-    //     }
-
-    //     console.log("Transaction has been Rollback");
-
-    //     // -- This cleans the slate.
-    //     await this.execute({
-    //         sql: `ROLLBACK ; `,
-    //         params: []
-    //     });
-        
-    // }
-
-    // /**
-    //  * Rolls back Only one check point if an error occurs.
-    //  */
-    // public async rollbackPartial(checkpoint: string): Promise<void> {
-    //     if (!this.isActive) {
-    //         console.log("No active transaction to rollback.");
-    //         return;
-    //     }
-
-    //     // -- Undoes ONLY that check point step"
-    //     await this.execute({
-    //         sql: `ROLLBACK TO SAVEPOINT ${checkpoint} ; `,
-    //         params: []
-    //     });
-    // }
 }

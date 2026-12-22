@@ -1,8 +1,7 @@
 // query-builder.ts
 import type { BuiltQuery, WhereCondition } from "../interfaces/structure";
 import type { DatabaseSchema } from "../interfaces/schema";
-import { CryptoAes256C } from "../tools/crypto";
-import type { ColumnNames, ColumnType, JSONValue, Operator, QualifiedColumn, QualifiedType, Selected, SelectedTypes, ValueOperator } from "../types/type-db";
+import type { ColumnNames, JSONValue, Operator, QualifiedColumn, QualifiedType, Selected, SelectedTypes, ValueOperator } from "../types/type-db";
 import { Database } from "./database";
 import { ColumnRef, type UpdateValues } from "./column-ref";
 
@@ -46,13 +45,6 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
     return this;
   }
 
-  // Add a WHERE condition with type-safe column and value
-  // where<K extends ColumnNames<T>>(
-  //   column: K,
-  //   operator: NullOperator
-  // ): this;
-  // where('status', 'paid') means where('status', '=', 'paid')
-  // the column can carry its table: where('orders.id', '=', 3)
   where<K extends QualifiedColumn<T>>(
     column: K,
     value: QualifiedType<T, K>

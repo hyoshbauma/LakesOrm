@@ -1,6 +1,6 @@
 import type { BuiltQuery, ColumnType, IndexDefinition } from "../interfaces/structure";
 import type { DatabaseSchema } from "@lakes/interfaces/schema";
-import type { ColumnNames, DataType, defaultFn, foreignKeyAction, RelationTable } from "../types/type-db";
+import type { ColumnNames, DataType, defaultFn, foreignKeyAction } from "../types/type-db";
 import { Database } from "./database";
 
 // Create builder with type-safe column values
@@ -143,7 +143,6 @@ export class CreateTableBuilder<T extends object, S extends object = DatabaseSch
 }
 
 
-
 // delete table query builder
 export class DeleteTableBuilder<T extends object, S extends object = DatabaseSchema> extends Database {
   private tableName: string;
@@ -176,24 +175,6 @@ export class AlterTableBuilder<T extends object, S extends object = DatabaseSche
     super(table);
     this.tableName = this.camelToSnakeCase(table);
   }
-
-  /** Adds a column to the table with fluent constraint configurations */
-  // public addColumn(
-  //   name: string, 
-  //   type: DataType, 
-  //   constraints?: { nullable?: boolean; primaryKey?: boolean; unique?: boolean; default?: string|number ; foreignKey? : {table? : Exclude<keyof DatabaseSchema, T>, column? : string }},
-  // ): this {
-  //   this.columns.push({
-  //     name,
-  //     type,
-  //     nullable: constraints?.nullable ?? true,
-  //     primaryKey: constraints?.primaryKey ?? false,
-  //     unique: constraints?.unique ?? false,
-  //     defaultValue: constraints?.default,
-  //     references: constraints?.foreignKey ? { table: constraints!.foreignKey!.table, column: constraints?.foreignKey?.column} : undefined
-  //   });
-  //   return this;
-  // }
 
   /** drops a column to the table with fluent constraint configurations */
   public dropColumn(

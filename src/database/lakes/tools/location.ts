@@ -11,8 +11,4 @@ export const lakesTablePath = `${lakesPath}/tables`;
 
 export const lakesTableMigrationPath = `${lakesPath}`;
 
-export const lakesMigrationsPath = `migration`;
-
-export const lakesTableSchemaPath = `./lakes/tables`;
-
 export const schemaPath = lakesInterfacesPath +'/schema.ts'

@@ -1,5 +1,4 @@
 import * as crypto from 'crypto';
-// import { createHmac, timingSafeEqual } from 'crypto';
 
 interface EncryptionResult {
   iv: string;
@@ -133,8 +132,6 @@ export class CryptoAes256C {
     };
 
     const jsonEcrypted: string = JSON.stringify(encryptedData);
-
-    // let sha = this.base64Encode(jsonEcrypted);
 
     return this.base64Encode(jsonEcrypted);
   }

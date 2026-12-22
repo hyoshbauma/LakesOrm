@@ -1,6 +1,5 @@
 
 
-// import type { DatabaseSchema } from "../interfaces/schema";
 
 export abstract class AbstractMigration<T> {
   // Enforce schema tracking in every migration file

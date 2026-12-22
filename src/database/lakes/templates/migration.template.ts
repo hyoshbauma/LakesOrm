@@ -1,8 +1,8 @@
 
 
-import type { DateTimeLakes, TableSchema } from "../interfaces/structure";
+import type { TableSchema } from "../interfaces/structure";
 import { lakesTableMigrationPath } from "../tools/location";
-import { Injectable, Singleton } from "../../../../container";
+import { Injectable } from "../../../../container";
 import { ToolLakesService } from "../tools/tools.service";
 
 

@@ -141,7 +141,4 @@ export class JoinableQueryBuilder<T extends object, S extends object = DatabaseS
     };
   }
 
-  // update() and delete() come from QueryBuilder: after join() they write the queried table's rows
-  // through the joins, as UPDATE ... FROM / DELETE ... USING:
-  //   orderTable.join(userTable, 'userId', 'id').where('users.role', 'vip').update({ status: 'priority' })
 }

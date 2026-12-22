@@ -1,8 +1,6 @@
 // query-builder.ts
 import type { BuiltQuery, WhereCondition } from "../interfaces/structure";
 import type { DatabaseSchema } from "../interfaces/schema";
-import { CryptoAes256C } from "../tools/crypto";
-import type { CamelizeKeys } from "../types/type-case";
 import type { ColumnNames, ColumnType, JSONValue, Operator, ValueOperator } from "../types/type-db";
 import { Database } from "./database";
 import { belongsTo } from "../interfaces/belongto";
@@ -45,12 +43,6 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
     return this;
   }
 
-//   // selete also these tables
-//   with(tables : BaseModel[]):this{
-
-//     return this;
-//   }
-
   // selete also  only this table
   withOnly(table: belongsTo):this{
 
@@ -89,12 +81,6 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
     return this;
   }
 
-  // Add a WHERE condition with type-safe column and value
-  // where<K extends ColumnNames<T>>(
-  //   column: K,
-  //   operator: NullOperator
-  // ): this;
-  // where('status', 'paid') means where('status', '=', 'paid')
   where<K extends ColumnNames<T>>(
     column: K,
     value: ColumnType<T, K>

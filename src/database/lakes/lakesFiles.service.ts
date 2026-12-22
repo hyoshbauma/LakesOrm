@@ -203,7 +203,6 @@ export interface belongsTo<T extends object = DatabaseSchema> {
 
         // push new table
         database.tables.push(tableSchema);
-        // database.list.push(tableSchema.name);
 
         // adjust the count
         database.tableCount = database.tables.length; 
@@ -219,15 +218,10 @@ export interface belongsTo<T extends object = DatabaseSchema> {
         const database: DatabaseJson = await this.getDbJsonSchema();
 
 
-        database.tables = database.tables.filter((element, index, array) => {
+        database.tables = database.tables.filter((element) => {
             // Return true to keep the element, false to discard it
             return element.name != tableName.toLowerCase()
             });
-
-        // database.list = database.list.filter((element, index, array) => {
-        //     // Return true to keep the element, false to discard it
-        //     return element !== tableName.toLowerCase()
-        //     });
 
         // adjust the count
         database.tableCount = database.tables.length; 
@@ -288,11 +282,5 @@ export interface belongsTo<T extends object = DatabaseSchema> {
 
     
 }
-
-
-
-
-
-
 
 
