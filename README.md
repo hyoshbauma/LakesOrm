@@ -1,6 +1,6 @@
 # Lakes ORM
 
-LakesORM is a modern Object-Relational Mapper (ORM) built specifically for TypeScript (Bun) developers, designed to simplify PostgreSQL database interactions. Currently in the Staging phase, version 0.1.67 is an actively developed release, focusing on robust data modelling and type safety for complex applications.
+LakesORM is a modern Object-Relational Mapper (ORM) built specifically for TypeScript (Bun) developers, designed to simplify PostgreSQL database interactions. It is in active development (see `version` in package.json), focusing on robust data modelling and type safety for complex applications.
 
 ---
 
@@ -8,8 +8,20 @@ LakesORM is a modern Object-Relational Mapper (ORM) built specifically for TypeS
 
 | Layers | Technology |
 |---|---|
-| Node | Version 22, NPM version 11.19.0 |
-| Database | PostgreSQL 18 or higher  |
+| Runtime | Bun (the ORM uses Bun's file APIs); npm 11 to publish the package |
+| Database | PostgreSQL; 18 or higher for generated columns |
+| Driver | `pg`, bundled in the package |
+
+Models use decorators, so the consumer project's `tsconfig.json` needs:
+
+```json
+{
+  "compilerOptions": {
+    "experimentalDecorators": true,
+    "emitDecoratorMetadata": true
+  }
+}
+```
 
 
 
@@ -90,8 +102,18 @@ bun add  @blm/lakesorm
 |---|---|
 | `DATABASE_URL` | Set connection to Postgres |
 | `APP_KEY` | Key for encrypted columns: 32 random bytes, base64-encoded (`openssl rand -base64 32`). Set it in production, before storing encrypted data. Without it a built-in key is used, which is public. Values stored with the built-in key stay readable after `APP_KEY` is set, and are encrypted with `APP_KEY` when they are written again |
+| `DB_CONNECTION` | The driver, `pgsql` by default. `pgsql` is the only one supported |
 
 Full variable reference: [.env.example](.env.example)
+
+Bun loads `.env` by itself.
+
+## Database connection
+
+- All queries share one connection pool (from `pg`) per `DATABASE_URL`, created by the first query. Models and builders never open connections of their own.
+- `DATABASE_URL` is read each time a query is built, so it only has to be set before the first query, not before the models are created.
+- A transaction (`DB.transaction()`, `TransactionBuilder`) borrows one connection from the pool until it ends.
+- The CLI closes the pool when a command finishes, and exits with code 1 when a command fails.
 
 
 ## Folders and Files Command Setup
@@ -221,6 +243,46 @@ Or short format
 ```bash
 bun run lakes migrate -d
 ```
+
+### What `table -c User` writes
+
+Run the CLI from the project root: it reads and writes files under `./src/database`.
+
+| File | Content |
+|---|---|
+| `src/database/lakes/tables/user.ts` | The `User` interface (`id`, `createdAt`, `updatedAt`) and the `UserTable` model, on table `users`. Add your columns to both the interface and the migration. |
+| `src/database/lakes/migration/2026_12_21_100000_create_user.ts` | A migration that creates the table with `id SERIAL`, `created_at` and `updated_at`, and drops it on rollback. |
+| `src/database/lakes/interfaces/schema.ts` | Regenerated: `DatabaseSchema` (one key per table: `user`, `order`...) and `ColumnNames<T>`. Don't edit it by hand. |
+| `src/database/data/database.json` | The list of tables the CLI created. Commit it with the rest. |
+
+- The name is lowercased and an s is added: `table -c User` gives table `users`; `table -c OrderItem` gives file `orderitem.ts`, model `OrderitemTable` and table `orderitems`. Use one word, or rename the class and table in the generated file.
+- Foreign keys also add the s (`foreignKey: { table: 'user' }` references `users`), so give tables plain +s plurals.
+- `table -c` refuses a table that already exists. `table -d` deletes only the files: the table stays in the database until a migration drops it, so roll back first.
+
+### How migrations run
+
+```bash
+$ bun run lakes migrate -u
+Running migration: users
+Completed: users (14ms)
+
+Migration summary:
+  OK users (14ms)
+
+$ bun run lakes migrate -s
+Executed migrations:
+  [x] users
+
+Pending migrations:
+  [ ] orders
+```
+
+- Every `.ts` file in `src/database/lakes/migration/` is a migration. It exports a class named `Migration` with `up()` and `down()`, a `name` and a `timestamp`. Migrations run in `timestamp` order.
+- What ran is recorded by `name` in the `schema_migrations` table, so every migration needs its own name: two with the same name stop the run (`Duplicate migration name`).
+- `migrate -i` creates the tracking tables; the other `migrate` commands create them too when they are missing.
+- `migrate -d` rolls back one migration, the last one that ran. Run it again to go further back.
+- One run at a time: a lock in `schema_migrations_lock` makes a second run fail with `Could not acquire migration lock`. A lock left by a crashed run expires after 10 minutes.
+- A failing migration stops the run and is not recorded; the ones before it stay applied. Statements it already ran are not undone, so check the database, fix the file and run `migrate -u` again.
 
 ## Some Migration codes (Don't copy this code)
 
@@ -736,6 +798,17 @@ await userTable.where('role', 'admin').exists();
 // one page and the total: { data, total, perPage, currentPage, lastPage }
 await userTable.paginate(15, 2);
 await userTable.paginate(15, 2, userTable.where('role', 'admin'));
+
+// limit() / offset() are the same as take() / skip()
+await userTable.query().orderBy('id').limit(10).offset(20).get();
+// SELECT * FROM users ORDER BY id ASC LIMIT 10 OFFSET 20
+
+// JSON / JSONB columns (with: interface User { ...; settings?: object })
+await userTable.query().whereJsonContains('settings', { theme: 'dark' }).get();
+// SELECT * FROM users WHERE settings @> $1::jsonb          params: ['{"theme":"dark"}']
+await userTable.query().whereJsonEquals('settings', ['notifications', 'email'], 'weekly').get();
+// SELECT * FROM users WHERE settings -> 'notifications' ->> 'email' = $1    params: ['weekly']
+// the key names are written into the SQL as they are: pass fixed names, never user input
 ```
 
 Joins: `orderTable.join(userTable, 'orders.userId', '=', 'users.id')` gives `INNER JOIN users ON orders.user_id = users.id`. You pass the model to join (or its class), which types the joined columns. The first column belongs to the table being queried, the second to the joined one; bare names get their table in front, and without an operator it is `=`. The two columns must have the same type.
@@ -796,6 +869,10 @@ Inserting, updating and deleting. The attributes are typed by the model's interf
 // with: interface User { readonly id?: number; firstName: string; lastName: string; email: string; createdAt?: Date }
 
 await userTable.create({ firstName: 'John', lastName: 'Doe', email: 'john@doe.com' });   // returns the new row
+await userTable.insert([                                                  // several rows, one statement
+  { firstName: 'Jane', lastName: 'Doe', email: 'jane@doe.com' },
+  { firstName: 'Linda', lastName: 'Zhone', email: 'linda@zhone.com' },
+]);                                                                       // returns the new rows
 await userTable.update(1, { firstName: 'Jane' });                        // returns the updated row, or null
 await userTable.destroy(1);                                              // or destroy([1, 2, 3]); returns the count
 
@@ -1058,6 +1135,44 @@ await orderTable.join(userTable, 'userId', 'id').whereNotNull('users.deletedAt')
 - `update()` returns the updated rows, `delete()` the number of rows deleted.
 - Without `where()`, they update or delete every row of the table, as the SQL would.
 - Through a join they work after `join()` and `crossJoin()`, and throw after `leftJoin()` / `rightJoin()`.
+
+## Query builders: build() and save()
+
+Every model also hands out the builder behind each write. `build()` returns the SQL and its params without running anything (for logs, tests, or `c.query()` in a `TransactionBuilder`); `save()` runs it. Values go through encryption like any other write.
+
+```typescript
+const insert = userTable.createQuery()
+  .values({ firstName: 'John', lastName: 'Doe', email: 'john@doe.com' })
+  .build();
+// insert.sql:    INSERT INTO users (first_name, last_name, email) VALUES ($1, $2, $3) RETURNING *
+// insert.params: ['John', 'Doe', 'john@doe.com']
+
+await orderTable.insertQuery().values([ /* rows */ ]).save();             // several rows
+
+await orderTable.updateQuery().set('status', 'paid').where('id', '=', 3).save();
+// UPDATE orders SET status = $1 , updated_at = NOW() WHERE id = $2 RETURNING *
+
+await orderTable.deleteQuery().where('status', '=', 'cancelled').save();  // the number deleted
+await orderTable.deleteQuery().whereIn('id', [4, 5]).save();
+
+// insert, or update the row that has the same email (needs a UNIQUE constraint on email)
+await userTable.upsetQuery()
+  .values([{ firstName: 'John', lastName: 'Doe', email: 'john@doe.com' }])
+  .conflictOn('email')
+  .doUpdateSet('firstName', 'lastName')
+  .save();
+// INSERT INTO users (first_name, last_name, email) VALUES ($1, $2, $3)
+//   ON CONFLICT ("email") DO UPDATE SET first_name = EXCLUDED.first_name,
+//   last_name = EXCLUDED.last_name, updated_at = NOW() RETURNING *;
+
+// any query: the SELECT, or the UPDATE / DELETE it would send
+userTable.where('email', 'john@doe.com').select('id', 'email').build();
+// SELECT id, email FROM users WHERE email = $1
+orderTable.where('status', 'pending').buildUpdate({ status: 'paid' });
+// UPDATE orders SET status = $2, updated_at = NOW() WHERE status = $1 RETURNING orders.*
+orderTable.where('status', 'cancelled').buildDelete();
+// DELETE FROM orders WHERE status = $1
+```
 
 ## Encrypted columns
 
