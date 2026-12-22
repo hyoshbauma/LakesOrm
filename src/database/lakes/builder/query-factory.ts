@@ -39,7 +39,7 @@ export function from<K extends keyof DatabaseSchema>(
 
 
 
-// newUser.save();
+// newUser.execute();
 
 // Application
     
@@ -61,7 +61,7 @@ export function from<K extends keyof DatabaseSchema>(
 //   // .addColumn('lastName', 'BOOLEAN')
 //   .dropColumn('firstName')
 //   .dropColumn('lastName')
-//   .save();
+//   .execute();
 
 
 
@@ -82,13 +82,13 @@ export function from<K extends keyof DatabaseSchema>(
 // // update many
 // const updateMany = await userTable.updateQuery()
 //   .set('telephone', '2439872312342')
-//   .save();
+//   .execute();
 
 // // // // update many
 // const updateOne = await userTable.updateQuery()
 //   .set('telephone', '243')
 //   .where('id','=',2)
-//   .save();
+//   .execute();
 
 // // select with all colums 
 // export const userQuerys = await userTable.fromQuery()
@@ -122,13 +122,13 @@ export function from<K extends keyof DatabaseSchema>(
 //   ])
 //   .conflictOn('id')
 //   .doUpdateSet('lastName', 'telephone')
-//   .save();
+//   .execute();
 
 
 // const deleteQuery = await userTable.deleteQuery()
 // .where('id','>=',1)
 // .where('id','>=',2)
-// .save();
+// .execute();
 
 // postgres 18 uuidv7
 // postgres 10 - 17 gen_random_uuid
@@ -150,7 +150,7 @@ export function from<K extends keyof DatabaseSchema>(
       // .addColumn('telephones', 'VARCHAR(255)', {unique: true})
       // .addIndex('users_telephones_index', ['firstName'])
       // .dropColumn('telephones')
-      // .save();
+      // .execute();
   // 3. Example Usage
 
 // async function runTransactionExample() {
@@ -304,7 +304,7 @@ export function from<K extends keyof DatabaseSchema>(
     //     //     }
     //     //     ],
     //     // )
-    //     // .save();
+    //     // .execute();
 
       
 

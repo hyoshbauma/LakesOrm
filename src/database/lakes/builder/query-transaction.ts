@@ -58,7 +58,7 @@ export class TransactionBuilder extends Database {
      * This method handles the BEGIN, execution, COMMIT, and ROLLBACK logic.
      * @returns A promise that resolves with the results of the transaction.
      */
-    public override async execute(): Promise<any> {
+    public async execute(): Promise<any> {
 
         let transactionSuccessful = false;
         let failedRollback: Error | undefined;

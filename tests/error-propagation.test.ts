@@ -13,7 +13,7 @@ class Probe extends Database {
     this.lakesOrm = { driver: "pgsql", db: { query: async () => run() } };
   }
   one<T>() { return this.executeOne<T>(query); }
-  many<T>() { return this.execute<T>(query); }
+  many<T>() { return this.runQuery<T>(query); }
 }
 
 test("executeOne rejects when the query fails", async () => {

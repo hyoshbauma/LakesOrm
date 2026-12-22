@@ -136,9 +136,8 @@ export class CreateTableBuilder<T extends object, S extends object = DatabaseSch
     };
   }
 
-  // create the table on the database
-  save<T>(): Promise<T | null> {
-    const build = this.build();
+  // run the CREATE TABLE (and CREATE INDEX) statements
+  execute<T>(): Promise<T | null> {
     return this.executeOne(this.build());
   }
 }
@@ -154,15 +153,16 @@ export class DeleteTableBuilder<T extends object, S extends object = DatabaseSch
     this.tableName = table;
   }
 
-  // save the table data on the database
-  save<T>(): Promise<T | null> {
-
-    const query : BuiltQuery = {
+  build(): BuiltQuery {
+    return {
       sql: `DROP TABLE IF EXISTS ${this.tableName} CASCADE ;`,
       params: []
     };
-    
-    return this.executeOne(query);
+  }
+
+  // run the DROP TABLE
+  execute<T>(): Promise<T | null> {
+    return this.executeOne(this.build());
   }
 }
 
@@ -254,9 +254,8 @@ export class AlterTableBuilder<T extends object, S extends object = DatabaseSche
     };
   }
   
-  // create the table on the database
-  override save<T>(): Promise<T | null> {
-    // const build = this.build();
+  // run the ALTER TABLE (and CREATE INDEX) statements
+  override execute<T>(): Promise<T | null> {
     return this.executeOne(this.build());
   }
 }

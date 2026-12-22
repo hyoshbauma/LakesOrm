@@ -173,14 +173,15 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
 
   // Where a nested jsonb property equals a text/number value (using ->>)
   whereJsonEquals<K extends ColumnNames<T>>(column: K, jsonPath: string[], value: JSONValue): this {
-    const paramKey = `$${this.params.length+1}`;
+    // the key names are parameters too, never SQL: settings -> $1::text ->> $2::text = $3
     const accessor = jsonPath.reduce((acc, key, idx) => {
       const op = idx === jsonPath.length - 1 ? '->>' : '->';
-      return `${acc} ${op} '${key}'`;
+      this.params.push(key);
+      return `${acc} ${op} $${this.params.length}::text`;
     }, this.camelToSnakeCase(column));
 
-    this.conditions.push(`${accessor} = ${paramKey}`);
     this.params.push(value);
+    this.conditions.push(`${accessor} = $${this.params.length}`);
     return this;
   }
 
@@ -299,12 +300,18 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
     return rows[0] ?? null;
   }
 
+  // run the queries: the rows with their relations, as get() returns them
+  execute(): Promise<any>
+  {
+    return this.get();
+  }
+
   // get all the data from the query
   async get(): Promise<any>
   {
     const queries =  this.build();
 
-    let responseOne: any[]  = await this.camelizeList(await  this.execute(queries[0]));
+    let responseOne: any[]  = await this.camelizeList(await  this.runQuery(queries[0]));
 
     // no relation asked or no parent found: nothing to attach
     if (this.targets.length === 0 || responseOne.length === 0) {

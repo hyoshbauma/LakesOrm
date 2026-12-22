@@ -174,7 +174,7 @@ export class Migration {
   name = '${name}';
   timestamp = 1;
   async up() {
-    await new CreateTableBuilder('widgets').addColumn('id', 'SERIAL', { primaryKey: true }).save();
+    await new CreateTableBuilder('widgets').addColumn('id', 'SERIAL', { primaryKey: true }).execute();
     await DB.rawQuery('INSERT INTO widgets DEFAULT VALUES');
     ${failOn ? `await DB.rawQuery('${failOn}');` : ""}
   }

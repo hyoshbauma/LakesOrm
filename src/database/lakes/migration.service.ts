@@ -195,7 +195,7 @@ export class MigrationService extends Database {
     const client = await this.lakesOrm.db.connect();
     const results: MigrationResult[] = [];
     let locked = false;
-    // the schema builders a migration calls (createTable().save(), DB.rawQuery()...) run on this
+    // the schema builders a migration calls (createTable().execute(), DB.rawQuery()...) run on this
     // client, inside the migration's BEGIN ... COMMIT, so a failed migration is rolled back whole
     const transaction: TransactionContext = { client, open: true, savepoints: 0 };
 

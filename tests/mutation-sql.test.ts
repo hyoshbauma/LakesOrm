@@ -27,7 +27,7 @@ test("delete reports the number of deleted rows", async () => {
   const builder = new DeleteQueryBuilder<User>("users").where("id", ">", 0);
   (builder as any).lakesOrm = { driver: "pgsql", db: { query: async () => ({ rows: [], rowCount: 3 }) } };
 
-  expect(await builder.save()).toBe(3);
+  expect(await builder.execute()).toBe(3);
 });
 
 test("upsert needs rows and conflict columns", () => {

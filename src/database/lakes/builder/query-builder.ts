@@ -134,14 +134,15 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
 
   // Where a nested jsonb property equals a text/number value (using ->>)
   whereJsonEquals<K extends ColumnNames<T>>(column: K, jsonPath: string[], value: JSONValue): this {
-    const paramKey = `$${this.params.length+1}`;
+    // the key names are parameters too, never SQL: settings -> $1::text ->> $2::text = $3
     const accessor = jsonPath.reduce((acc, key, idx) => {
       const op = idx === jsonPath.length - 1 ? '->>' : '->';
-      return `${acc} ${op} '${key}'`;
+      this.params.push(key);
+      return `${acc} ${op} $${this.params.length}::text`;
     }, this.camelToSnakeCase(column));
 
-    this.conditions.push(`${accessor} = ${paramKey}`);
     this.params.push(value);
+    this.conditions.push(`${accessor} = $${this.params.length}`);
     return this;
   }
 
@@ -261,7 +262,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
    * Without where(), every row of the table is updated.
    */
   async update(values: UpdateValues<O, T>): Promise<O[]> {
-    const rows = await this.execute<O>(this.buildUpdate(values as Record<string, unknown>));
+    const rows = await this.runQuery<O>(this.buildUpdate(values as Record<string, unknown>));
 
     return this.camelizeKeys(rows) as O[];
   }
@@ -424,7 +425,13 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
   {
     const query =  this.build();
 
-    return this.execute(query);
+    return this.runQuery(query);
+  }
+
+  // run the SELECT: the rows, as get() returns them
+  execute(): Promise<T[]>
+  {
+    return this.get();
   }
 
   // get all the data from the query
@@ -432,7 +439,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
   {
     const query =  this.build();
 
-    const data : T[]  = await this.camelizeList(await this.execute(query));
+    const data : T[]  = await this.camelizeList(await this.runQuery(query));
 
     return data;
   }
