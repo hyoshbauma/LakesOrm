@@ -9,7 +9,7 @@ export class RawQueryBuilder extends Database {
    * never in the SQL text: the database receives them apart from the SQL, so they can't change it.
    */
   async run<T = Record<string, any>>(sql: string, params: unknown[] = []): Promise<T[]> {
-    const rows = await this.execute<T>({ sql, params });
+    const rows = await this.runQuery<T>({ sql, params });
 
     return this.camelizeKeys(rows) as T[];
   }

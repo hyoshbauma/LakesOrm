@@ -282,7 +282,7 @@ Pending migrations:
 - `migrate -i` creates the tracking tables; the other `migrate` commands create them too when they are missing.
 - `migrate -d` rolls back one migration, the last one that ran. Run it again to go further back.
 - One run at a time: a lock in `schema_migrations_lock` makes a second run fail with `Could not acquire migration lock`. A lock left by a crashed run expires after 10 minutes.
-- Each migration runs in its own transaction: everything its `up()` or `down()` does (`createTable().save()`, `alterTable()`, `DB.rawQuery()`, model calls) runs inside it. A failing migration is rolled back whole and not recorded, and the run stops there; the ones before it stay applied. Fix the file and run `migrate -u` again.
+- Each migration runs in its own transaction: everything its `up()` or `down()` does (`createTable().execute()`, `alterTable()`, `DB.rawQuery()`, model calls) runs inside it. A failing migration is rolled back whole and not recorded, and the run stops there; the ones before it stay applied. Fix the file and run `migrate -u` again.
 - Statements PostgreSQL refuses inside a transaction, such as `CREATE INDEX CONCURRENTLY`, cannot be used in a migration.
 
 ## Some Migration codes (Don't copy this code)
@@ -321,7 +321,7 @@ public async up(): Promise<User | null> {
         .addColumn('telephone', 'TEXT', {unique: true, nullable: false})  // to be se by you
         .addColumn('createdAt', 'TIMESTAMP WITH TIME ZONE', {defaultFn: 'NOW()'}) // default comes with the migration file
         .addColumn('updatedAt', 'TIMESTAMP WITH TIME ZONE', {defaultFn: 'NOW()'}) // default comes with the migration file
-        .save();
+        .execute();
 }
 
 ```
@@ -343,7 +343,7 @@ public async up(): Promise<Order | null> {
         .addColumn('createdAt', 'TIMESTAMP WITH TIME ZONE', {defaultFn: 'NOW()'})
         .addColumn('updatedAt', 'TIMESTAMP WITH TIME ZONE', {defaultFn: 'NOW()'})
         .addColumn('userId', 'INT', { foreignKey: {table: 'user', column: 'id'}})
-        .save();
+        .execute();
 }
 
 ```
@@ -366,7 +366,7 @@ export class Migration implements AbstractMigration<User> {
     return new UserTable().alterTable()
       .addColumn('email', 'VARCHAR(255)', { unique: true })
       .addIndex('users_email_idx', ['email'])
-      .save();
+      .execute();
     // ALTER TABLE users ADD COLUMN "email" VARCHAR(255) UNIQUE;
     // CREATE INDEX IF NOT EXISTS "users_email_idx" ON "users" ("email");
   }
@@ -374,7 +374,7 @@ export class Migration implements AbstractMigration<User> {
   public async down(): Promise<User | null> {
     return new UserTable().alterTable()
       .dropColumn('email')
-      .save();
+      .execute();
     // ALTER TABLE users DROP COLUMN "email";
   }
 }
@@ -389,8 +389,8 @@ Schema builder reference (`createTable()`, `alterTable()`, `dropTable()` on ever
 | `addGeneratedColumn(name, type, dependsOn, expression)` | create, alter | `GENERATED ALWAYS AS (expression)`, always `NOT NULL` |
 | `addIndex(name, columns)` | create, alter | `CREATE INDEX IF NOT EXISTS` on the columns |
 | `dropColumn(name)` | alter | Drops a column |
-| `save()` / `build()` | all | Runs the statement / returns the SQL without running it |
-| `dropTable().save()` | model | `DROP TABLE IF EXISTS ... CASCADE` |
+| `execute()` / `build()` | all | Runs the statement / returns the SQL without running it |
+| `dropTable().execute()` | model | `DROP TABLE IF EXISTS ... CASCADE` |
 
 `addColumn` options:
 
@@ -423,7 +423,7 @@ const insertQuery = await userTable.createQuery()
       createdAt: new Date(),
       updatedAt: new Date()
     })
-  .save();
+  .execute();
 
 
 //  Multible insert or builk insert
@@ -442,7 +442,7 @@ const insertBulkQuery = await userTable.insertQuery()
       }
     ],
   )
-  .save();
+  .execute();
 
 
 
@@ -464,7 +464,7 @@ const upsetQuery  = await userTable.upsetQuery()
     )
     .conflictOn('telephone') // these column must have unique constrain set
     .doUpdateSet('firstName', 'lastName', 'telephone')
-    .save()
+    .execute()
 
 console.log(upsetQuery);
 
@@ -710,7 +710,7 @@ const insertSelect = await  orderTable.insertSelectQuery()
                 },
             )
             .where('telephone', '=', '24398321432141')
-            .save();
+            .execute();
 
 consol.log(insertSelect)
 
@@ -808,8 +808,8 @@ await userTable.query().orderBy('id').limit(10).offset(20).get();
 await userTable.query().whereJsonContains('settings', { theme: 'dark' }).get();
 // SELECT * FROM users WHERE settings @> $1::jsonb          params: ['{"theme":"dark"}']
 await userTable.query().whereJsonEquals('settings', ['notifications', 'email'], 'weekly').get();
-// SELECT * FROM users WHERE settings -> 'notifications' ->> 'email' = $1    params: ['weekly']
-// the key names are written into the SQL as they are: pass fixed names, never user input
+// SELECT * FROM users WHERE settings -> $1::text ->> $2::text = $3    params: ['notifications', 'email', 'weekly']
+// the key names are parameters like the value, so they can come from user input
 ```
 
 Joins: `orderTable.join(userTable, 'orders.userId', '=', 'users.id')` gives `INNER JOIN users ON orders.user_id = users.id`. You pass the model to join (or its class), which types the joined columns. The first column belongs to the table being queried, the second to the joined one; bare names get their table in front, and without an operator it is `=`. The two columns must have the same type.
@@ -1137,9 +1137,11 @@ await orderTable.join(userTable, 'userId', 'id').whereNotNull('users.deletedAt')
 - Without `where()`, they update or delete every row of the table, as the SQL would.
 - Through a join they work after `join()` and `crossJoin()`, and throw after `leftJoin()` / `rightJoin()`.
 
-## Query builders: build() and save()
+## Query builders: build() and execute()
 
-Every model also hands out the builder behind each write. `build()` returns the SQL and its params without running anything (for logs, tests, or `c.query()` in a `TransactionBuilder`); `save()` runs it. Values go through encryption like any other write.
+Every builder has the same two methods: `build()` returns the SQL and its params without running anything (for logs, tests, or `c.query()` in a `TransactionBuilder`), and `execute()` runs it. That covers the write builders below, the schema builders (`createTable()`, `alterTable()`, `dropTable()`), and every query: on a SELECT, `execute()` returns the same rows as `get()`. Values go through encryption like any other write.
+
+`save()` was removed: use `execute()`. Migrations written before this version call `.save()` and must be changed to `.execute()` (a search and replace in `src/database/lakes/migration/`).
 
 ```typescript
 const insert = userTable.createQuery()
@@ -1148,20 +1150,20 @@ const insert = userTable.createQuery()
 // insert.sql:    INSERT INTO users (first_name, last_name, email) VALUES ($1, $2, $3) RETURNING *
 // insert.params: ['John', 'Doe', 'john@doe.com']
 
-await orderTable.insertQuery().values([ /* rows */ ]).save();             // several rows
+await orderTable.insertQuery().values([ /* rows */ ]).execute();             // several rows
 
-await orderTable.updateQuery().set('status', 'paid').where('id', '=', 3).save();
+await orderTable.updateQuery().set('status', 'paid').where('id', '=', 3).execute();
 // UPDATE orders SET status = $1 , updated_at = NOW() WHERE id = $2 RETURNING *
 
-await orderTable.deleteQuery().where('status', '=', 'cancelled').save();  // the number deleted
-await orderTable.deleteQuery().whereIn('id', [4, 5]).save();
+await orderTable.deleteQuery().where('status', '=', 'cancelled').execute();  // the number deleted
+await orderTable.deleteQuery().whereIn('id', [4, 5]).execute();
 
 // insert, or update the row that has the same email (needs a UNIQUE constraint on email)
 await userTable.upsetQuery()
   .values([{ firstName: 'John', lastName: 'Doe', email: 'john@doe.com' }])
   .conflictOn('email')
   .doUpdateSet('firstName', 'lastName')
-  .save();
+  .execute();
 // INSERT INTO users (first_name, last_name, email) VALUES ($1, $2, $3)
 //   ON CONFLICT ("email") DO UPDATE SET first_name = EXCLUDED.first_name,
 //   last_name = EXCLUDED.last_name, updated_at = NOW() RETURNING *;
@@ -1169,11 +1171,25 @@ await userTable.upsetQuery()
 // any query: the SELECT, or the UPDATE / DELETE it would send
 userTable.where('email', 'john@doe.com').select('id', 'email').build();
 // SELECT id, email FROM users WHERE email = $1
+await userTable.where('email', 'john@doe.com').select('id', 'email').execute();   // the rows, as get()
 orderTable.where('status', 'pending').buildUpdate({ status: 'paid' });
 // UPDATE orders SET status = $2, updated_at = NOW() WHERE status = $1 RETURNING orders.*
 orderTable.where('status', 'cancelled').buildDelete();
 // DELETE FROM orders WHERE status = $1
 ```
+
+| Builder | `execute()` returns |
+|---|---|
+| `createQuery()` | the new row, or null |
+| `insertQuery()`, `updateQuery()`, `upsetQuery()` | the rows written |
+| `deleteQuery()` | the number of rows deleted |
+| `insertUsingQuery()` | the rows inserted; takes the same `(columns, query, values)` as `build()` |
+| `createTable()`, `alterTable()`, `dropTable()` | null |
+| any SELECT query (`where()`, `query()`, `join()`, `fromWithBuilder()`...) | the rows, as `get()` |
+
+- `insertQuery()` and `upsetQuery()` write every column any row sets; a row that leaves one out gets the column's `DEFAULT`.
+- In an upsert, give every row the same columns: on conflict, a column a row left out is updated to its default.
+- `updateQuery()` and `deleteQuery()` without `where()` affect every row of the table.
 
 ## Encrypted columns
 

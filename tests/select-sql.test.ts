@@ -66,7 +66,8 @@ test("JSON conditions use the snake_case column", () => {
   expect(sql(contains.sql)).toBe("SELECT * FROM orders WHERE meta_data @> $1::jsonb");
 
   const equals = new QueryBuilder<Order>("orders").whereJsonEquals("metaData", ["a", "b"], "x").build();
-  expect(sql(equals.sql)).toBe("SELECT * FROM orders WHERE meta_data -> 'a' ->> 'b' = $1");
+  expect(sql(equals.sql)).toBe("SELECT * FROM orders WHERE meta_data -> $1::text ->> $2::text = $3");
+  expect(equals.params).toEqual(["a", "b", "x"]);
 });
 
 test("count() keeps the whereIn condition and returns a number", async () => {
@@ -132,5 +133,25 @@ test("the relationship builder's JSON conditions use the snake_case column", () 
   expect(sql(contains!.sql)).toBe("SELECT * FROM orders WHERE meta_data @> $1::jsonb");
 
   const [equals] = new QueryWithBuilder<Order>("orders").whereJsonEquals("metaData", ["a", "b"], "x").build();
-  expect(sql(equals!.sql)).toBe("SELECT * FROM orders WHERE meta_data -> 'a' ->> 'b' = $1");
+  expect(sql(equals!.sql)).toBe("SELECT * FROM orders WHERE meta_data -> $1::text ->> $2::text = $3");
+  expect(equals!.params).toEqual(["a", "b", "x"]);
+});
+
+test("whereJsonEquals() never writes a key name into the SQL", () => {
+  const key = "x' OR '1'='1";
+  const built = new QueryBuilder<Order>("orders")
+    .where("status", "=", "paid")
+    .whereJsonEquals("metaData", ["prefs", key], "dark")
+    .where("userId", "=", 7)
+    .build();
+
+  expect(built.sql).not.toContain(key);
+  expect(sql(built.sql)).toBe(
+    "SELECT * FROM orders WHERE status = $1 AND user_id = $5 AND meta_data -> $2::text ->> $3::text = $4",
+  );
+  expect(built.params).toEqual(["paid", "prefs", key, "dark", 7]);
+
+  const [related] = new QueryWithBuilder<Order>("orders").whereJsonEquals("metaData", [key], "dark").build();
+  expect(related!.sql).not.toContain(key);
+  expect(related!.params).toEqual([key, "dark"]);
 });

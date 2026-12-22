@@ -363,12 +363,12 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
    * the model's interface T: every attribute it requires must be given.
    */
   async create(attributes: T): Promise<T | null> {
-    return await this.createQuery().values(attributes).save<T>() as T | null;
+    return await this.createQuery().values(attributes).execute<T>() as T | null;
   }
 
   /** Insert several rows and return them. */
   async insert(instances: T[]): Promise<T[]> {
-    return await this.insertQuery().values(instances).save<T>() as T[];
+    return await this.insertQuery().values(instances).execute<T>() as T[];
   }
 
   /**
@@ -390,7 +390,7 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
     query: SelectSource & Selected<{ -readonly [I in keyof C]: T[C[I] & keyof T] }>,
     values: Partial<Writable<T>> = {},
   ): Promise<T[]> {
-    return await this.insertUsingQuery().save([...columns], query, values as Record<string, unknown>);
+    return await this.insertUsingQuery().execute([...columns], query, values as Record<string, unknown>);
   }
 
   /**
@@ -408,7 +408,7 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
       builder.set(column, attributes[column] as T[typeof column]);
     }
 
-    const rows = await builder.where(this.primaryKey, '=', id as never).save<T>();
+    const rows = await builder.where(this.primaryKey, '=', id as never).execute<T>();
     return rows[0] ?? null;
   }
 
@@ -419,7 +419,7 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
     // never send a DELETE without a WHERE
     if (list.length === 0) return 0;
 
-    return await this.deleteQuery().whereIn(this.primaryKey, list as never[]).save();
+    return await this.deleteQuery().whereIn(this.primaryKey, list as never[]).execute();
   }
 
   /**
@@ -459,7 +459,7 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
       .values(instances)
       .conflictOn(...conflict)
       .doUpdateSet(...doUpdateSet)
-      .save<T>();
+      .execute<T>();
   }
 
   // ---------------------------------------------------------------------------

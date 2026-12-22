@@ -150,7 +150,7 @@ export class Database {
 
 
     // Execute a query and return typed results
-    protected async execute<T>(query: BuiltQuery): Promise<T[]> {
+    protected async runQuery<T>(query: BuiltQuery): Promise<T[]> {
         const result: QueryResult | QueryResult[] = await this.lakesOrm.db.query(
         query.sql,
         query.params
@@ -165,7 +165,7 @@ export class Database {
     // Execute and return single result
     protected async executeOne<T>(query: BuiltQuery): Promise<T | null> {
 
-        const results = await this.execute<T>(query);
+        const results = await this.runQuery<T>(query);
         return results[0] || null;
     }
 

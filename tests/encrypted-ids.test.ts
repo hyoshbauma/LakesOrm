@@ -103,7 +103,7 @@ test("create generates a UUID, stores it encrypted and returns it decrypted", as
     (_text, params) => [{ first_name: params[0], id: params[1] }],
   );
 
-  const row: any = await builder.save();
+  const row: any = await builder.execute();
   const stored = seen[0]!.params[1] as string;
 
   expect(seen[0]!.sql).toBe("INSERT INTO users (first_name, id) VALUES ($1, $2) RETURNING *");
@@ -312,9 +312,9 @@ test("bulk insert, update and upsert return their rows decrypted", async () => {
   const row = () => [{ id: enc("order-1"), user_id: enc("user-1"), total: 5 }];
   const decrypted = [{ id: "order-1", userId: "user-1", total: 5 }];
 
-  expect(await fake(new OrderTable().insertQuery().values([{ userId: "user-1", total: 5 }]), row).builder.save()).toEqual(decrypted);
-  expect(await fake(new OrderTable().updateQuery().set("total", 5).where("id", "=", "order-1"), row).builder.save()).toEqual(decrypted);
-  expect(await fake(new OrderTable().upsetQuery().values([{ id: "order-1", userId: "user-1", total: 5 }]).conflictOn("id"), row).builder.save()).toEqual(decrypted);
+  expect(await fake(new OrderTable().insertQuery().values([{ userId: "user-1", total: 5 }]), row).builder.execute()).toEqual(decrypted);
+  expect(await fake(new OrderTable().updateQuery().set("total", 5).where("id", "=", "order-1"), row).builder.execute()).toEqual(decrypted);
+  expect(await fake(new OrderTable().upsetQuery().values([{ id: "order-1", userId: "user-1", total: 5 }]).conflictOn("id"), row).builder.execute()).toEqual(decrypted);
 });
 
 test("a value that cannot be a ciphertext, such as a joined table's numeric id, is returned as it is", async () => {

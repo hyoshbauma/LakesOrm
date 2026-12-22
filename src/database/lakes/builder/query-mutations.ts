@@ -7,6 +7,17 @@ import { Database } from "./database";
 
 
 
+// the columns of several rows: every key any row sets, in the order they first appear
+function allKeys<R>(rows: R[]): string[] {
+  const keys = new Set<string>();
+  for (const row of rows) {
+    for (const [key, value] of Object.entries(row as object)) {
+      if (value !== undefined) keys.add(key);
+    }
+  }
+  return [...keys];
+}
+
 // Insert One builder with type-safe column values
 export class CreateBuilder<T> extends Database {
   private tableName: string;
@@ -47,8 +58,8 @@ export class CreateBuilder<T> extends Database {
     };
   }
 
-  // save the table data on the database
-  async save<T>(): Promise<CamelizeKeys<T| null>>{
+  // run the query and return the written rows
+  async execute<T>(): Promise<CamelizeKeys<T| null>>{
     
     const query =  this.build();
 
@@ -91,7 +102,8 @@ export class InsertBuilder<T> extends Database {
 
     this.rows = this.withIds(this.rows);
 
-    const keys = Object.keys(this.rows[0]!) as (keyof T)[];
+    // every column any row sets: a row that leaves one out gets the column's DEFAULT
+    const keys = allKeys(this.rows) as (keyof T)[];
     const valueClauses: string[] = [];
     const queryValues: any[] = [];
     
@@ -101,6 +113,11 @@ export class InsertBuilder<T> extends Database {
       const rowClauses: string[] = [];
 
       for (const key of keys) {
+        if (row[key] === undefined) {
+          rowClauses.push('DEFAULT');
+          continue;
+        }
+
         rowClauses.push(`$${paramIndex++}`);
 
         const tablekey = key as string;
@@ -130,12 +147,12 @@ export class InsertBuilder<T> extends Database {
     };
   }
 
-  // save the table data on the database
-  async  save<T>(): Promise<T[]> {
+  // run the query and return the written rows
+  async execute<T>(): Promise<T[]> {
 
     const query =  this.build();
 
-    const data : any = await this.execute(query);
+    const data : any = await this.runQuery(query);
 
     return this.camelizeKeys(data);
   }
@@ -199,7 +216,7 @@ export class UpdateBuilder<T> extends Database {
     }
 
     if (setClauses.length === 0) {
-      throw new Error("UpdateBuilder: call set() before save()");
+      throw new Error("UpdateBuilder: call set() before execute()");
     }
 
     // Build WHERE clause
@@ -218,11 +235,11 @@ export class UpdateBuilder<T> extends Database {
   }
 
   // update the table data on the database
-  async save<T>(): Promise<T[]> {
+  async execute<T>(): Promise<T[]> {
 
     const query =  this.build();
 
-    const data : any = await this.execute(query);
+    const data : any = await this.runQuery(query);
 
     return this.camelizeKeys(data);
   }
@@ -273,7 +290,8 @@ export class UpsertQueryBuilder<T> extends Database{
     this.insertData = this.withIds(this.insertData);
 
     //
-    const insertKeys = Object.keys(this.insertData[0]!);
+    // every column any row sets: a row that leaves one out gets the column's DEFAULT
+    const insertKeys = allKeys(this.insertData);
     const params: any[] = [];
     
     // Build rows placeholder values: ($1, $2), ($3, $4)
@@ -283,6 +301,11 @@ export class UpsertQueryBuilder<T> extends Database{
     for (const row of this.insertData) {
       const rowParams: string[] = [];
       for (const key of insertKeys) {
+        if (row[key as ColumnNames<T>] === undefined) {
+          rowParams.push('DEFAULT');
+          continue;
+        }
+
         rowParams.push(`$${paramIndex++}`);
 
         const tablekey = key as string;
@@ -332,12 +355,12 @@ export class UpsertQueryBuilder<T> extends Database{
     };
   }
 
-  // save the table data on the database
-  async  save<T>(): Promise<T[]> {
+  // run the query and return the written rows
+  async execute<T>(): Promise<T[]> {
 
     const query =  this.build();
 
-    const data : any = await this.execute(query);
+    const data : any = await this.runQuery(query);
 
     return this.camelizeKeys(data);
   }
@@ -405,7 +428,7 @@ export class DeleteQueryBuilder<T> extends Database {
   }
 
   // Execute the built query (mock execution step)
-  async save(): Promise<number> {
+  async execute(): Promise<number> {
     
     const query =  this.build();
 
@@ -539,11 +562,11 @@ export class UpdateSelectBuilder extends Database {
     }
 
   // Execute the built query (mock execution step)
-  async save(): Promise<number> {
+  async execute(): Promise<number> {
     
     const query =  this.build();
 
-    const data : any = await this.execute(query);
+    const data : any = await this.runQuery(query);
 
     return 1; // Return number of affected rows
   }
@@ -670,17 +693,17 @@ export class InsertSelectBuilder<TargetTable extends object> extends Database  {
   }
 
   // Execute the built query (mock execution step)
-  // async save(): Promise<number> {
+  // async execute(): Promise<number> {
     
   //   const query =  this.build();
 
-  //   const data : any = await this.execute(query);
+  //   const data : any = await this.runQuery(query);
 
   //   return 1; // Return number of affected rows
   // }
 
-  // save the table data on the database
-  async save<T>(): Promise<CamelizeKeys<T| null>>{
+  // run the query and return the written rows
+  async execute<T>(): Promise<CamelizeKeys<T| null>>{
     
     const query =  this.build();
 
@@ -744,8 +767,8 @@ export class InsertUsingBuilder<T> extends Database {
     return { sql: `INSERT INTO ${this.tableName} (${target.join(', ')}) ${select} RETURNING *`, params };
   }
 
-  async save(columns: string[], query: SelectSource, values: Record<string, unknown> = {}): Promise<T[]> {
-    const data = await this.execute<T>(this.build(columns, query, values));
+  async execute(columns: string[], query: SelectSource, values: Record<string, unknown> = {}): Promise<T[]> {
+    const data = await this.runQuery<T>(this.build(columns, query, values));
 
     return this.camelizeKeys(data) as T[];
   }

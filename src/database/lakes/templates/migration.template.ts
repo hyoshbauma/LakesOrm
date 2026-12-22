@@ -44,13 +44,13 @@ export class Migration implements AbstractMigration<${tableClass}> {
       .addColumn('id', 'SERIAL', { primaryKey: true })
       .addColumn('createdAt', 'TIMESTAMP WITH TIME ZONE', {defaultFn: 'NOW()'})
       .addColumn('updatedAt', 'TIMESTAMP WITH TIME ZONE', {defaultFn: 'NOW()'})
-      .save();
+      .execute();
   }
   
   // Reverse your schema changes here (Rollback)
   public async down(): Promise<${tableClass} | null> {
            
-    return new ${laketableClass}().dropTable().save();
+    return new ${laketableClass}().dropTable().execute();
 
   }
 }
