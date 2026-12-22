@@ -646,7 +646,7 @@ export class UserTable extends BaseModel<User>{
 const userTable: UserTable = new UserTable();
 
 // user it like this
-const usersOrder = await userTable.fromWithBuilder().withOnly(userTable.Orders()).selectAll().get();
+const usersOrder = await userTable.selectWithQuery().withOnly(userTable.Orders()).selectAll().execute();
 
 console.log(usersOrder[0]);
 
@@ -790,7 +790,7 @@ await userTable.where('role', 'admin')
   .whereNull('deletedAt')
   .latest()                                             // ORDER BY created_at DESC
   .take(10)
-  .get();
+  .execute();
 
 await userTable.where('role', 'admin').first();
 await userTable.where('role', 'admin').firstOrFail();
@@ -801,13 +801,13 @@ await userTable.paginate(15, 2);
 await userTable.paginate(15, 2, userTable.where('role', 'admin'));
 
 // limit() / offset() are the same as take() / skip()
-await userTable.query().orderBy('id').limit(10).offset(20).get();
+await userTable.query().orderBy('id').limit(10).offset(20).execute();
 // SELECT * FROM users ORDER BY id ASC LIMIT 10 OFFSET 20
 
 // JSON / JSONB columns (with: interface User { ...; settings?: object })
-await userTable.query().whereJsonContains('settings', { theme: 'dark' }).get();
+await userTable.query().whereJsonContains('settings', { theme: 'dark' }).execute();
 // SELECT * FROM users WHERE settings @> $1::jsonb          params: ['{"theme":"dark"}']
-await userTable.query().whereJsonEquals('settings', ['notifications', 'email'], 'weekly').get();
+await userTable.query().whereJsonEquals('settings', ['notifications', 'email'], 'weekly').execute();
 // SELECT * FROM users WHERE settings -> $1::text ->> $2::text = $3    params: ['notifications', 'email', 'weekly']
 // the key names are parameters like the value, so they can come from user input
 ```
@@ -820,20 +820,20 @@ const paid = await orderTable.join(userTable, 'orders.userId', '=', 'users.id')
   .select('orders.id', 'orders.total', 'users.email')
   .where('status', 'paid')
   .latest('orders.createdAt')
-  .get();
+  .execute();
 // SELECT orders.id, orders.total, users.email FROM orders INNER JOIN users ON orders.user_id = users.id
 //   WHERE status = $1 ORDER BY orders.created_at DESC
 
 // short form: bare columns, '=' by default, the model's class
-await orderTable.join(UserTable, 'userId', 'id').get();
+await orderTable.join(UserTable, 'userId', 'id').execute();
 
 // LEFT JOIN: every user, with the order's columns or null; here, the users without any order
-await userTable.leftJoin(orderTable, 'users.id', '=', 'orders.userId').whereNull('orders.id').get();
+await userTable.leftJoin(orderTable, 'users.id', '=', 'orders.userId').whereNull('orders.id').execute();
 
 // RIGHT JOIN, CROSS JOIN, and chained joins
-await orderTable.rightJoin(userTable, 'userId', 'id').get();
-await orderTable.crossJoin(userTable).get();
-await orderTable.join(userTable, 'userId', 'id').leftJoin(invoiceTable, 'users.id', 'userId').get();
+await orderTable.rightJoin(userTable, 'userId', 'id').execute();
+await orderTable.crossJoin(userTable).execute();
+await orderTable.join(userTable, 'userId', 'id').leftJoin(invoiceTable, 'users.id', 'userId').execute();
 
 orderTable.join(userTable, 'status', 'id');   // compile error: status is a string, id a number
 ```
@@ -937,7 +937,7 @@ const johnWithOrders = await userTable.with(orderTable.user()).where('id', 1).fi
 // johnWithOrders.orders -> Order[]
 
 // from the model's own side, it loads as declared
-const users = await userTable.with(userTable.orders(), userTable.profile()).get();
+const users = await userTable.with(userTable.orders(), userTable.profile()).execute();
 // users[0].orders  -> Order[]
 // users[0].profile -> Profile | undefined
 ```
@@ -974,7 +974,7 @@ Good to know:
 - `hidden` is not applied to results yet.
 - A column as a value is written `column('users.credit')`: it takes a typed column name, never SQL.
 
-The earlier methods still work: `find('email', value)`, `findWhere`, `getAll`, `fromQuery()`, `fromWithBuilder().withOnly(...)` and the other query builders. `insertSelectQuery()` and `updateSelectQuery()` are deprecated: use `insertUsing()` and `update()` on a join.
+The earlier methods still work: `find('email', value)`, `findWhere`, `getAll`, `selectQuery()`, `selectWithQuery().withOnly(...)` and the other query builders. `fromQuery()` and `fromWithBuilder()` are now `selectQuery()` and `selectWithQuery()`, and a query runs with `execute()` (`get()` and the query's `find()` were removed; use `first()` for one row). `insertSelectQuery()` and `updateSelectQuery()` are deprecated: use `insertUsing()` and `update()` on a join.
 
 ## Queries without a model
 
@@ -986,7 +986,7 @@ import type { User } from './src/database/lakes/tables/user';
 
 const users = DB.table<User>('users');
 
-const does = await users.where('lastName', 'Doe').orderBy('firstName').get();
+const does = await users.where('lastName', 'Doe').orderBy('firstName').execute();
 // SELECT * FROM users WHERE last_name = $1 ORDER BY first_name ASC
 // params: ['Doe']
 
@@ -1002,10 +1002,10 @@ const removed = await DB.table('sessions').where('expiresAt', '<', new Date()).d
 // DELETE FROM sessions WHERE expires_at < $1   -> the number of rows deleted
 
 // without an interface: any column, rows are Record<string, any>
-const errors = await DB.table('logs').where('level', 'error').latest().take(50).get();
+const errors = await DB.table('logs').where('level', 'error').latest().take(50).execute();
 
 // a model can join a table it has no model for
-await orderTable.join(DB.table<User>('users'), 'userId', 'id').select('orders.id', 'users.email').get();
+await orderTable.join(DB.table<User>('users'), 'userId', 'id').select('orders.id', 'users.email').execute();
 
 users.where('nickname', 'x');           // compile error: not a column of User
 users.where('id', 1).update({ id: 2 }); // compile error: id is readonly
@@ -1139,7 +1139,7 @@ await orderTable.join(userTable, 'userId', 'id').whereNotNull('users.deletedAt')
 
 ## Query builders: build() and execute()
 
-Every builder has the same two methods: `build()` returns the SQL and its params without running anything (for logs, tests, or `c.query()` in a `TransactionBuilder`), and `execute()` runs it. That covers the write builders below, the schema builders (`createTable()`, `alterTable()`, `dropTable()`), and every query: on a SELECT, `execute()` returns the same rows as `get()`. Values go through encryption like any other write.
+Every builder has the same two methods: `build()` returns the SQL and its params without running anything (for logs, tests, or `c.query()` in a `TransactionBuilder`), and `execute()` runs it. That covers the write builders below, the schema builders (`createTable()`, `alterTable()`, `dropTable()`), and every query: on a SELECT, `execute()` returns the rows (camelCase, decrypted) and `first()` returns the first one, or null. Values go through encryption like any other write.
 
 `save()` was removed: use `execute()`. Migrations written before this version call `.save()` and must be changed to `.execute()` (a search and replace in `src/database/lakes/migration/`).
 
@@ -1171,7 +1171,7 @@ await userTable.upsetQuery()
 // any query: the SELECT, or the UPDATE / DELETE it would send
 userTable.where('email', 'john@doe.com').select('id', 'email').build();
 // SELECT id, email FROM users WHERE email = $1
-await userTable.where('email', 'john@doe.com').select('id', 'email').execute();   // the rows, as get()
+await userTable.where('email', 'john@doe.com').select('id', 'email').execute();   // the rows
 orderTable.where('status', 'pending').buildUpdate({ status: 'paid' });
 // UPDATE orders SET status = $2, updated_at = NOW() WHERE status = $1 RETURNING orders.*
 orderTable.where('status', 'cancelled').buildDelete();
@@ -1185,7 +1185,7 @@ orderTable.where('status', 'cancelled').buildDelete();
 | `deleteQuery()` | the number of rows deleted |
 | `insertUsingQuery()` | the rows inserted; takes the same `(columns, query, values)` as `build()` |
 | `createTable()`, `alterTable()`, `dropTable()` | null |
-| any SELECT query (`where()`, `query()`, `join()`, `fromWithBuilder()`...) | the rows, as `get()` |
+| any SELECT query (`where()`, `query()`, `selectQuery()`, `selectWithQuery()`, `join()`...) | the rows; `first()` gives the first one, or null |
 
 - `insertQuery()` and `upsetQuery()` write every column any row sets; a row that leaves one out gets the column's `DEFAULT`.
 - In an upsert, give every row the same columns: on conflict, a column a row left out is updated to its default.
@@ -1285,8 +1285,8 @@ const user = await userTable.create({ firstName: 'John' });
 await orderTable.create({ userId: user.id, total: 200 });
 
 await userTable.find('id', user.id);
-await orderTable.fromQuery().whereIn('userId', [user.id]).get();
-await userTable.fromWithBuilder().withOnly(userTable.Orders()).selectAll().get();
+await orderTable.selectQuery().whereIn('userId', [user.id]).execute();
+await userTable.selectWithQuery().withOnly(userTable.Orders()).selectAll().execute();
 ```
 
 Inside a transaction, where the queries are built with `.build()`, choose the id first so that both rows can use it:

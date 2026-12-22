@@ -24,10 +24,10 @@ export type ReadonlyKeys<T> = Exclude<keyof T, WritableKeys<T>>;
 
 /**
  * A related model: an instance, or its class (`OrderTable`).
- * Matched on fromQuery() alone, so the row type R is inferred without walking
+ * Matched on selectQuery() alone, so the row type R is inferred without walking
  * the whole model.
  */
-type ModelLike<R extends object> = { fromQuery(): QueryBuilder<R> };
+type ModelLike<R extends object> = { selectQuery(): QueryBuilder<R> };
 export type RelatedModel<R extends object> = ModelLike<R> | (new () => ModelLike<R>);
 
 /** One page of rows, as returned by paginate(). */
@@ -95,14 +95,15 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
   }
 
   /** SELECT from the table */
-  fromQuery(): QueryBuilder<T> {
+  selectQuery(): QueryBuilder<T> {
     return new QueryBuilder<T>(this.tableName, this.encryptedColumns).withEncryptedIds(this.encryptedIds).withTimestamps(this.timestamps);
   }
 
   /** SELECT from the table, with related tables loaded through `withOnly(...)` */
-  fromWithBuilder(): QueryWithBuilder<T> {
+  selectWithQuery(): QueryWithBuilder<T> {
     return new QueryWithBuilder<T>(this.tableName, this.encryptedColumns).withEncryptedIds(this.encryptedIds);
   }
+
 
   /**
    * SELECT with INNER / LEFT JOINs. Pass your project's DatabaseSchema
@@ -162,7 +163,7 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
 
   /** A new query on the table: `userTable.query()`. */
   query(): QueryBuilder<T> {
-    return this.fromQuery();
+    return this.selectQuery();
   }
 
   /** `userTable.select('id', 'name')` */
@@ -220,7 +221,7 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
    * several under its table name (`orders`).
    */
   with(...relations: RelationOf<T>[]): QueryWithBuilder<T> {
-    const builder = this.fromWithBuilder();
+    const builder = this.selectWithQuery();
 
     for (const relation of relations) {
       builder.withOnly(this.loadable(relation));
@@ -311,7 +312,7 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
   async findMany(ids: ModelKey[], columns: ColumnNames<T>[] = []): Promise<T[]> {
     if (ids.length === 0) return [];
 
-    return await this.query().select(...columns).whereIn(this.primaryKey, ids as never[]).get();
+    return await this.query().select(...columns).whereIn(this.primaryKey, ids as never[]).execute();
   }
 
   /** The first row, or null: `userTable.first()`. */
@@ -343,7 +344,7 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
   async paginate(perPage: number = 15, page: number = 1, query: QueryBuilder<T> = this.query()): Promise<Paginated<T>> {
     const currentPage = Math.max(page, 1);
     const total = await query.count();
-    const data = total === 0 ? [] : await query.forPage(currentPage, perPage).get();
+    const data = total === 0 ? [] : await query.forPage(currentPage, perPage).execute();
 
     return {
       data,
@@ -510,14 +511,14 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
     return await this.query()
       .select(...fieldsToSelect)
       .whereEquals(field, value as never)
-      .get();
+      .execute();
   }
 
   /** Every row of the table. Selects every column when `fieldsToSelect` is empty. */
   async getAll(fieldsToSelect: ColumnNames<T>[] = []): Promise<T[]> {
     return await this.query()
       .select(...fieldsToSelect)
-      .get();
+      .execute();
   }
 
   // ---------------------------------------------------------------------------

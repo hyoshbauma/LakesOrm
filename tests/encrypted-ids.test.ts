@@ -168,18 +168,18 @@ test("upsert generates ids but never updates the id of an existing row", () => {
 // ---------- reading and filtering ----------
 
 test("where, whereIn and find compare against the encrypted value", async () => {
-  const where = new OrderTable().fromQuery().where("userId", "=", "user-1").where("total", ">", 3).build();
+  const where = new OrderTable().selectQuery().where("userId", "=", "user-1").where("total", ">", 3).build();
   expect(sql(where.sql)).toBe("SELECT * FROM orders WHERE user_id = $1 AND total > $2");
   expect(where.params).toEqual([enc("user-1"), 3]);
 
-  const whereIn = new UserTable().fromQuery().whereIn("id", ["user-1", "user-2"]).build();
+  const whereIn = new UserTable().selectQuery().whereIn("id", ["user-1", "user-2"]).build();
   expect(sql(whereIn.sql)).toBe("SELECT * FROM users WHERE id IN ( $1 , $2 )");
   expect(whereIn.params).toEqual([enc("user-1"), enc("user-2")]);
 
   let seen: { sql: string; params: unknown[] }[] = [];
   class Users extends UserTable {
-    override fromQuery() {
-      const made = fake(super.fromQuery(), () => [{ id: enc("user-1"), first_name: "John" }]);
+    override selectQuery() {
+      const made = fake(super.selectQuery(), () => [{ id: enc("user-1"), first_name: "John" }]);
       seen = made.seen;
       return made.builder;
     }
@@ -190,20 +190,20 @@ test("where, whereIn and find compare against the encrypted value", async () => 
 });
 
 test("an encrypted id cannot be compared with a range or pattern operator", () => {
-  expect(() => new UserTable().fromQuery().where("id", ">", "user-1")).toThrow("encrypted id");
-  expect(() => new UserTable().fromQuery().where("id", "LIKE", "user%")).toThrow("encrypted id");
+  expect(() => new UserTable().selectQuery().where("id", ">", "user-1")).toThrow("encrypted id");
+  expect(() => new UserTable().selectQuery().where("id", "LIKE", "user%")).toThrow("encrypted id");
   expect(() => new OrderTable().updateQuery().set("total", 1).where("userId", "<", "user-1").build()).toThrow("encrypted id");
   expect(() => new OrderTable().deleteQuery().where("id", ">=", "order-1").build()).toThrow("encrypted id");
 
-  expect(() => new UserTable().fromQuery().where("id", "!=", "user-1")).not.toThrow();
+  expect(() => new UserTable().selectQuery().where("id", "!=", "user-1")).not.toThrow();
 });
 
 test("relationship loading works across encrypted ids", async () => {
   const childQueries: { sql: string; params: unknown[] }[] = [];
 
   class Orders extends OrderTable {
-    override fromQuery() {
-      return fake(super.fromQuery(), (text, params) => {
+    override selectQuery() {
+      return fake(super.selectQuery(), (text, params) => {
         childQueries.push({ sql: text, params });
         return [
           { id: enc("order-1"), user_id: enc("user-1"), total: 5 },
@@ -214,12 +214,12 @@ test("relationship loading works across encrypted ids", async () => {
   }
 
   const relation: any = { targetModel: new Orders(), foreignKey: "userId", type: "many" };
-  const { builder } = fake(new UserTable().fromWithBuilder().withOnly(relation), () => [
+  const { builder } = fake(new UserTable().selectWithQuery().withOnly(relation), () => [
     { id: enc("user-1"), first_name: "John" },
     { id: enc("user-2"), first_name: "Linda" },
   ]);
 
-  expect(await builder.get()).toEqual([
+  expect(await builder.execute()).toEqual([
     { id: "user-1", firstName: "John", orders: [{ id: "order-1", userId: "user-1", total: 5 }] },
     { id: "user-2", firstName: "Linda", orders: [{ id: "order-2", userId: "user-2", total: 7 }] },
   ]);
@@ -229,11 +229,11 @@ test("relationship loading works across encrypted ids", async () => {
 });
 
 test("a JSON column that contains a key named id is left alone", async () => {
-  const { builder } = fake(new UserTable().fromQuery(), () => [
+  const { builder } = fake(new UserTable().selectQuery(), () => [
     { id: enc("user-1"), first_name: "John", meta: { id: 7, tags: [{ id: "not-encrypted" }] } },
   ]);
 
-  expect(await builder.get()).toEqual([
+  expect(await builder.execute()).toEqual([
     { id: "user-1", firstName: "John", meta: { id: 7, tags: [{ id: "not-encrypted" }] } },
   ]);
 });
@@ -246,7 +246,7 @@ test("encrypted ids need APP_KEY", () => {
 
   try {
     expect(() => new UserTable().createQuery().values({ firstName: "John" }).build()).toThrow("APP_KEY");
-    expect(() => new UserTable().fromQuery().where("id", "=", "user-1")).toThrow("APP_KEY");
+    expect(() => new UserTable().selectQuery().where("id", "=", "user-1")).toThrow("APP_KEY");
   } finally {
     process.env.APP_KEY = key;
   }
@@ -256,12 +256,12 @@ test("a model that does not opt in behaves exactly as before", async () => {
   const created = new PlainTable().createQuery().values({ name: "a" }).build();
   expect(created).toEqual({ sql: "INSERT INTO plains (name) VALUES ($1) RETURNING *", params: ["a"] });
 
-  const where = new PlainTable().fromQuery().where("id", ">", 5).whereIn("id", [1, 2]).build();
+  const where = new PlainTable().selectQuery().where("id", ">", 5).whereIn("id", [1, 2]).build();
   expect(sql(where.sql)).toBe("SELECT * FROM plains WHERE id > $1 AND id IN ( $2 , $3 )");
   expect(where.params).toEqual([5, 1, 2]);
 
-  const { builder } = fake(new PlainTable().fromQuery(), () => [{ id: 5, name: "a" }]);
-  expect(await builder.get()).toEqual([{ id: 5, name: "a" }]);
+  const { builder } = fake(new PlainTable().selectQuery(), () => [{ id: 5, name: "a" }]);
+  expect(await builder.execute()).toEqual([{ id: 5, name: "a" }]);
 });
 
 // ---------- the cipher is pinned ----------
@@ -271,7 +271,7 @@ test("a known id encrypts to a known value, through APP_KEY and the model", () =
   const known = "u-xn5Fix58TCTFuJds1JiE_r";
 
   expect(new CryptoAes256C(KEY_BYTES).encryptDeterministic("42")).toBe(known);
-  expect(new UserTable().fromQuery().where("id", "=", "42").build().params).toEqual([known]);
+  expect(new UserTable().selectQuery().where("id", "=", "42").build().params).toEqual([known]);
 });
 
 test("different ids get different IVs, and the IV is keyed", () => {
@@ -286,7 +286,7 @@ test("different ids get different IVs, and the IV is keyed", () => {
 // ---------- every path that compares or returns ids ----------
 
 test("the relationship builder encrypts the ids it compares", () => {
-  const [built] = new UserTable().fromWithBuilder().where("id", "=", "user-1").whereIn("id", ["user-2"]).build();
+  const [built] = new UserTable().selectWithQuery().where("id", "=", "user-1").whereIn("id", ["user-2"]).build();
 
   expect(built!.params).toEqual([enc("user-1"), enc("user-2")]);
 });
@@ -299,7 +299,7 @@ test("a join compares this table's id written with its table name", () => {
 });
 
 test("!= compares against the encrypted value too", () => {
-  expect(new UserTable().fromQuery().where("id", "!=", "user-1").build().params).toEqual([enc("user-1")]);
+  expect(new UserTable().selectQuery().where("id", "!=", "user-1").build().params).toEqual([enc("user-1")]);
 });
 
 test("upsert encrypts the id and the foreign keys of its rows", () => {
@@ -318,7 +318,7 @@ test("bulk insert, update and upsert return their rows decrypted", async () => {
 });
 
 test("a value that cannot be a ciphertext, such as a joined table's numeric id, is returned as it is", async () => {
-  const { builder } = fake(new UserTable().fromQuery(), () => [{ id: 7, first_name: "John" }]);
+  const { builder } = fake(new UserTable().selectQuery(), () => [{ id: 7, first_name: "John" }]);
 
-  expect(await builder.get()).toEqual([{ id: 7, firstName: "John" }]);
+  expect(await builder.execute()).toEqual([{ id: 7, firstName: "John" }]);
 });

@@ -108,8 +108,8 @@ test("find() selects only the requested fields", async () => {
 
   class Users extends BaseModel<User> {
     constructor() { super("users"); }
-    override fromQuery() {
-      const builder = super.fromQuery();
+    override selectQuery() {
+      const builder = super.selectQuery();
       seen = capture(builder);
       return builder;
     }

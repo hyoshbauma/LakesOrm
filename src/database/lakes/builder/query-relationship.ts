@@ -295,19 +295,13 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
   // the first row with its relations, or null
   async first(): Promise<any>
   {
-    const rows = await this.limit(1).get();
+    const rows = await this.limit(1).execute();
 
     return rows[0] ?? null;
   }
 
-  // run the queries: the rows with their relations, as get() returns them
-  execute(): Promise<any>
-  {
-    return this.get();
-  }
-
-  // get all the data from the query
-  async get(): Promise<any>
+  // run the queries: the rows with their relations
+  async execute(): Promise<any>
   {
     const queries =  this.build();
 
@@ -334,9 +328,9 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
       }
 
       // the related model loads its own rows, with its own column casing and decryption
-      const responseTwo: any[] = await this.targets[relation].fromQuery()
+      const responseTwo: any[] = await this.targets[relation].selectQuery()
         .whereIn(this.camelToSnakeCase(foreignKey), keysList)
-        .get();
+        .execute();
 
       // loop in the parent and set child
       for (let index = 0; index < responseOne.length; index++) {

@@ -56,22 +56,30 @@ test("InsertUsingBuilder: execute() takes the columns and the source query", asy
   expect(typeof (viaExecute as any).save).toBe("undefined");
 });
 
-test("a SELECT builder's execute() returns what get() returns", async () => {
-  const query = () => new QueryBuilder<User>("users").where("role", "=", "admin");
-  const viaExecute = capture(query());
-  const viaGet = capture(query());
+test("a SELECT builder runs with execute(): the camelCase rows; get() and find() are gone", async () => {
+  const query = capture(new QueryBuilder<User>("users").where("role", "=", "admin"), [{ id: 1, first_name: "Ann" }]);
 
-  expect(await viaExecute.execute()).toEqual(await viaGet.get());
-  expect(viaExecute.seen).toEqual(viaGet.seen);
-  expect(viaExecute.seen[0]!.sql).toBe("SELECT * FROM users WHERE role = $1");
+  expect(await query.execute()).toEqual([{ id: 1, firstName: "Ann" }]);
+  expect(query.seen).toEqual([{ sql: "SELECT * FROM users WHERE role = $1", params: ["admin"] }]);
+  expect((query as any).get).toBeUndefined();
+  expect((query as any).find).toBeUndefined();
 });
 
-test("the relationship builder's execute() returns what get() returns", async () => {
-  const viaExecute = capture(new QueryWithBuilder<User>("users").selectAll());
-  const viaGet = capture(new QueryWithBuilder<User>("users").selectAll());
+test("first() returns the first row of execute(), or null", async () => {
+  const one = capture(new QueryBuilder<User>("users").where("role", "=", "admin"), [{ id: 1, first_name: "Ann" }]);
+  expect(await one.first()).toEqual({ id: 1, firstName: "Ann" });
+  expect(one.seen[0]!.sql).toBe("SELECT * FROM users WHERE role = $1 LIMIT 1");
 
-  expect(await viaExecute.execute()).toEqual(await viaGet.get());
-  expect(viaExecute.seen).toEqual(viaGet.seen);
+  const none = capture(new QueryBuilder<User>("users"), []);
+  expect(await none.first()).toBeNull();
+});
+
+test("the relationship builder runs with execute(); get() is gone", async () => {
+  const query = capture(new QueryWithBuilder<User>("users").selectAll(), [{ id: 1, first_name: "Ann" }]);
+
+  expect(await query.execute()).toEqual([{ id: 1, firstName: "Ann" }]);
+  expect(query.seen).toEqual([{ sql: "SELECT * FROM users", params: [] }]);
+  expect((query as any).get).toBeUndefined();
 });
 
 test("DeleteTableBuilder has a build() like every other builder", () => {
