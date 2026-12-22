@@ -9,7 +9,7 @@ export function lakesOrmCtl (lakesClt : LakesCtlFacade){
 const program = new Command();
 
 program
-  .name('lakes')
+  .name('lakesOrm')
   .description('Database migration tool')
   .version('1.0.0');
 

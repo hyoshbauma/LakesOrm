@@ -1,4 +1,5 @@
-import  { Pool, type QueryResult } from 'pg';
+import  { Pool, type PoolClient, type QueryResult } from 'pg';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { Singleton } from '../../../../container';
 import type { CamelizeKeys } from '../types/type-case';
 import { CryptoAes256C } from '../tools/crypto';
@@ -7,9 +8,21 @@ import type { LakesOrm } from '../interfaces/driver';
 import { randomUUID } from 'crypto';
 
 
+/** The transaction a DB.transaction() callback runs in: its client, while it is open. */
+export interface TransactionContext {
+    client: PoolClient;
+    open: boolean;
+    // savepoints made by nested DB.transaction() calls, to name the next one
+    savepoints: number;
+}
+
 // connection to the db
 // @Singleton
 export class Database {
+
+    // the open DB.transaction() of the code running now: every query made inside its callback,
+    // however deep, runs on its client instead of the pool
+    protected static readonly transactions = new AsyncLocalStorage<TransactionContext>();
 
     // Prostgres
     protected lakesOrm: LakesOrm;
@@ -26,11 +39,20 @@ export class Database {
 
     protected encryptedColumns: string[] = [];
 
+    // id columns stored encrypted and still searchable: the id, and foreign keys that point at one
+    protected encryptedIds: string[] = [];
+
+    // whether an update sets updated_at = NOW(): models do, DB.table() only when asked
+    protected touchesUpdatedAt: boolean = true;
+
+    // one pool per DATABASE_URL, shared by every builder that uses it
+    private static pools = new Map<string | undefined, Pool>();
+
+    private connectionString?: string;
+
     // one cipher per key: deriving the key is slow, so it is done once
     private static ciphers = new Map<string, CryptoAes256C>();
     private static warnings = new Set<string>();
-     // id columns stored encrypted and still searchable: the id, and foreign keys that point at one
-    protected encryptedIds: string[] = [];
 
     constructor() {
         // database driver
@@ -43,10 +65,18 @@ export class Database {
         this.appKey = "base64:P1G6tpneoQAlRZbZgdZ4on/8zMM+33JAtFT9VJn1Qc=";
     }
 
-    // one pool per DATABASE_URL, shared by every builder that uses it
-    private static pools = new Map<string | undefined, Pool>();
+    // where a query runs: the client of the open DB.transaction() around it, or the pool
+    private queryConnection(): Pool | PoolClient
+    {
+        const transaction = Database.transactions.getStore();
+        if (!transaction) return this.postgresConnection();
 
-    private connectionString?: string;
+        if (!transaction.open) {
+            throw new Error("LakesORM: a query ran after its DB.transaction() ended; await every query inside the callback");
+        }
+
+        return transaction.client;
+    }
 
     /**
      *  Prostgres connection
@@ -80,8 +110,6 @@ export class Database {
         //     connectionLimit: 10,
         //     queueLimit: 0,
         // });
-
-
     }
 
 
@@ -97,10 +125,9 @@ export class Database {
 
         // connection to postgres
         if(driver == 'pgsql'){
-            
             return {
                 driver: driver,
-                get db() { return database.postgresConnection(); }
+                get db() { return database.queryConnection(); }
             }
         }
 
@@ -123,7 +150,7 @@ export class Database {
 
 
     // Execute a query and return typed results
-    protected async execute<T>(query: BuiltQuery): Promise<T[]> {
+    protected async runQuery<T>(query: BuiltQuery): Promise<T[]> {
         const result: QueryResult | QueryResult[] = await this.lakesOrm.db.query(
         query.sql,
         query.params
@@ -138,7 +165,7 @@ export class Database {
     // Execute and return single result
     protected async executeOne<T>(query: BuiltQuery): Promise<T | null> {
 
-        const results = await this.execute<T>(query);
+        const results = await this.runQuery<T>(query);
         return results[0] || null;
     }
 
@@ -321,10 +348,16 @@ export class Database {
         return this.cipher().encrypt(value);
     }
 
+
+    public withTimestamps(on: boolean): this
+    {
+        this.touchesUpdatedAt = on;
+        return this;
+    }
+
     public withEncryptedIds(columns: string[]): this
     {
         this.encryptedIds = columns.map((column) => this.camelToSnakeCase(column));
-
         return this;
     }
 

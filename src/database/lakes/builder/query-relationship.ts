@@ -56,13 +56,14 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
 
     const tableTwoRepository: any =  table.targetModel;
 
-    // related rows are attached under the table name: a second relation to the same table would replace the first
-    if (this.tablesRelations.includes(tableTwoRepository.tableName)) {
-      throw new Error(`withOnly() already loads ${tableTwoRepository.tableName}: one relation per related table`);
+    // related rows are attached under the relation's name, or else the table name: a second relation under the same key would replace the first
+    const key: string = table.name ?? tableTwoRepository.tableName;
+    if (this.tablesRelations.includes(key)) {
+      throw new Error(`withOnly() already loads ${key}: one relation per key`);
     }
 
-    // push the relation table
-    this.tablesRelations.push(tableTwoRepository.tableName)
+    // push the key the related rows are attached under
+    this.tablesRelations.push(key)
 
     // push the foreign key
     this.foreignKeys.push(table.foreignKey);
@@ -93,6 +94,11 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
   //   column: K,
   //   operator: NullOperator
   // ): this;
+  // where('status', 'paid') means where('status', '=', 'paid')
+  where<K extends ColumnNames<T>>(
+    column: K,
+    value: ColumnType<T, K>
+  ): this;
   where<K extends ColumnNames<T>>(
     column: K,
     operator: ValueOperator,
@@ -100,9 +106,13 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
   ): this;
   where<K extends ColumnNames<T>>(
     column: K,
-    operator: Operator,
-    value?: ColumnType<T, K>
+    operatorOrValue: unknown,
+    ...rest: unknown[]
   ): this {
+    const isNullCheck = operatorOrValue === 'IS NULL' || operatorOrValue === 'IS NOT NULL';
+    const operator = (rest.length === 0 && !isNullCheck ? '=' : operatorOrValue) as Operator;
+    const value = (rest.length === 0 ? (isNullCheck ? undefined : operatorOrValue) : rest[0]) as ColumnType<T, K>;
+
     // the placeholder this condition will use
     this.whereParams.push(this.params.length + 1);
     this.whereConditions.push({ column, operator, value });
@@ -119,30 +129,9 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
       return this;
     }
 
-    // in operator
-    const paramKey = this.params.length+1;
-
-    let sqlValue : string = '';
-    // get the last element index
-    const lastValue : number = values.length - 1;
-
-    // loop into the values
-    for (let index = 0; index < values.length; index++) {
-      // const element = values[index];
-      // check if is last element
-      if(lastValue == index){
-        //without commer if it is the last element
-        sqlValue += `$${index + paramKey} `;
-        continue;
-      }
-      // set the commer
-      sqlValue += `$${index + paramKey} , `;
-    }
-
-    // Converts columns values
-    this.conditions.push(
-      `${this.camelToSnakeCase(column)} IN ( ${sqlValue} )`
-    );
+    // IN ($1, $2, ...), numbered after the parameters already given
+    const placeholders = values.map((_, index) => `$${this.params.length + index + 1}`);
+    this.conditions.push(`${this.camelToSnakeCase(column)} IN (${placeholders.join(', ')})`);
 
      // global params
     this.params.push(...values.map((value) => this.idParam(column, value)));
@@ -163,14 +152,15 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
 
   // Where a nested jsonb property equals a text/number value (using ->>)
   whereJsonEquals<K extends ColumnNames<T>>(column: K, jsonPath: string[], value: JSONValue): this {
-    const paramKey = `$${this.params.length+1}`;
+    // the key names are parameters too, never SQL: settings -> $1::text ->> $2::text = $3
     const accessor = jsonPath.reduce((acc, key, idx) => {
       const op = idx === jsonPath.length - 1 ? '->>' : '->';
-      return `${acc} ${op} '${key}'`;
+      this.params.push(key);
+      return `${acc} ${op} $${this.params.length}::text`;
     }, this.camelToSnakeCase(column));
 
-    this.conditions.push(`${accessor} = ${paramKey}`);
     this.params.push(value);
+    this.conditions.push(`${accessor} = $${this.params.length}`);
     return this;
   }
 
@@ -281,12 +271,26 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
 
   
 
-  // get all the data from the query
+  // the first row with its relations, or null
+  async first(): Promise<any>
+  {
+    const rows = await this.limit(1).execute();
+
+    return rows[0] ?? null;
+  }
+
+  /** The rows with their relations: the same as execute(). */
   async get(): Promise<any>
+  {
+    return this.execute();
+  }
+
+  // run the queries: the rows with their relations
+  async execute(): Promise<any>
   {
     const queries =  this.build();
 
-    let responseOne: any[]  = await this.camelizeList(await  this.execute(queries[0]));
+    let responseOne: any[]  = await this.camelizeList(await  this.runQuery(queries[0]));
 
     // no relation asked or no parent found: nothing to attach
     if (this.targets.length === 0 || responseOne.length === 0) {
@@ -309,9 +313,9 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
       }
 
       // the related model loads its own rows, with its own column casing and decryption
-      const responseTwo: any[] = await this.targets[relation].fromQuery()
+      const responseTwo: any[] = await this.targets[relation].selectQuery()
         .whereIn(this.camelToSnakeCase(foreignKey), keysList)
-        .get();
+        .execute();
 
       // loop in the parent and set child
       for (let index = 0; index < responseOne.length; index++) {

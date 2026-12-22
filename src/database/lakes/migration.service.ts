@@ -2,7 +2,7 @@ import * as crypto from 'crypto';
 import * as path from 'path';
 import { readdir } from "node:fs/promises";
 import type { Migration, MigrationContext, MigrationRecord, MigrationResult } from './interfaces/migration';
-import { Database } from './builder/database';
+import { Database, type TransactionContext } from './builder/database';
 import { lakesTableMigrationPath, lakesMigrationsPath } from './tools/location';
 import { Injectable, Singleton } from '../../../container';
 import { ormPaths, type OrmPath } from '../path-registry';
@@ -195,6 +195,9 @@ export class MigrationService extends Database {
     const client = await this.lakesOrm.db.connect();
     const results: MigrationResult[] = [];
     let locked = false;
+    // the schema builders a migration calls (createTable().execute(), DB.rawQuery()...) run on this
+    // client, inside the migration's BEGIN ... COMMIT, so a failed migration is rolled back whole
+    const transaction: TransactionContext = { client, open: true, savepoints: 0 };
 
     try {
       // Acquire lock
@@ -222,7 +225,7 @@ export class MigrationService extends Database {
           };
 
           console.log(`Running migration: ${migration.name}`);
-          await migration.up(ctx);
+          await Database.transactions.run(transaction, () => migration.up(ctx));
 
           // Record migration
           const checksum = await this.calculateChecksum(migration);
@@ -258,6 +261,8 @@ export class MigrationService extends Database {
 
       return results;
     } finally {
+      // a query a migration did not await must not use the client once it is back in the pool
+      transaction.open = false;
       // only the run that holds the lock may release it; the client is released even if unlocking fails
       try {
         if (locked) await this.releaseLock();
@@ -272,6 +277,8 @@ export class MigrationService extends Database {
     const client = await this.lakesOrm.db.connect();
     const results: MigrationResult[] = [];
     let locked = false;
+    // as in up(): the rollback's statements run inside its BEGIN ... COMMIT
+    const transaction: TransactionContext = { client, open: true, savepoints: 0 };
 
     try {
       locked = await this.acquireLock();
@@ -309,7 +316,7 @@ export class MigrationService extends Database {
           console.log();
 
           console.log(`Rolling back: ${migration.name}`);
-          await migration.down(ctx);
+          await Database.transactions.run(transaction, () => migration.down(ctx));
 
           // Remove migration record
           await client.query(
@@ -342,6 +349,8 @@ export class MigrationService extends Database {
 
       return results;
     } finally {
+      // a query a migration did not await must not use the client once it is back in the pool
+      transaction.open = false;
       // only the run that holds the lock may release it; the client is released even if unlocking fails
       try {
         if (locked) await this.releaseLock();

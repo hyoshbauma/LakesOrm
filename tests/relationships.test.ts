@@ -21,8 +21,8 @@ function related(tableName: string, rows: unknown[]) {
   const calls: { column: string; ids: unknown[] }[] = [];
   const model = {
     tableName,
-    fromQuery: () => ({
-      whereIn: (column: string, ids: unknown[]) => { calls.push({ column, ids }); return { get: async () => rows }; },
+    selectQuery: () => ({
+      whereIn: (column: string, ids: unknown[]) => { calls.push({ column, ids }); return { execute: async () => rows }; },
     }),
   };
   return { model, calls };
@@ -34,7 +34,7 @@ test("without parents the related table is not queried", async () => {
   const { builder, statements } = parent([]);
   const orders = related("orders", []);
 
-  expect(await builder.withOnly(relation(orders.model)).get()).toEqual([]);
+  expect(await builder.withOnly(relation(orders.model)).execute()).toEqual([]);
   expect(statements).toHaveLength(1);
   expect(orders.calls).toHaveLength(0);
 });
@@ -42,7 +42,7 @@ test("without parents the related table is not queried", async () => {
 test("without withOnly() the rows are returned", async () => {
   const { builder } = parent([{ id: 1, first_name: "John" }]);
 
-  expect(await builder.get()).toEqual([{ id: 1, firstName: "John" }]);
+  expect(await builder.execute()).toEqual([{ id: 1, firstName: "John" }]);
 });
 
 test("every relation is loaded through its own model and attached", async () => {
@@ -50,7 +50,7 @@ test("every relation is loaded through its own model and attached", async () => 
   const orders = related("orders", [{ id: 10, userId: 1 }, { id: 11, userId: 2 }, { id: 12, userId: 1 }]);
   const invoices = related("invoices", [{ id: 20, userId: 2 }]);
 
-  const rows = await builder.withOnly(relation(orders.model)).withOnly(relation(invoices.model)).get();
+  const rows = await builder.withOnly(relation(orders.model)).withOnly(relation(invoices.model)).execute();
 
   expect(rows).toEqual([
     { id: 1, orders: [{ id: 10, userId: 1 }, { id: 12, userId: 1 }], invoices: [] },
@@ -63,13 +63,13 @@ test("every relation is loaded through its own model and attached", async () => 
 test("a failing query rejects", async () => {
   const { builder } = parent([], true);
 
-  await expect(builder.get()).rejects.toThrow("db down");
+  await expect(builder.execute()).rejects.toThrow("db down");
 });
 
 test("the parent id must be selected", async () => {
   const { builder } = parent([{ first_name: "John" }]);
 
-  await expect(builder.withOnly(relation(related("orders", []).model)).get()).rejects.toThrow("id column");
+  await expect(builder.withOnly(relation(related("orders", []).model)).execute()).rejects.toThrow("id column");
 });
 
 
@@ -77,7 +77,7 @@ test("a relation with a tableKey is loaded and attached by that key", async () =
   const { builder } = parent([{ id: 1, code: "A" }, { id: 2, code: "B" }]);
   const orders = related("orders", [{ id: 10, userCode: "A" }, { id: 11, userCode: "B" }, { id: 12, userCode: "A" }]);
 
-  const rows = await builder.withOnly({ targetModel: orders.model, foreignKey: "userCode", tableKey: "code", type: "many" } as any).get();
+  const rows = await builder.withOnly({ targetModel: orders.model, foreignKey: "userCode", tableKey: "code", type: "many" } as any).execute();
 
   expect(orders.calls).toEqual([{ column: "user_code", ids: ["A", "B"] }]);
   expect(rows).toEqual([
@@ -90,7 +90,7 @@ test("a relation of type one gets its first matching row", async () => {
   const { builder } = parent([{ id: 1 }, { id: 2 }]);
   const profiles = related("profiles", [{ id: 30, userId: 1 }, { id: 31, userId: 1 }]);
 
-  const rows = await builder.withOnly({ targetModel: profiles.model, foreignKey: "userId", type: "one" } as any).get();
+  const rows = await builder.withOnly({ targetModel: profiles.model, foreignKey: "userId", type: "one" } as any).execute();
 
   expect(rows[0]).toEqual({ id: 1, profiles: { id: 30, userId: 1 } });
   expect(rows[1].profiles).toBeUndefined();
@@ -99,7 +99,7 @@ test("a relation of type one gets its first matching row", async () => {
 test("without withOnly() the id does not have to be selected", async () => {
   const { builder } = parent([{ first_name: "John" }]);
 
-  expect(await builder.select("firstName").get()).toEqual([{ firstName: "John" }]);
+  expect(await builder.select("firstName").execute()).toEqual([{ firstName: "John" }]);
 });
 
 test("a second relation to the same table is refused instead of replacing the first", () => {
@@ -116,9 +116,9 @@ test("a model's encrypted columns are decrypted in the parent rows", async () =>
     protected override encryptedColumns = ["telephone"];
     constructor() { super("users"); }
   }
-  const builder = new Users().fromWithBuilder();
+  const builder = new Users().selectWithQuery();
   const stored = new CryptoAes256C((builder as any).appKey).encrypt("123");
   (builder as any).lakesOrm = { driver: "pgsql", db: { query: async () => ({ rows: [{ id: 1, telephone: stored }] }) } };
 
-  expect(await builder.get()).toEqual([{ id: 1, telephone: "123" }]);
+  expect(await builder.execute()).toEqual([{ id: 1, telephone: "123" }]);
 });

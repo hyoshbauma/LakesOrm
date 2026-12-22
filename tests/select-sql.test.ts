@@ -49,11 +49,11 @@ test("selected columns on a join are kept as they are", () => {
 
 test("placeholders follow the parameter order, whatever the call order", () => {
   const inFirst = new QueryBuilder<Order>("orders").whereIn("userId", [7, 8]).where("status", "=", "paid").build();
-  expect(sql(inFirst.sql)).toBe("SELECT * FROM orders WHERE status = $3 AND user_id IN ( $1 , $2 )");
+  expect(sql(inFirst.sql)).toBe("SELECT * FROM orders WHERE status = $3 AND user_id IN ($1, $2)");
   expect(inFirst.params).toEqual([7, 8, "paid"]);
 
   const whereFirst = new QueryBuilder<Order>("orders").where("status", "=", "paid").whereIn("userId", [7, 8]).build();
-  expect(sql(whereFirst.sql)).toBe("SELECT * FROM orders WHERE status = $1 AND user_id IN ( $2 , $3 )");
+  expect(sql(whereFirst.sql)).toBe("SELECT * FROM orders WHERE status = $1 AND user_id IN ($2, $3)");
   expect(whereFirst.params).toEqual(["paid", 7, 8]);
 });
 
@@ -66,7 +66,8 @@ test("JSON conditions use the snake_case column", () => {
   expect(sql(contains.sql)).toBe("SELECT * FROM orders WHERE meta_data @> $1::jsonb");
 
   const equals = new QueryBuilder<Order>("orders").whereJsonEquals("metaData", ["a", "b"], "x").build();
-  expect(sql(equals.sql)).toBe("SELECT * FROM orders WHERE meta_data -> 'a' ->> 'b' = $1");
+  expect(sql(equals.sql)).toBe("SELECT * FROM orders WHERE meta_data -> $1::text ->> $2::text = $3");
+  expect(equals.params).toEqual(["a", "b", "x"]);
 });
 
 test("count() keeps the whereIn condition and returns a number", async () => {
@@ -75,7 +76,7 @@ test("count() keeps the whereIn condition and returns a number", async () => {
 
   expect(await builder.count()).toBe(2);
   expect(seen[0]).toEqual({
-    sql: "SELECT COUNT(*) FROM orders WHERE status = $1 AND user_id IN ( $2 , $3 )",
+    sql: "SELECT COUNT(*) FROM orders WHERE status = $1 AND user_id IN ($2, $3)",
     params: ["paid", 7, 8],
   });
 });
@@ -86,7 +87,7 @@ test("count() numbers placeholders by parameter order when whereIn comes first",
 
   expect(await builder.count()).toBe(2);
   expect(seen[0]).toEqual({
-    sql: "SELECT COUNT(*) FROM orders WHERE status = $3 AND user_id IN ( $1 , $2 )",
+    sql: "SELECT COUNT(*) FROM orders WHERE status = $3 AND user_id IN ($1, $2)",
     params: [7, 8, "paid"],
   });
 });
@@ -107,20 +108,20 @@ test("find() selects only the requested fields", async () => {
 
   class Users extends BaseModel<User> {
     constructor() { super("users"); }
-    override fromQuery() {
-      const builder = super.fromQuery();
+    override selectQuery() {
+      const builder = super.selectQuery();
       seen = capture(builder);
       return builder;
     }
   }
 
   await new Users().find("id", 1, ["id", "firstName"]);
-  expect(seen[0]?.sql).toBe("SELECT id, first_name FROM users WHERE id = $1");
+  expect(seen[0]?.sql).toBe("SELECT id, first_name FROM users WHERE id = $1 LIMIT 1");
 });
 
 test("the relationship builder's copy of where and whereIn behaves the same", () => {
   const [built] = new QueryWithBuilder<Order>("orders").whereIn("userId", [7, 8]).where("status", "=", "paid").build();
-  expect(sql(built!.sql)).toBe("SELECT * FROM orders WHERE status = $3 AND user_id IN ( $1 , $2 )");
+  expect(sql(built!.sql)).toBe("SELECT * FROM orders WHERE status = $3 AND user_id IN ($1, $2)");
   expect(built!.params).toEqual([7, 8, "paid"]);
 
   const [empty] = new QueryWithBuilder<Order>("orders").whereIn("userId", []).build();
@@ -132,5 +133,25 @@ test("the relationship builder's JSON conditions use the snake_case column", () 
   expect(sql(contains!.sql)).toBe("SELECT * FROM orders WHERE meta_data @> $1::jsonb");
 
   const [equals] = new QueryWithBuilder<Order>("orders").whereJsonEquals("metaData", ["a", "b"], "x").build();
-  expect(sql(equals!.sql)).toBe("SELECT * FROM orders WHERE meta_data -> 'a' ->> 'b' = $1");
+  expect(sql(equals!.sql)).toBe("SELECT * FROM orders WHERE meta_data -> $1::text ->> $2::text = $3");
+  expect(equals!.params).toEqual(["a", "b", "x"]);
+});
+
+test("whereJsonEquals() never writes a key name into the SQL", () => {
+  const key = "x' OR '1'='1";
+  const built = new QueryBuilder<Order>("orders")
+    .where("status", "=", "paid")
+    .whereJsonEquals("metaData", ["prefs", key], "dark")
+    .where("userId", "=", 7)
+    .build();
+
+  expect(built.sql).not.toContain(key);
+  expect(sql(built.sql)).toBe(
+    "SELECT * FROM orders WHERE status = $1 AND user_id = $5 AND meta_data -> $2::text ->> $3::text = $4",
+  );
+  expect(built.params).toEqual(["paid", "prefs", key, "dark", 7]);
+
+  const [related] = new QueryWithBuilder<Order>("orders").whereJsonEquals("metaData", [key], "dark").build();
+  expect(related!.sql).not.toContain(key);
+  expect(related!.params).toEqual([key, "dark"]);
 });

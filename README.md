@@ -1,6 +1,6 @@
 # Lakes ORM
 
-LakesORM is a modern Object-Relational Mapper (ORM) built specifically for TypeScript (Bun) developers, designed to simplify PostgreSQL database interactions. Currently in the Staging phase, version 0.1.67 is an actively developed release, focusing on robust data modelling and type safety for complex applications.
+LakesORM is a modern Object-Relational Mapper (ORM) built specifically for TypeScript (Bun) developers, designed to simplify PostgreSQL database interactions. It is in active development (see `version` in package.json), focusing on robust data modelling and type safety for complex applications.
 
 ---
 
@@ -8,8 +8,20 @@ LakesORM is a modern Object-Relational Mapper (ORM) built specifically for TypeS
 
 | Layers | Technology |
 |---|---|
-| Node | Version 22, NPM version 11.19.0 |
-| Database | PostgreSQL 18 or higher  |
+| Runtime | Bun (the ORM uses Bun's file APIs); npm 11 to publish the package |
+| Database | PostgreSQL; 18 or higher for generated columns |
+| Driver | `pg`, bundled in the package |
+
+Models use decorators, so the consumer project's `tsconfig.json` needs:
+
+```json
+{
+  "compilerOptions": {
+    "experimentalDecorators": true,
+    "emitDecoratorMetadata": true
+  }
+}
+```
 
 
 
@@ -81,7 +93,7 @@ cd my-app
 
 7. Install the npm dependency from Verdaccio
 ```bash
-bun add  @blm/lakeorm
+bun add  @blm/lakesorm
 ```
 
 ## Key Environment Variables
@@ -90,8 +102,18 @@ bun add  @blm/lakeorm
 |---|---|
 | `DATABASE_URL` | Set connection to Postgres |
 | `APP_KEY` | Key for encrypted columns: 32 random bytes, base64-encoded (`openssl rand -base64 32`). Set it in production, before storing encrypted data. Without it a built-in key is used, which is public. Values stored with the built-in key stay readable after `APP_KEY` is set, and are encrypted with `APP_KEY` when they are written again |
+| `DB_CONNECTION` | The driver, `pgsql` by default. `pgsql` is the only one supported |
 
 Full variable reference: [.env.example](.env.example)
+
+Bun loads `.env` by itself.
+
+## Database connection
+
+- All queries share one connection pool (from `pg`) per `DATABASE_URL`, created by the first query. Models and builders never open connections of their own.
+- `DATABASE_URL` is read each time a query is built, so it only has to be set before the first query, not before the models are created.
+- A transaction (`DB.transaction()`, `TransactionBuilder`) borrows one connection from the pool until it ends.
+- The CLI closes the pool when a command finishes, and exits with code 1 when a command fails.
 
 
 ## Folders and Files Command Setup
@@ -144,7 +166,7 @@ To initialize the command layer, you need to configure the Lakecopy the code bel
 ```typescript
 // ctl.ts
 
-import { LakesCtlFacade, LakesServiceProvider, lakesOrmCtl } from '@blm/lakeorm';
+import { LakesCtlFacade, LakesServiceProvider, lakesOrmCtl } from '@blm/lakesorm';
 
 // Instantiate the ORM Provider
 const lakesProvider = new LakesServiceProvider();
@@ -222,6 +244,47 @@ Or short format
 bun run lakes migrate -d
 ```
 
+### What `table -c User` writes
+
+Run the CLI from the project root: it reads and writes files under `./src/database`.
+
+| File | Content |
+|---|---|
+| `src/database/lakes/tables/user.ts` | The `User` interface (`id`, `createdAt`, `updatedAt`) and the `UserTable` model, on table `users`. Add your columns to both the interface and the migration. |
+| `src/database/lakes/migration/2026_12_21_100000_create_user.ts` | A migration that creates the table with `id SERIAL`, `created_at` and `updated_at`, and drops it on rollback. |
+| `src/database/lakes/interfaces/schema.ts` | Regenerated: `DatabaseSchema` (one key per table: `user`, `order`...) and `ColumnNames<T>`. Don't edit it by hand. |
+| `src/database/data/database.json` | The list of tables the CLI created. Commit it with the rest. |
+
+- The name is lowercased and an s is added: `table -c User` gives table `users`; `table -c OrderItem` gives file `orderitem.ts`, model `OrderitemTable` and table `orderitems`. Use one word, or rename the class and table in the generated file.
+- Foreign keys also add the s (`foreignKey: { table: 'user' }` references `users`), so give tables plain +s plurals.
+- `table -c` refuses a table that already exists. `table -d` deletes only the files: the table stays in the database until a migration drops it, so roll back first.
+
+### How migrations run
+
+```bash
+$ bun run lakes migrate -u
+Running migration: users
+Completed: users (14ms)
+
+Migration summary:
+  OK users (14ms)
+
+$ bun run lakes migrate -s
+Executed migrations:
+  [x] users
+
+Pending migrations:
+  [ ] orders
+```
+
+- Every `.ts` file in `src/database/lakes/migration/` is a migration. It exports a class named `Migration` with `up()` and `down()`, a `name` and a `timestamp`. Migrations run in `timestamp` order.
+- What ran is recorded by `name` in the `schema_migrations` table, so every migration needs its own name: two with the same name stop the run (`Duplicate migration name`).
+- `migrate -i` creates the tracking tables; the other `migrate` commands create them too when they are missing.
+- `migrate -d` rolls back one migration, the last one that ran. Run it again to go further back.
+- One run at a time: a lock in `schema_migrations_lock` makes a second run fail with `Could not acquire migration lock`. A lock left by a crashed run expires after 10 minutes.
+- Each migration runs in its own transaction: everything its `up()` or `down()` does (`createTable().execute()`, `alterTable()`, `DB.rawQuery()`, model calls) runs inside it. A failing migration is rolled back whole and not recorded, and the run stops there; the ones before it stay applied. Fix the file and run `migrate -u` again.
+- Statements PostgreSQL refuses inside a transaction, such as `CREATE INDEX CONCURRENTLY`, cannot be used in a migration.
+
 ## Some Migration codes (Don't copy this code)
 
 Some code are auto-generatated for you in the migration file, you have to add only the column like :  
@@ -258,7 +321,7 @@ public async up(): Promise<User | null> {
         .addColumn('telephone', 'TEXT', {unique: true, nullable: false})  // to be se by you
         .addColumn('createdAt', 'TIMESTAMP WITH TIME ZONE', {defaultFn: 'NOW()'}) // default comes with the migration file
         .addColumn('updatedAt', 'TIMESTAMP WITH TIME ZONE', {defaultFn: 'NOW()'}) // default comes with the migration file
-        .save();
+        .execute();
 }
 
 ```
@@ -280,10 +343,70 @@ public async up(): Promise<Order | null> {
         .addColumn('createdAt', 'TIMESTAMP WITH TIME ZONE', {defaultFn: 'NOW()'})
         .addColumn('updatedAt', 'TIMESTAMP WITH TIME ZONE', {defaultFn: 'NOW()'})
         .addColumn('userId', 'INT', { foreignKey: {table: 'user', column: 'id'}})
-        .save();
+        .execute();
 }
 
 ```
+
+Changing a table later: write a migration file by hand in `src/database/lakes/migration/` with `alterTable()`. Give it its own `name` and a later `timestamp`: migrations are tracked by name, so a second one named `'users'` would count as already run. Add the new attribute to the interface first, since `addColumn()` and `addIndex()` only accept the interface's attributes (`dropColumn()` takes any name).
+
+```typescript
+
+// src/database/lakes/migration/2026_12_22_090000_alter_user.ts
+
+import { AbstractMigration } from "@blm/lakesorm";
+import { UserTable, type User } from "../tables/user";
+
+export class Migration implements AbstractMigration<User> {
+
+  protected name: string = 'users_add_email';
+  protected timestamp: number = 20261222090000;
+
+  public async up(): Promise<User | null> {
+    return new UserTable().alterTable()
+      .addColumn('email', 'VARCHAR(255)', { unique: true })
+      .addIndex('users_email_idx', ['email'])
+      .execute();
+    // ALTER TABLE users ADD COLUMN "email" VARCHAR(255) UNIQUE;
+    // CREATE INDEX IF NOT EXISTS "users_email_idx" ON "users" ("email");
+  }
+
+  public async down(): Promise<User | null> {
+    return new UserTable().alterTable()
+      .dropColumn('email')
+      .execute();
+    // ALTER TABLE users DROP COLUMN "email";
+  }
+}
+
+```
+
+Schema builder reference (`createTable()`, `alterTable()`, `dropTable()` on every model):
+
+| Method | On | What it does |
+|---|---|---|
+| `addColumn(name, type, options?)` | create, alter | Adds a column; the camelCase name becomes snake_case |
+| `addGeneratedColumn(name, type, dependsOn, expression)` | create, alter | `GENERATED ALWAYS AS (expression)`, always `NOT NULL` |
+| `addIndex(name, columns)` | create, alter | `CREATE INDEX IF NOT EXISTS` on the columns |
+| `dropColumn(name)` | alter | Drops a column |
+| `execute()` / `build()` | all | Runs the statement / returns the SQL without running it |
+| `dropTable().execute()` | model | `DROP TABLE IF EXISTS ... CASCADE` |
+
+`addColumn` options:
+
+| Option | Default | SQL |
+|---|---|---|
+| `nullable` | `true` | `false` adds `NOT NULL` |
+| `primaryKey` | `false` | `PRIMARY KEY` |
+| `unique` | `false` | `UNIQUE` |
+| `default` | none | `DEFAULT value`, written into the SQL as is: quote strings yourself, e.g. `default: "'pending'"` |
+| `defaultFn` | none | `'NOW()'`, `'CURRENT_DATE'`, `'gen_random_uuid()'` or `'uuidv7()'` |
+| `foreignKey` | none | `{ table, column, onDelete?, onUpdate? }`: `table` is the schema's table key (`'user'`), the ORM adds the s (`REFERENCES users`). Actions: `NO ACTION`, `RESTRICT`, `CASCADE`, `SET NULL`, `SET DEFAULT` |
+
+Column types: `UUID`, `SERIAL`, `INT`, `VARCHAR(255)`, `TEXT`, `DATE`, `BOOLEAN`, `TIMESTAMP`, `TIMESTAMP WITH TIME ZONE`, `JSON`, `JSONB`.
+
+- Generated columns need PostgreSQL 18 or later: the builder writes `GENERATED ALWAYS AS (...)` without `STORED`, which PostgreSQL 18 makes a virtual column; versions 17 and earlier reject it.
+- Mark generated columns `readonly` in the interface (`readonly total?: number`): `create()` then doesn't ask for them and `update()` refuses them.
 
 Exemple of Insert
 
@@ -300,7 +423,7 @@ const insertQuery = await userTable.createQuery()
       createdAt: new Date(),
       updatedAt: new Date()
     })
-  .save();
+  .execute();
 
 
 //  Multible insert or builk insert
@@ -319,12 +442,12 @@ const insertBulkQuery = await userTable.insertQuery()
       }
     ],
   )
-  .save();
+  .execute();
 
 
 
-// upset Query
-const upsetQuery  = await userTable.upsetQuery()
+// upsert Query
+const upserted = await userTable.upsertQuery()
     .values(
       [
         {
@@ -341,14 +464,14 @@ const upsetQuery  = await userTable.upsetQuery()
     )
     .conflictOn('telephone') // these column must have unique constrain set
     .doUpdateSet('firstName', 'lastName', 'telephone')
-    .save()
+    .execute()
 
-console.log(upsetQuery);
+console.log(upserted);
 
 ```
 
 
-Example of ORM Transactions
+Example of ORM Transactions with the older `TransactionBuilder` (for new code, see [DB.transaction()](#transactions-dbtransaction)):
 
 ```typescript 
 
@@ -455,7 +578,7 @@ try {
 
 
   // 3. Execute the transaction block
-  const result = await txBuilder.execute();
+  const result = await txBuilder.commit();
   console.log("✅ Final Result:", result);
 
 
@@ -473,7 +596,7 @@ Example of relationship
 
 // src/database/lakes/tables/user.ts
 
-import type { belongsTo } from "@blm/lakeorm";
+import type { belongsTo } from "@blm/lakesorm";
 
 /*
 * User Table 
@@ -523,7 +646,7 @@ export class UserTable extends BaseModel<User>{
 const userTable: UserTable = new UserTable();
 
 // user it like this
-const usersOrder = await userTable.fromWithBuilder().withOnly(userTable.Orders()).selectAll().get();
+const usersOrder = await userTable.selectWithQuery().withOnly(userTable.Orders()).selectAll().execute();
 
 console.log(usersOrder[0]);
 
@@ -557,38 +680,625 @@ console.log(usersOrder[0]);
 }
 ```
 
-Example of Copy Id from another table and Insert
+Example of Copy Id from another table and Insert, with `insertUsing()` (see [Models](#models)):
 
 ```typescript
+// an order of 2 x 1900 for the user with this telephone
+const inserted = await orderTable.insertUsing(
+  ['userId'],
+  userTable.select('id').where('telephone', '24398321432141'),
+  { quanty: 2, price: 1900 },
+);
+// INSERT INTO orders (user_id, quanty, price)
+//   SELECT source.*, $2, $3 FROM (SELECT id FROM users WHERE telephone = $1) AS source RETURNING *
+// -> [ { id: 4, quanty: 2, price: 1900, total: 3800, createdAt: ..., updatedAt: ..., userId: 1 } ]
+```
 
-const insertSelect = await  orderTable.insertSelectQuery()
-            .setSourceTable('user')
-            .mapColumn('userId', 'id')
-            .value(
-                {
-                    quanty: 2,
-                    price: 1900,
-                    createdAt: new Date(),
-                    updatedAt: new Date()
-                },
-            )
-            .where('telephone', '=', '24398321432141')
-            .save();
+## Models
 
-consol.log(insertSelect)
+A table model extends `BaseModel`, typed by the table's interface. Models are singletons, so every call goes through the one model instance: `userTable.find(1)`.
 
-// Result of the Insert Select Consol Log
-// result from logs
-{
-  id: 4,
-  quanty: 2,
-  price: 1900,
-  total: 3800,
-  createdAt: 2026-10-24T11:56:42.253Z,
-  updatedAt: 2026-10-24T11:56:42.253Z,
-  userId: 1,
+```typescript
+// src/database/lakes/tables/user.ts
+import { BaseModel, Injectable, Singleton, type Relation } from "@blm/lakesorm";
+import { OrderTable, type Order } from "./order";
+import { ProfileTable, type Profile } from "./profile";
+
+@Singleton
+@Injectable()
+export class UserTable extends BaseModel<User> {
+
+  protected override tableName = 'users';
+  // the primary key column ('id' by default)
+  protected override primaryKey: ColumnNames<User> = 'id';
+
+  constructor() {
+    super('users');
+  }
+
+  // relationships: name the related model and the foreign key.
+  // Relation<User, Order>: declared on User, pointing at Order
+  orders(): Relation<User, Order> {
+    return this.hasMany(OrderTable, 'userId');        // orders.user_id = users.id
+  }
+
+  profile(): Relation<User, Profile> {
+    return this.hasOne(ProfileTable, 'userId');       // one row instead of a list
+  }
+}
+
+// src/database/lakes/tables/order.ts
+export class OrderTable extends BaseModel<Order> {
+  // ...
+  user(): Relation<Order, User> {
+    return this.belongsTo(UserTable, 'userId');       // orders.user_id = users.id
+  }
 }
 ```
+
+Retrieving rows: a query of rows runs with `get()` (the same as `execute()`), and `first()` gives the first row, or null.
+
+```typescript
+const userTable = new UserTable();
+
+await userTable.all();                                  // every row
+await userTable.find(1);                                // by primary key -> row or null
+await userTable.find(1, ['id', 'email']);               // only these columns
+await userTable.findOrFail(1);                          // throws an Error when there is no row
+await userTable.findMany([1, 2, 3]);                    // by several primary keys
+await userTable.first();                                // the first row, or null
+await userTable.firstWhere('email', 'john@doe.com');    // the first match, or null
+await userTable.count();                                // the number of rows
+await userTable.pluck('email');                         // ['john@doe.com', ...]
+
+// where(column, value) means where(column, '=', value)
+await userTable.where('role', 'admin')
+  .where('age', '>', 18)
+  .whereNull('deletedAt')
+  .latest()                                             // ORDER BY created_at DESC
+  .take(10)
+  .get();
+
+await userTable.where('role', 'admin').first();
+await userTable.where('role', 'admin').firstOrFail();
+await userTable.where('role', 'admin').exists();
+
+// one page and the total: { data, total, perPage, currentPage, lastPage }
+await userTable.paginate(15, 2);
+await userTable.paginate(15, 2, userTable.where('role', 'admin'));
+
+// limit() / offset() are the same as take() / skip()
+await userTable.query().orderBy('id').limit(10).offset(20).get();
+// SELECT * FROM users ORDER BY id ASC LIMIT 10 OFFSET 20
+```
+
+By the content of a JSON column: `whereJsonContains()` and `whereJsonEquals()` start a query from the model, like `where()`. Here `settings` is a `JSONB` column (`settings?: Record<string, unknown> | null` in the `User` interface) holding `{ theme: 'dark', notifications: { email: 'weekly' } }`:
+
+```typescript
+// the JSON value contains this object (@>)
+await userTable.whereJsonContains('settings', { theme: 'dark' }).get();
+// SELECT * FROM users WHERE settings @> $1::jsonb          params: ['{"theme":"dark"}']
+
+// a nested key equals a value: settings -> 'notifications' ->> 'email'
+await userTable.whereJsonEquals('settings', ['notifications', 'email'], 'weekly').get();
+// SELECT * FROM users WHERE settings -> $1::text ->> $2::text = $3    params: ['notifications', 'email', 'weekly']
+
+// they chain like any query
+await userTable.whereJsonContains('settings', { theme: 'dark' }).whereNull('deletedAt').latest().first();
+// SELECT * FROM users WHERE deleted_at IS NULL AND settings @> $1::jsonb ORDER BY created_at DESC LIMIT 1
+```
+
+| Method | Matches |
+|---|---|
+| `whereJsonContains(column, value)` | Rows whose JSON contains `value`: every key and value it lists, at any depth (`@>`). The column must be `JSONB`. |
+| `whereJsonEquals(column, path, value)` | Rows where the key reached by `path` (`['notifications', 'email']`) equals `value`. The value at the end of the path is read as text, so `'5'` and `5` both match `5`. |
+
+- The key names and the value are sent as parameters, never written into the SQL, so they can come from user input.
+- The column must be an attribute of the model's interface; the key names are not checked against it.
+- Both also work on `query()`, `selectQuery()`, `selectWithQuery()` and `DB.table()` queries.
+
+Joins: `orderTable.join(userTable, 'orders.userId', '=', 'users.id')` gives `INNER JOIN users ON orders.user_id = users.id`. You pass the model to join (or its class), which types the joined columns. The first column belongs to the table being queried, the second to the joined one; bare names get their table in front, and without an operator it is `=`. The two columns must have the same type.
+
+```typescript
+// INNER JOIN: orders with their user's columns in the same row
+const paid = await orderTable.join(userTable, 'orders.userId', '=', 'users.id')
+  .select('orders.id', 'orders.total', 'users.email')
+  .where('status', 'paid')
+  .latest('orders.createdAt')
+  .get();
+// SELECT orders.id, orders.total, users.email FROM orders INNER JOIN users ON orders.user_id = users.id
+//   WHERE status = $1 ORDER BY orders.created_at DESC
+
+// short form: bare columns, '=' by default, the model's class
+await orderTable.join(UserTable, 'userId', 'id').get();
+
+// LEFT JOIN: every user, with the order's columns or null; here, the users without any order
+await userTable.leftJoin(orderTable, 'users.id', '=', 'orders.userId').whereNull('orders.id').get();
+
+// RIGHT JOIN, CROSS JOIN, and chained joins
+await orderTable.rightJoin(userTable, 'userId', 'id').get();
+await orderTable.crossJoin(userTable).get();
+await orderTable.join(userTable, 'userId', 'id').leftJoin(invoiceTable, 'users.id', 'userId').get();
+
+orderTable.join(userTable, 'status', 'id');   // compile error: status is a string, id a number
+```
+
+Join methods, on the model (`orderTable.join(...)`) and on a query that already joins, to chain:
+
+| Method | SQL | Row type |
+|---|---|---|
+| `join(model, first, operator, second)`<br>`join(model, first, second)` | `INNER JOIN users ON orders.user_id = users.id`: only the rows that match on both sides | `Order & User` |
+| `leftJoin(model, first, operator, second)`<br>`leftJoin(model, first, second)` | `LEFT JOIN`: every row of the queried table, with the joined columns or null | `Order & Nullable<User>` |
+| `rightJoin(model, first, operator, second)`<br>`rightJoin(model, first, second)` | `RIGHT JOIN`: every row of the joined table, with the queried table's columns or null | `Nullable<Order> & User` |
+| `crossJoin(model)` | `CROSS JOIN users`: every row with every joined row; no `ON` | `Order & User` |
+| `selectJoinQuery<DatabaseSchema>()`<br>`.innerJoin(key, left, right)`<br>`.leftJoin(key, left, right)` | The earlier form: the joined table by its schema key (`'user'` gives `users`), always `=` | As `join` / `leftJoin` |
+| `.update(values)`, after `join` / `crossJoin` | `UPDATE orders SET ... FROM users WHERE orders.user_id = users.id AND ...`: writes the queried table's matching rows; throws after `leftJoin` / `rightJoin` | Returns `Order[]`, the updated rows |
+
+| Argument | What it is |
+|---|---|
+| `model` | The model to join: an instance (`userTable`) or its class (`UserTable`). Its table name goes in the SQL, its interface types the joined columns. |
+| `first` | A column of the rows so far: the queried table, or a table joined before (`'users.id'`). A bare name (`'userId'`) gets the queried table in front: `orders.user_id`. |
+| `operator` | `=`, `!=`, `<`, `>`, `<=` or `>=`. Left out, it is `=`. |
+| `second` | A column of the joined model, with the same type as `first` (optional and null don't count). A bare name (`'id'`) gets the joined table in front: `users.id`. |
+
+- Columns both tables have (`id`, `createdAt`, `updatedAt`) are ambiguous on a join: write them with their table (`'orders.id'`, `'users.email'`) in `select`, `where`, `whereIn`, `whereNull`, `orderBy`, `latest`, `oldest` and `pluck`. The column is checked and types the value; the table part is not checked, so a misspelt table only fails in the database.
+- With `SELECT *`, both tables' columns end up in one flat row; where both have a column, the queried table's value is kept.
+- Encrypted columns of the joined table come back encrypted: only the queried table's are decrypted. Use `with()` to load such rows through their own model.
+
+Inserting, updating and deleting. The attributes are typed by the model's interface (`BaseModel<User>`):
+
+- `create()` takes a whole `User`: every attribute the interface requires must be given.
+- `update()` takes any of its attributes except the `readonly` ones (`readonly id?`).
+- `firstOrCreate()` / `updateOrCreate()` take the attributes to search on, then the rest of a `User`, so the row they may create is complete. The second argument can be left out when the first one already holds every required attribute.
+
+```typescript
+// with: interface User { readonly id?: number; firstName: string; lastName: string; email: string; createdAt?: Date }
+
+await userTable.create({ firstName: 'John', lastName: 'Doe', email: 'john@doe.com' });   // returns the new row
+await userTable.insert([                                                  // several rows, one statement
+  { firstName: 'Jane', lastName: 'Doe', email: 'jane@doe.com' },
+  { firstName: 'Linda', lastName: 'Zhone', email: 'linda@zhone.com' },
+]);                                                                       // returns the new rows
+await userTable.update(1, { firstName: 'Jane' });                        // returns the updated row, or null
+await userTable.destroy(1);                                              // or destroy([1, 2, 3]); returns the count
+
+await userTable.firstOrCreate({ email: 'john@doe.com' }, { firstName: 'John', lastName: 'Doe' });
+await userTable.updateOrCreate({ email: 'john@doe.com' }, { firstName: 'Jane', lastName: 'Doe' });
+
+await userTable.create({ email: 'john@doe.com' });       // compile error: firstName and lastName are missing
+await userTable.update(1, { id: 2 });                     // compile error: id is readonly
+```
+
+`updateOrCreate` reads, then writes. When two requests can race, use `upsert()` on a unique column instead.
+
+Inserting and updating from another table, with `insertUsing()` and `join(...).update()`:
+
+```typescript
+import { column } from '@blm/lakesorm';
+
+// with: interface Order { readonly id?: number; userId: number; total: number; status: string }
+//       interface User  { readonly id?: number; email: string; role: string; credit: number }
+
+const created = await orderTable.insertUsing(
+  ['userId', 'total'],                                     // Order columns: userId <- User.id, total <- User.credit
+  userTable.select('id', 'credit').where('role', 'vip'),   // any query of this ORM
+  { status: 'pending' },                                   // optional: the same value on every row
+);
+// INSERT INTO orders (user_id, total, status)
+//   SELECT source.*, $2 FROM (SELECT id, credit FROM users WHERE role = $1) AS source RETURNING *
+// -> the inserted orders
+
+const updated = await orderTable.join(userTable, 'userId', 'id')
+  .where('users.role', 'vip')
+  .update({ status: 'priority', total: column('users.credit') });
+// UPDATE orders SET total = users.credit, status = $2, updated_at = NOW()
+//   FROM users WHERE orders.user_id = users.id AND users.role = $1 RETURNING orders.*
+// -> the updated orders
+
+await orderTable.join(userTable, 'userId', 'id').update({ email: 'x' });                  // compile error: not a column of orders
+await orderTable.join(userTable, 'userId', 'id').update({ total: column('users.email') }); // compile error: a string into a number
+await orderTable.insertUsing(['userId', 'total'], userTable.select('id', 'email'));         // compile error: email is a string, total a number
+await orderTable.insertUsing(['userId', 'total'], userTable.select('id'));                  // compile error: two columns, one selected
+await orderTable.insertUsing(['userId'], userTable.where('role', 'vip'));                   // compile error: no select()
+```
+
+- `insertUsing(columns, query, values?)`: `columns` and `values` are typed by the model's interface, without its `readonly` columns, which the database fills. The query must `select()` as many columns as `columns` lists, and each selected column must have the type of the column it goes into, in the same order: `['userId', 'total']` (number, number) takes `select('id', 'credit')` (number, number) from the `User` interface. A wrong count, a wrong type or a query without `select()` doesn't compile.
+- `update(values)` on a join sets columns of the queried table (not readonly ones), each to a value of its type or to `column('table.column')` of the query with that type. `column()` takes only a column name, never raw SQL; a bare name is a column of the updated table. Values are sent as parameters, and encrypted columns are encrypted.
+- PostgreSQL writes an update through a join as `UPDATE ... FROM`, so `update()` works after `join()` and `crossJoin()`; after `leftJoin()` or `rightJoin()` it throws.
+- `updated_at` is set to `NOW()` unless `updatedAt` is given, as `update()` does.
+- Both return the written rows of the model's table, like `create()` and `update()`; use `.length` for the count.
+- A column copied with `column()` or `insertUsing()` is copied as stored: an encrypted value stays encrypted, so copy it only into a column that is encrypted too.
+- `insertSelectQuery()` and `updateSelectQuery()` were removed in 0.2.3: use these.
+
+Eager loading relationships: pass a model's relationship method to `with()` or `withOnly()`. The relation can come from either side of the link:
+
+```typescript
+// each order with its user: the relation is declared on the user's side
+const order = await orderTable.withOnly(userTable.orders()).where('id', 1).first();
+// order.user -> User | undefined
+
+// each user with their orders: the relation is declared on the order's side
+const johnWithOrders = await userTable.with(orderTable.user()).where('id', 1).first();
+// johnWithOrders.orders -> Order[]
+
+// from the model's own side, it loads as declared
+const users = await userTable.with(userTable.orders(), userTable.profile()).execute();
+// users[0].orders  -> Order[]
+// users[0].profile -> Profile | undefined
+```
+
+One related row is attached under the related model's name (`UserTable` -> `user`), several under its table name (`orders`). The `where` applies to the table being queried.
+
+Relations are typed by the two table interfaces: `userTable.orders()` is a `Relation<User, Order>` (declared on `User`, pointing at `Order`), and `orderTable.user()` a `Relation<Order, User>`. `with()` / `withOnly()` only accept a relation in which the queried table's interface is one of the two, so a relation between two other tables does not compile:
+
+```typescript
+import type { Relation, RelationOf } from "@blm/lakesorm";
+
+// recommended: both interfaces named, so with() / withOnly() are checked at compile time
+user(): Relation<Order, User> {
+  return this.belongsTo(UserTable, 'userId');
+}
+
+orderTable.with(invoiceTable.user());   // compile error: Relation<Invoice, User> does not involve Order
+
+// also allowed: RelationOf<Order>, "a relation that involves Order"
+user(): RelationOf<Order> {
+  return this.belongsTo(UserTable, 'userId');
+}
+
+invoiceTable.with(orderTable.user());   // compiles, then throws when it runs: the relation doesn't involve Invoice
+```
+
+`RelationOf<Order>` names only one side of the relation, so TypeScript no longer knows the other one (`User`). A relation typed that way is accepted by every model's `with()` / `withOnly()`, and a wrong one is only caught when the query runs (`LakesORM: the relation between orders and users does not involve invoices`). Write `Relation<Order, User>`, or leave the return type out to let TypeScript infer it, to keep the check.
+
+Good to know:
+
+- Rows are plain objects, not model instances: update a row with `userTable.update(id, {...})`.
+- There is no `fillable` or `guarded`: the model's interface lists its attributes, and `create()` / `update()` set every attribute they are given. Pick the fields from user input yourself before passing them.
+- Relationships need the foreign key; it is not guessed from the class name.
+- `hidden` is not applied to results yet.
+- A column as a value is written `column('users.credit')`: it takes a typed column name, never SQL.
+
+The earlier methods still work: `find('email', value)`, `findWhere`, `getAll`, `selectQuery()`, `selectWithQuery().withOnly(...)` and the other query builders. `fromQuery()` and `fromWithBuilder()` are now `selectQuery()` and `selectWithQuery()`, and a query runs with `get()` or `execute()` (the query's `find()` was removed; use `first()` for one row). `insertSelectQuery()` and `updateSelectQuery()` were removed: use `insertUsing()` and `update()` on a join. `upsetQuery()` is now `upsertQuery()`.
+
+## Queries without a model
+
+`DB.table()` queries a table without writing a model class. It has the same queries as a model (`find`, `where`, `join`, `create`, `insert`, `insertUsing`, `paginate`, ...). Pass the row's interface to type the columns and values; without one, any column name is accepted and rows are `Record<string, any>`.
+
+```typescript
+import { DB } from '@blm/lakesorm';
+import type { User } from './src/database/lakes/tables/user';
+
+const users = DB.table<User>('users');
+
+const does = await users.where('lastName', 'Doe').orderBy('firstName').execute();
+// SELECT * FROM users WHERE last_name = $1 ORDER BY first_name ASC
+// params: ['Doe']
+
+const john = await users.find(1);                        // by primary key, or null
+await users.create({ firstName: 'John', lastName: 'Doe', email: 'john@doe.com' });
+
+// update or delete the rows a query matches
+const renamed = await users.whereNull('deletedAt').where('email', 'john@doe.com').update({ lastName: 'Smith' });
+// UPDATE users SET last_name = $2 WHERE deleted_at IS NULL AND email = $1 RETURNING users.*
+// params: ['john@doe.com', 'Smith']   -> the updated rows
+
+const removed = await DB.table('sessions').where('expiresAt', '<', new Date()).delete();
+// DELETE FROM sessions WHERE expires_at < $1   -> the number of rows deleted
+
+// without an interface: any column, rows are Record<string, any>
+const errors = await DB.table('logs').where('level', 'error').latest().take(50).execute();
+
+// a model can join a table it has no model for
+await orderTable.join(DB.table<User>('users'), 'userId', 'id').select('orders.id', 'users.email').execute();
+
+users.where('nickname', 'x');           // compile error: not a column of User
+users.where('id', 1).update({ id: 2 }); // compile error: id is readonly
+```
+
+Options, for what a model class would declare:
+
+| Option | Default | What it does |
+|---|---|---|
+| `primaryKey` | `'id'` | The column `find()`, `update(id, ...)` and `destroy()` use. |
+| `encryptedColumns` | `[]` | Columns stored encrypted, as on a model. |
+| `encryptedIds` | `[]` | Id columns stored encrypted (needs `APP_KEY`). |
+| `timestamps` | `false` | Whether updates set `updated_at = NOW()`. Off by default, since the table may have no such column; models always set it. |
+
+```typescript
+const accounts = DB.table<Account>('accounts', { primaryKey: 'email', timestamps: true });
+await accounts.where('id', 1).update({ lastName: 'Smith' });
+// UPDATE accounts SET last_name = $2, updated_at = NOW() WHERE id = $1 RETURNING accounts.*
+```
+
+### Raw SQL: DB.rawQuery()
+
+SQL written by hand runs with `DB.rawQuery(sql, params?)`, on the same connection as every other query. Use it for what the query builders don't cover: aggregates, window functions, CTEs, views. It returns the rows, with camelCase keys:
+
+```typescript
+const totals = await DB.rawQuery<{ userId: number; spent: string }>(
+  'SELECT user_id, SUM(price) AS spent FROM orders WHERE status = $1 GROUP BY user_id',
+  ['paid'],
+);
+// -> [{ userId: 1, spent: '300' }, ...]
+
+await DB.rawQuery('REFRESH MATERIALIZED VIEW monthly_totals');   // no rows: []
+```
+
+- Put values in `params` and refer to them as `$1`, `$2`, ... in the SQL. Never build the SQL string from values (`` `... WHERE email = '${email}'` ``): a value written into the SQL can change what it does (SQL injection), a parameter cannot.
+- The type argument (`<{ userId: number; spent: string }>`) is not checked against the SQL; it only types the result. PostgreSQL returns `SUM`, `COUNT` and `numeric` columns as strings.
+- A statement without `RETURNING` (`UPDATE`, `DELETE`, `CREATE ...`) gives `[]`. Encrypted columns come back as stored, since no model says which are encrypted.
+
+### Transactions: DB.transaction()
+
+`DB.transaction(async () => { ... })` runs its callback in one transaction and returns what the callback returns. Every query made inside it, by models, `DB.table()` or `DB.rawQuery()`, however deep the calls go, runs on the transaction's connection. When the callback finishes, the transaction is committed; when it throws, everything is rolled back and the error is thrown again.
+
+```typescript
+import { DB } from '@blm/lakesorm';
+
+// a user and their first order: both are saved, or neither
+const order = await DB.transaction(async () => {
+  const user = await userTable.create({ firstName: 'John', lastName: 'Doe', email: 'john@doe.com' });
+  return await orderTable.create({ userId: user!.id!, quantity: 2, price: 200, status: 'pending' });
+});
+// BEGIN
+// INSERT INTO users (first_name, last_name, email) VALUES ($1, $2, $3) RETURNING *
+// INSERT INTO orders (user_id, quantity, price, status) VALUES ($1, $2, $3, $4) RETURNING *
+// COMMIT
+
+// an error undoes everything the callback did
+try {
+  await DB.transaction(async () => {
+    await orderTable.where('status', 'pending').update({ status: 'paid' });
+    await DB.rawQuery('UPDATE stats SET paid = paid + 1');
+    throw new Error('payment refused');
+  });
+} catch (error) {
+  // ROLLBACK ran: no order is paid and stats are unchanged
+}
+
+// a transaction inside another is a savepoint: if it throws, only its own queries are undone
+await DB.transaction(async () => {
+  await userTable.create({ firstName: 'Jane', lastName: 'Doe', email: 'jane@doe.com' });
+
+  await DB.transaction(async () => {
+    await DB.rawQuery('INSERT INTO audit (event) VALUES ($1)', ['signup']);
+  }).catch(() => {});   // the audit row is undone, the user is still saved
+});
+// BEGIN, INSERT users, SAVEPOINT lakes_savepoint_1, INSERT audit,
+// ROLLBACK TO SAVEPOINT lakes_savepoint_1, COMMIT
+```
+
+- Await every query inside the callback. A query started there but still running after the callback ends throws (`a query ran after its DB.transaction() ended`) instead of running outside the transaction.
+- `Promise.all` inside the callback works: the queries share the transaction's connection and run one after another. Run nested `DB.transaction()` calls one at a time.
+- A transaction holds one connection from the pool until it ends, so keep slow work (HTTP calls, file uploads) outside the callback.
+- The older `TransactionBuilder` still works; see below.
+
+### The older TransactionBuilder
+
+Operations are queued with `addOperation()` and run in one transaction by `commit()`. Each operation receives the transaction's connection `c`; build each query with `.build()` and send it with `c.query(sql, params)`. A full example is in [Some Migration codes](#some-migration-codes-dont-copy-this-code).
+
+```typescript
+import { TransactionBuilder } from '@blm/lakesorm';
+
+const tx = new TransactionBuilder();
+await tx.begin();
+
+tx.addOperation(async (c) => {
+  const q = userTable.createQuery().values({ firstName: 'John', lastName: 'Doe', email: 'john@doe.com' }).build();
+  await c.query(q.sql, q.params);
+});
+
+const result = await tx.commit();   // BEGIN, the operations in order, COMMIT
+// { success: true, message: 'Transaction completed.' }
+```
+
+| Method | What it does |
+|---|---|
+| `begin()` | Starts the transaction and takes a connection from the pool. Call it before `addOperation()`, which throws otherwise. |
+| `addOperation(fn)` | Queues `async (c) => { ... }`. Returns the builder, so calls can be chained. |
+| `commit()` | Sends BEGIN, runs the operations one after another, then COMMIT. If one throws: ROLLBACK, the error is thrown again, and the connection goes back to the pool. |
+
+- Nothing is sent before `commit()`, so one operation cannot use a value returned by another: choose ids up front (`crypto.randomUUID()`) when a later row needs them.
+- Rows returned by `c.query()` are raw: snake_case keys, and encrypted columns and ids are not decrypted.
+- Only queries sent with `c.query()` are in the transaction. A model call such as `userTable.create()` inside an operation runs outside it; use `DB.transaction()` for that.
+
+### update() and delete() on model queries
+
+`update()` and `delete()` work on model queries too, after `where()` or a `join()`:
+
+```typescript
+await orderTable.where('status', 'cancelled').update({ status: 'archived' });
+// UPDATE orders SET status = $2, updated_at = NOW() WHERE status = $1 RETURNING orders.*
+
+await orderTable.where('status', 'archived').delete();
+// DELETE FROM orders WHERE status = $1
+
+await orderTable.join(userTable, 'userId', 'id').whereNotNull('users.deletedAt').delete();
+// DELETE FROM orders USING users WHERE orders.user_id = users.id AND users.deleted_at IS NOT NULL
+```
+
+- `update()` returns the updated rows, `delete()` the number of rows deleted.
+- Without `where()`, they update or delete every row of the table, as the SQL would.
+- Through a join they work after `join()` and `crossJoin()`, and throw after `leftJoin()` / `rightJoin()`.
+
+## Query builders: build() and execute()
+
+Every builder has the same two methods: `build()` returns the SQL and its params without running anything (for logs, tests, or `c.query()` in a `TransactionBuilder`), and `execute()` runs it. That covers the write builders below, the schema builders (`createTable()`, `alterTable()`, `dropTable()`), and every query: on a SELECT, `execute()` returns the rows (camelCase, decrypted) and `first()` returns the first one, or null. Values go through encryption like any other write.
+
+`execute()` is typed by the model's interface: `userTable.createQuery()...execute()` is a `Promise<User | null>`, `orderTable.updateQuery()...execute()` a `Promise<Order[]>`. It takes no type argument.
+
+`execute()` belongs to builders only. A `TransactionBuilder` is not one: it runs its operations with `commit()`.
+
+`save()` was removed: use `execute()`. Migrations written before 0.2.0 call `.save()` and must be changed to `.execute()` (a search and replace in `src/database/lakes/migration/`).
+
+### Insert
+
+```typescript
+const insert = userTable.createQuery()
+  .values({ firstName: 'John', lastName: 'Doe', email: 'john@doe.com' })
+  .build();
+// insert.sql:    INSERT INTO users (first_name, last_name, email) VALUES ($1, $2, $3) RETURNING *
+// insert.params: ['John', 'Doe', 'john@doe.com']
+
+const john = await userTable.createQuery()
+  .values({ firstName: 'John', lastName: 'Doe' })
+  .set('email', 'john@doe.com')            // one column at a time works too
+  .execute();                              // User | null
+
+const orders = await orderTable.insertQuery()
+  .values([
+    { userId: 1, quantity: 2, price: 10, status: 'pending' },
+    { userId: 2, quantity: 1, price: 25, status: 'pending' },
+  ])
+  .execute();                              // Order[]
+// INSERT INTO orders (user_id, quantity, price, status) VALUES ($1, $2, $3, $4), ($5, $6, $7, $8) RETURNING *
+```
+
+### Update and delete
+
+`updateQuery()` and `deleteQuery()` take the same conditions as a SELECT: `where(column, value)`, `where(column, operator, value)`, `whereIn()`, `whereNull()` and `whereNotNull()`. `set()` takes one column and its value, or an object of columns.
+
+```typescript
+await orderTable.updateQuery().set('status', 'paid').where('id', 3).execute();
+// UPDATE orders SET status = $2, updated_at = NOW() WHERE id = $1 RETURNING orders.*
+
+await orderTable.updateQuery()
+  .set({ status: 'shipped', price: 12 })
+  .where('status', 'paid')
+  .whereIn('userId', [1, 2])
+  .execute();                              // Order[], the updated rows
+// UPDATE orders SET status = $4, price = $5, updated_at = NOW()
+//   WHERE status = $1 AND user_id IN ($2, $3) RETURNING orders.*
+
+await orderTable.deleteQuery().where('status', 'cancelled').execute();   // the number deleted
+// DELETE FROM orders WHERE status = $1
+await orderTable.deleteQuery().where('price', '<', 1).whereNull('userId').execute();
+// DELETE FROM orders WHERE price < $1 AND user_id IS NULL
+```
+
+An update or a delete without a condition would change every row of the table, so `build()` and `execute()` throw instead. Call `all()` when that is what you mean:
+
+```typescript
+await sessionTable.deleteQuery().execute();
+// Error: LakesORM: deleteQuery() without where() would change every row of sessions; call all() if that is meant
+
+await sessionTable.deleteQuery().all().execute();
+// DELETE FROM sessions
+```
+
+An empty `whereIn('id', [])` counts as a condition: it matches no row (`WHERE FALSE`).
+
+### Upsert
+
+```typescript
+// insert, or update the row that has the same email (needs a UNIQUE constraint on email)
+const users = await userTable.upsertQuery()
+  .values([{ firstName: 'John', lastName: 'Doe', email: 'john@doe.com' }])
+  .conflictOn('email')
+  .doUpdateSet('firstName', 'lastName')
+  .execute();                              // User[]
+// INSERT INTO users (first_name, last_name, email) VALUES ($1, $2, $3)
+//   ON CONFLICT (email) DO UPDATE SET first_name = EXCLUDED.first_name,
+//   last_name = EXCLUDED.last_name, updated_at = NOW() RETURNING *
+```
+
+Without `doUpdateSet()`, every inserted column but `id` is updated.
+
+### Insert the rows of another query
+
+`insertUsingQuery()` is the builder `insertUsing()` runs: `columns()` lists the columns the selected values go into, in order, `from()` takes the query, and `values()` sets the same constants on every row.
+
+```typescript
+const created = await orderTable.insertUsingQuery()
+  .columns(['userId', 'price'])
+  .from(userTable.select('id', 'credit').where('role', 'vip'))
+  .values({ status: 'pending' })
+  .execute();                              // Order[]
+// INSERT INTO orders (user_id, price, status)
+//   SELECT source.*, $2 FROM (SELECT id, credit FROM users WHERE role = $1) AS source RETURNING *
+```
+
+`insertUsing(columns, query, values)` also checks at compile time that the selected columns have the types of the columns they go into; prefer it in application code.
+
+### Any query
+
+```typescript
+// the SELECT, or the UPDATE / DELETE it would send
+userTable.where('email', 'john@doe.com').select('id', 'email').build();
+// SELECT id, email FROM users WHERE email = $1
+await userTable.where('email', 'john@doe.com').select('id', 'email').execute();   // the rows
+orderTable.where('status', 'pending').buildUpdate({ status: 'paid' });
+// UPDATE orders SET status = $2, updated_at = NOW() WHERE status = $1 RETURNING orders.*
+orderTable.where('status', 'cancelled').buildDelete();
+// DELETE FROM orders WHERE status = $1
+```
+
+| Builder | `execute()` returns |
+|---|---|
+| `createQuery()` | the new row, or null |
+| `insertQuery()`, `updateQuery()`, `upsertQuery()`, `insertUsingQuery()` | the rows written |
+| `deleteQuery()` | the number of rows deleted |
+| `createTable()`, `alterTable()`, `dropTable()` | null |
+| any SELECT query (`where()`, `query()`, `selectQuery()`, `selectWithQuery()`, `join()`...) | the rows, with `execute()` or `get()` (the same); `first()` gives the first one, or null |
+
+- `insertQuery()` and `upsertQuery()` write every column any row sets; a row that leaves one out gets the column's `DEFAULT`. An attribute set to `undefined` is left out.
+- In an upsert, give every row the same columns: on conflict, a column a row left out is updated to its default.
+- `updateQuery()` and `deleteQuery()` refuse to run without a condition; `all()` allows it.
+- `createQuery()` with no values sends `INSERT INTO table DEFAULT VALUES`.
+
+### Changes in 0.2.3
+
+| Before | Now |
+|---|---|
+| `upsetQuery()` | `upsertQuery()` |
+| `insertUsingQuery().execute(columns, query, values)` | `insertUsingQuery().columns(columns).from(query).values(values).execute()` |
+| `execute<User>()` on a write builder | `execute()`, typed by the model |
+| `updateQuery().where('id', '=', 3)` | still works; `where('id', 3)` too, plus `whereIn()`, `whereNull()`, `whereNotNull()` |
+| `updateQuery()` / `deleteQuery()` without `where()` changed every row | throws; add `all()` |
+| `insertSelectQuery()`, `updateSelectQuery()` | removed: `insertUsing()`, `join(...).update()` |
+| `TransactionBuilder.execute()` | `commit()`: only query builders have `execute()` |
+| `IN ( $1 , $2 )`, `... ;` at the end, `ON CONFLICT ("email")` | `IN ($1, $2)`, no `;`, `ON CONFLICT (email)` |
+| `UPDATE ... SET a = $1 WHERE id = $2 RETURNING *` | `UPDATE ... SET a = $2 WHERE id = $1 RETURNING orders.*` (same result) |
+
+## Encrypted columns
+
+Columns listed in a model's `encryptedColumns` are stored encrypted. Your code reads and writes plain values: the ORM encrypts on insert and update, and decrypts the rows it returns. Set `APP_KEY` first (see [Key Environment Variables](#key-environment-variables)).
+
+```typescript
+// src/database/lakes/tables/user.ts
+
+export interface User {
+  readonly id? : number,
+  firstName: string,
+  telephone: string,   // stored encrypted
+}
+
+export class UserTable extends BaseModel<User>{
+
+  protected override encryptedColumns: ColumnNames<User>[] = ['telephone'];
+
+  // ...
+}
+```
+
+In the migration the column is `TEXT`, since the ciphertext is longer than the value: `.addColumn('telephone', 'TEXT')`.
+
+```typescript
+await userTable.create({ firstName: 'John', telephone: '+243 81 000 0000' });
+// INSERT INTO users (first_name, telephone) VALUES ($1, $2) RETURNING *   ($2: the ciphertext)
+
+const john = await userTable.where('id', 1).first();   // john.telephone is decrypted
+```
+
+What to know:
+
+- Each value is encrypted with AES-256-CBC and a random IV, then signed with HMAC-SHA256, so a value changed in the database is detected instead of read.
+- The same value gives a different ciphertext every time, so an encrypted column cannot be searched or ordered: `where('telephone', '+243...')` finds nothing. Find rows by another column.
+- `null` and empty strings are stored as they are.
+- `DB.table()` takes the same list as an option: `DB.table('contacts', { encryptedColumns: ['phone'] })`.
+- `getRows()`, `DB.rawQuery()`, and rows returned by `c.query()` in a `TransactionBuilder` are not decrypted.
+- Without `APP_KEY` a built-in, public key is used and a warning is logged. Values stored with it stay readable after `APP_KEY` is set, and are encrypted with `APP_KEY` when written again.
 
 ## Encrypted ids
 
@@ -645,8 +1355,8 @@ const user = await userTable.create({ firstName: 'John' });
 await orderTable.create({ userId: user.id, total: 200 });
 
 await userTable.find('id', user.id);
-await orderTable.fromQuery().whereIn('userId', [user.id]).get();
-await userTable.fromWithBuilder().withOnly(userTable.Orders()).selectAll().get();
+await orderTable.selectQuery().whereIn('userId', [user.id]).execute();
+await userTable.selectWithQuery().withOnly(userTable.Orders()).selectAll().execute();
 ```
 
 Inside a transaction, where the queries are built with `.build()`, choose the id first so that both rows can use it:

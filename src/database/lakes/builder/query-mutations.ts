@@ -1,672 +1,408 @@
-import { DatabaseSchema } from "../interfaces/schema";
-import type { BuiltQuery, UpdateJoinParams, UpdateSet, WhereCondition } from "../interfaces/structure";
-import type { CamelizeKeys } from "../types/type-case";
-import type { ColumnNames, ColumnType, Operator, ValueOperator } from "../types/type-db";
+// query-mutations.ts
+// The write builders a model hands out: createQuery(), insertQuery(), updateQuery(),
+// upsertQuery(), deleteQuery() and insertUsingQuery(). Each has build(), which returns
+// the SQL and its parameters, and execute(), which runs it.
+import type { BuiltQuery } from "../interfaces/structure";
+import type { ColumnNames, ValueOperator, Writable, WritableKeys } from "../types/type-db";
+import type { UpdateValues } from "./column-ref";
 import { Database } from "./database";
+import { QueryBuilder } from "./query-builder";
 
 
+// the attributes of a row that are set: undefined ones are left out, so the column keeps its DEFAULT
+function definedOnly(row: object): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(row).filter(([, value]) => value !== undefined));
+}
+
+// the VALUES of several rows: every column any row sets; a row that leaves one out gets its DEFAULT
+function rowValues(rows: Record<string, unknown>[]): { columns: string[]; values: string; params: unknown[] } {
+  const columns = [...new Set(rows.flatMap(row => Object.keys(row)))];
+  const params: unknown[] = [];
+
+  const values = rows.map(row => {
+    const cells = columns.map(column => {
+      if (!(column in row)) return 'DEFAULT';
+      params.push(row[column]);
+      return `$${params.length}`;
+    });
+    return `(${cells.join(', ')})`;
+  }).join(', ');
+
+  return { columns, values, params };
+}
 
 
-// Insert One builder with type-safe column values
-export class CreateBuilder<T> extends Database {
+/** INSERT one row and return it: `userTable.createQuery().values({ ... }).execute()`. */
+export class CreateBuilder<T extends object> extends Database {
   private tableName: string;
-  private data: Partial<T> = {};
+  private data: Record<string, unknown> = {};
 
   constructor(table: string, encryptedColumns: string[]) {
     super();
     this.tableName = table;
-    this.encryptedColumns = encryptedColumns.map( columnKey => this.camelToSnakeCase(columnKey));
+    this.encryptedColumns = encryptedColumns.map(column => this.camelToSnakeCase(column));
   }
 
-  // Set a column value with type safety
-  set<K extends keyof T>(column: K, value: T[K]): this {
-    return this.values({ [column]: value } as unknown as Partial<T>);
+  /** One column's value. */
+  set<K extends keyof T & string>(column: K, value: T[K]): this {
+    this.data[column] = value;
+    return this;
   }
 
-  // Set multiple values at once
+  /** Several columns' values; later calls add to earlier ones. */
   values(data: Partial<T>): this {
-    
-    data =this.convertKeysToSnakeCase(data);
     this.data = { ...this.data, ...data };
     return this;
   }
 
   build(): BuiltQuery {
-    // the database cannot generate an encrypted id: it is generated here, once
-    if (this.encryptedIds.includes('id') && (this.data as any).id == null) {
-      (this.data as any).id = this.encryptId(this.newId());
+    // the database cannot generate an encrypted id: it is generated here, once, so build() is repeatable
+    if (this.encryptedIds.includes('id') && this.data.id == null) this.data.id = this.newId();
+
+    // encrypted columns and ids are encrypted here, like in every other write
+    const row: Record<string, unknown> = this.convertKeysToSnakeCase(definedOnly(this.data));
+    const columns = Object.keys(row);
+
+    if (columns.length === 0) {
+      return { sql: `INSERT INTO ${this.tableName} DEFAULT VALUES RETURNING *`, params: [] };
     }
 
-    const columns = Object.keys(this.data);
-    const values = Object.values(this.data);
     const placeholders = columns.map((_, i) => `$${i + 1}`);
 
     return {
-      sql: `INSERT INTO ${this.tableName} (${this.camelToSnakeCase(columns.join(', '))}) VALUES (${placeholders.join(', ')}) RETURNING *`,
-      params: values
+      sql: `INSERT INTO ${this.tableName} (${columns.join(', ')}) VALUES (${placeholders.join(', ')}) RETURNING *`,
+      params: Object.values(row),
     };
   }
 
-  // save the table data on the database
-  async save<T>(): Promise<CamelizeKeys<T| null>>{
-    
-    const query =  this.build();
+  /** Runs the INSERT: the new row, or null. */
+  async execute(): Promise<T | null> {
+    const row = await this.executeOne<Record<string, unknown>>(this.build());
 
-    const data : any = await this.executeOne(query);
-
-    if(data == null)
-    {
-      return null;
-    }
-
-    return this.camelizeKeys(data);
+    return row == null ? null : this.camelizeKeys(row) as T;
   }
-
-
 }
 
 
-// Insert builder with type-safe column values
-export class InsertBuilder<T> extends Database {
+/** INSERT several rows in one statement and return them: `orderTable.insertQuery().values([...]).execute()`. */
+export class InsertBuilder<T extends object> extends Database {
   private tableName: string;
   private rows: T[] = [];
 
-  constructor(table: string, encryptedColumns :string[]) {
+  constructor(table: string, encryptedColumns: string[]) {
     super();
     this.tableName = table;
-    this.encryptedColumns = encryptedColumns.map( columnKey => this.camelToSnakeCase(columnKey));
+    this.encryptedColumns = encryptedColumns.map(column => this.camelToSnakeCase(column));
   }
 
-  // Set multiple values at once
-  values(data: T[]): this {
-    this.rows = data;
+  /** The rows to insert. */
+  values(rows: T[]): this {
+    this.rows = rows;
     return this;
   }
 
-  // Compile into a parameterized SQL query and parameters array
   build(): BuiltQuery {
     if (this.rows.length === 0) {
-      throw new Error("No data provided for bulk insert");
+      throw new Error("LakesORM: insertQuery() needs at least one row in values()");
+    }
+
+    // encrypted ids are generated once, so build() is repeatable
+    this.rows = this.withIds(this.rows);
+
+    const rows = this.rows.map(row => this.convertKeysToSnakeCase(definedOnly(row)) as Record<string, unknown>);
+    const { columns, values, params } = rowValues(rows);
+
+    return {
+      sql: `INSERT INTO ${this.tableName} (${columns.join(', ')}) VALUES ${values} RETURNING *`,
+      params,
+    };
+  }
+
+  /** Runs the INSERT: the new rows. */
+  async execute(): Promise<T[]> {
+    const rows = await this.runQuery<Record<string, unknown>>(this.build());
+
+    return this.camelizeKeys(rows) as T[];
+  }
+}
+
+
+/**
+ * INSERT several rows; a row that conflicts on the conflictOn() columns (a unique
+ * constraint) updates the doUpdateSet() columns of the existing row instead.
+ * Without doUpdateSet(), every inserted column but id is updated.
+ */
+export class UpsertQueryBuilder<T extends object> extends Database {
+  private tableName: string;
+  private rows: T[] = [];
+  private conflictColumns: string[] = [];
+  private updateColumns: string[] = [];
+
+  constructor(table: string, encryptedColumns: string[]) {
+    super();
+    this.tableName = table;
+    this.encryptedColumns = encryptedColumns.map(column => this.camelToSnakeCase(column));
+  }
+
+  /** The rows to insert. Give every row the same columns: on a conflict, a column a row leaves out is updated to its DEFAULT. */
+  values(rows: T[]): this {
+    this.rows = rows;
+    return this;
+  }
+
+  /** The columns of the unique constraint a conflict is detected on. */
+  conflictOn(...columns: ColumnNames<T>[]): this {
+    this.conflictColumns = columns.map(column => this.camelToSnakeCase(column));
+    return this;
+  }
+
+  /** The columns a conflicting row takes from the new one. */
+  doUpdateSet(...columns: ColumnNames<T>[]): this {
+    this.updateColumns = columns.map(column => this.camelToSnakeCase(column));
+    return this;
+  }
+
+  build(): BuiltQuery {
+    if (this.rows.length === 0) {
+      throw new Error("LakesORM: upsertQuery() needs at least one row in values()");
+    }
+    if (this.conflictColumns.length === 0) {
+      throw new Error("LakesORM: upsertQuery() needs the conflictOn() columns");
     }
 
     this.rows = this.withIds(this.rows);
 
-    const keys = Object.keys(this.rows[0]!) as (keyof T)[];
-    const valueClauses: string[] = [];
-    const queryValues: any[] = [];
-    
-    let paramIndex = 1;
+    const rows = this.rows.map(row => this.convertKeysToSnakeCase(definedOnly(row)) as Record<string, unknown>);
+    const { columns, values, params } = rowValues(rows);
 
-    for (const row of this.rows) {
-      const rowClauses: string[] = [];
-
-      for (const key of keys) {
-        rowClauses.push(`$${paramIndex++}`);
-
-        const tablekey = key as string;
-
-        if(this.encryptedIds.includes(this.camelToSnakeCase(tablekey)))
-        {
-          queryValues.push(this.encryptId(row[key]));
-          continue;
-        }
-
-        if(this.encryptedColumns.includes(this.camelToSnakeCase(tablekey)))
-        {
-          queryValues.push(this.dbEcncryption(row[key] as string));
-          continue;
-        }
-
-        queryValues.push(row[key]);
-      }
-      valueClauses.push(`(${rowClauses.join(', ')})`);
-    }
-
-    const columns = this.camelToSnakeCase(keys.join(', '));
+    // the existing row keeps its id; updated_at is set to NOW() once, when the model keeps it
+    const updated = (this.updateColumns.length > 0 ? this.updateColumns : columns.filter(column => column !== 'id'))
+      .filter(column => !this.touchesUpdatedAt || column !== 'updated_at')
+      .map(column => `${column} = EXCLUDED.${column}`);
+    if (this.touchesUpdatedAt) updated.push('updated_at = NOW()');
 
     return {
-      sql: `INSERT INTO ${this.tableName} (${columns}) VALUES ${valueClauses.join(', ')} RETURNING * `,
-      params: queryValues
+      sql: `INSERT INTO ${this.tableName} (${columns.join(', ')}) VALUES ${values}`
+        + ` ON CONFLICT (${this.conflictColumns.join(', ')}) DO UPDATE SET ${updated.join(', ')} RETURNING *`,
+      params,
     };
   }
 
-  // save the table data on the database
-  async  save<T>(): Promise<T[]> {
+  /** Runs the upsert: the inserted and updated rows. */
+  async execute(): Promise<T[]> {
+    const rows = await this.runQuery<Record<string, unknown>>(this.build());
 
-    const query =  this.build();
-
-    const data : any = await this.execute(query);
-
-    return this.camelizeKeys(data);
+    return this.camelizeKeys(rows) as T[];
   }
-
-
 }
 
-// Update builder with type-safe SET and WHERE clauses
-export class UpdateBuilder<T> extends Database {
-  private tableName: string;
-  private updates: Partial<T> = {};
-  private conditions: WhereCondition[] = [];
-  private params: unknown[] = [];
 
-  constructor(table: string, encryptedColumns :string[]) {
+/**
+ * The conditions of updateQuery() and deleteQuery(): the same where(), whereIn(),
+ * whereNull() and whereNotNull() as a SELECT, kept by a query of the table.
+ * Without any of them the statement would touch every row, so build() refuses
+ * unless all() says that is meant.
+ */
+abstract class FilteredWrite<T extends object> extends Database {
+  protected tableName: string;
+  protected readonly query: QueryBuilder<T>;
+  private filtered = false;
+  private everyRow = false;
+
+  constructor(table: string, encryptedColumns: string[], private readonly statement: 'updateQuery' | 'deleteQuery') {
     super();
     this.tableName = table;
-    this.encryptedColumns = encryptedColumns.map( columnKey => this.camelToSnakeCase(columnKey));
+    this.encryptedColumns = encryptedColumns.map(column => this.camelToSnakeCase(column));
+    this.query = new QueryBuilder<T>(table, encryptedColumns);
   }
 
-  set<K extends keyof T>(column: K, value: T[K]): this {
+  // the query that keeps the conditions encrypts ids and sets updated_at the same way
+  override withEncryptedIds(columns: string[]): this {
+    this.query.withEncryptedIds(columns);
+    return super.withEncryptedIds(columns);
+  }
 
-    //
-    column = this.camelToSnakeCase(column as string) as K;
+  override withTimestamps(on: boolean): this {
+    this.query.withTimestamps(on);
+    return super.withTimestamps(on);
+  }
 
-    if(this.encryptedIds.includes(column as string))
-    {
-      this.updates[column] = this.encryptId(value) as T[K];
-      return this;
-    }
-
-    if(this.encryptedColumns.includes(column as string))
-    {
-      this.updates[column] = this.dbEcncryption(value as string) as T[K];
-      return this;
-    }
-
-    this.updates[column] = value;
+  /** where('status', 'paid') means where('status', '=', 'paid'). */
+  where<K extends ColumnNames<T>>(column: K, value: T[K]): this;
+  where<K extends ColumnNames<T>>(column: K, operator: ValueOperator, value: T[K]): this;
+  where(...args: unknown[]): this {
+    (this.query.where as (...args: unknown[]) => unknown).apply(this.query, args);
+    this.filtered = true;
     return this;
   }
 
-  where<K extends keyof T & string>(
-    column: K,
-    operator: ValueOperator,
-    value: T[K]
-  ): this {
-    this.conditions.push({ column, operator, value });
+  /** WHERE column IN (...); an empty list matches no row. */
+  whereIn<K extends ColumnNames<T>>(column: K, values: T[K][]): this {
+    this.query.whereIn(column, values as never[]);
+    this.filtered = true;
+    return this;
+  }
+
+  whereNull<K extends ColumnNames<T>>(column: K): this {
+    this.query.whereNull(column);
+    this.filtered = true;
+    return this;
+  }
+
+  whereNotNull<K extends ColumnNames<T>>(column: K): this {
+    this.query.whereNotNull(column);
+    this.filtered = true;
+    return this;
+  }
+
+  /** Every row of the table: needed to run without where(). */
+  all(): this {
+    this.everyRow = true;
+    return this;
+  }
+
+  protected checkFiltered(): void {
+    if (!this.filtered && !this.everyRow) {
+      throw new Error(`LakesORM: ${this.statement}() without where() would change every row of ${this.tableName}; call all() if that is meant`);
+    }
+  }
+}
+
+
+/** UPDATE the rows that match: `orderTable.updateQuery().set({ status: 'paid' }).where('id', 3).execute()`. */
+export class UpdateBuilder<T extends object> extends FilteredWrite<T> {
+  private updates: Record<string, unknown> = {};
+
+  constructor(table: string, encryptedColumns: string[]) {
+    super(table, encryptedColumns, 'updateQuery');
+  }
+
+  /** One column's new value, or several: set('status', 'paid'), set({ status: 'paid', price: 10 }). */
+  set<K extends WritableKeys<T> & string>(column: K, value: UpdateValues<T, T>[K]): this;
+  set(values: UpdateValues<T, T>): this;
+  set(columnOrValues: string | object, value?: unknown): this {
+    const values = typeof columnOrValues === 'string' ? { [columnOrValues]: value } : columnOrValues;
+    this.updates = { ...this.updates, ...values };
     return this;
   }
 
   build(): BuiltQuery {
-    const setClauses: string[] = [];
-    const params: unknown[] = [];
-    let paramIndex = 1;
-
-    // Build SET clause
-    for (const [column, value] of Object.entries(this.updates)) {
-      setClauses.push(`${column} = $${paramIndex}`);
-      params.push(value);
-      paramIndex++;
-    }
-
-    if (setClauses.length === 0) {
-      throw new Error("UpdateBuilder: call set() before save()");
-    }
-
-    // Build WHERE clause
-    const whereClauses = this.conditions.map(c => {
-      params.push(this.idParam(c.column, c.value, c.operator));
-      return `${this.camelToSnakeCase(c.column)} ${c.operator} $${paramIndex++}`;
-    });
-
-    let sql = `UPDATE ${this.tableName} SET ${setClauses.join(', ')} , updated_at = NOW() `;
-    if (whereClauses.length > 0) {
-      sql += ` WHERE ${whereClauses.join(' AND ')}`;
-    }
-    sql += ' RETURNING *';
-
-    return { sql, params };
+    this.checkFiltered();
+    return this.query.buildUpdate(this.updates);
   }
 
-  // update the table data on the database
-  async save<T>(): Promise<T[]> {
+  /** Runs the UPDATE: the updated rows. */
+  async execute(): Promise<T[]> {
+    const rows = await this.runQuery<Record<string, unknown>>(this.build());
 
-    const query =  this.build();
-
-    const data : any = await this.execute(query);
-
-    return this.camelizeKeys(data);
+    return this.camelizeKeys(rows) as T[];
   }
 }
 
 
-// insert mutiple data with conflict check
-export class UpsertQueryBuilder<T> extends Database{
-  private tableName: string;
-  private insertData: T[] = [];
-  private conflictColumns: ColumnNames<T>[] = [];
-  private updateColumns: ColumnNames<T>[] = [];
+/** DELETE the rows that match: `orderTable.deleteQuery().where('status', 'cancelled').execute()`. */
+export class DeleteQueryBuilder<T extends object> extends FilteredWrite<T> {
 
-  constructor(table: string, encryptedColumns :string[]) {
-    super();
-    this.tableName = table;
-    this.encryptedColumns = encryptedColumns.map( columnKey => this.camelToSnakeCase(columnKey));
+  constructor(table: string, encryptedColumns: string[] = []) {
+    super(table, encryptedColumns, 'deleteQuery');
   }
 
-  // Set the row data to insert
-  public values(data: T[]): this {
-    this.insertData = data;
-    return this;
-  }
-
-  // Specify the unique constraint or primary key columns for conflict resolution
-  public conflictOn(...columns: ColumnNames<T>[]): this {
-    this.conflictColumns = columns.map( column => this.camelToSnakeCase(column)) as ColumnNames<T>[];
-    return this;
-  }
-
-  // Specify which columns to update if a conflict occurs
-  public doUpdateSet(...columns: ColumnNames<T>[]): this {
-    this.updateColumns = columns.map( column => this.camelToSnakeCase(column)) as ColumnNames<T>[];
-    return this;
-  }
-
-  // Compile the builder state into a parameterized SQL query
-  public build(): BuiltQuery {
-    if (this.insertData.length === 0) {
-      throw new Error("No data provided for upsert");
-    }
-
-    if (this.conflictColumns.length === 0) {
-      throw new Error("upsert needs conflictOn(...) columns");
-    }
-
-    this.insertData = this.withIds(this.insertData);
-
-    //
-    const insertKeys = Object.keys(this.insertData[0]!);
-    const params: any[] = [];
-    
-    // Build rows placeholder values: ($1, $2), ($3, $4)
-    const valueClauses: string[] = [];
-    let paramIndex = 1;
-
-    for (const row of this.insertData) {
-      const rowParams: string[] = [];
-      for (const key of insertKeys) {
-        rowParams.push(`$${paramIndex++}`);
-
-        const tablekey = key as string;
-
-        if(this.encryptedIds.includes(this.camelToSnakeCase(tablekey)))
-          {
-            params.push(this.encryptId(row[key as ColumnNames<T>]));
-            continue;
-          }
-
-        if(this.encryptedColumns.includes(this.camelToSnakeCase(tablekey)))
-          {
-            params.push(this.dbEcncryption(row[key as ColumnNames<T>] as string));
-            continue;
-          }
-        
-        params.push(row[key as ColumnNames<T>]);
-      }
-      valueClauses.push(`(${rowParams.join(", ")})`);
-    }
-
-    const columnsList = insertKeys.map( column => this.camelToSnakeCase(column))
-    .map((k) => String(k)).join(", ");
-    const conflictList = this.conflictColumns.map(c => `"${String(c)}"`).join(', ');
-    
-    // Build DO UPDATE SET clause (using PostgreSQL EXCLUDED table pattern).
-    // Without doUpdateSet() every inserted column is updated except id, so the existing row keeps
-    // its primary key; updated_at is always set to NOW(), and only once
-    const updateColumns = this.updateColumns.length > 0
-      ? this.updateColumns.map((col) => String(col))
-      : insertKeys.map((col) => this.camelToSnakeCase(col)).filter((col) => col !== 'id'); // default fallback update all
-    const updateList = [
-      ...updateColumns.filter((col) => col !== 'updated_at').map((col) => `${col} = EXCLUDED.${col}`),
-      'updated_at = NOW()',
-    ].join(", ");
-
-    const query : string = `
-      INSERT INTO ${this.tableName} (${columnsList})
-      VALUES ${valueClauses.join(", ")}
-      ON CONFLICT (${conflictList})
-      DO UPDATE SET ${updateList} RETURNING *;
-    `.trim();
-
-    return {
-      sql: query,
-      params: params
-    };
-  }
-
-  // save the table data on the database
-  async  save<T>(): Promise<T[]> {
-
-    const query =  this.build();
-
-    const data : any = await this.execute(query);
-
-    return this.camelizeKeys(data);
-  }
-}
-
-
-export class DeleteQueryBuilder<T> extends Database {
-  private tableName: string;
-  private conditions: WhereCondition[] = [];
-  private parameters: unknown[] = [];
-
-  constructor(table: string) {
-    super();
-    this.tableName = table;
-  }
-
-  // Specify the WHERE clause condition and bind values safely
-  where<K extends keyof T & string>(
-    column: K,
-    operator: ValueOperator,
-    value: T[K]
-  ): this {
-    this.conditions.push({ column, operator, value });
-    return this;
-  }
-
-  // Compile the internal state into an executable SQL string and parameters
   build(): BuiltQuery {
-
-    const params: unknown[] = [];
-    let paramIndex = 1;
-
-    // Build WHERE clause
-    const whereClauses = this.conditions.map(c => {
-      params.push(this.idParam(c.column, c.value, c.operator));
-      return `${this.camelToSnakeCase(c.column)} ${c.operator} $${paramIndex++}`;
-    });
-    
-    this.parameters = params;
-
-    let sql = `DELETE FROM ${this.tableName}`;
-    
-    if (this.conditions.length > 0) {
-      sql += ` WHERE ${whereClauses.join(' AND ')} ;`;
-    }
-    
-    return { sql, params: this.parameters };
+    this.checkFiltered();
+    return this.query.buildDelete();
   }
 
-  // Execute the built query (mock execution step)
-  async save(): Promise<number> {
-    
-    const query =  this.build();
+  /** Runs the DELETE: the number of rows deleted. */
+  async execute(): Promise<number> {
+    const query = this.build();
+    const result: { rowCount?: number | null } = await this.lakesOrm.db.query(query.sql, query.params);
 
-    const result : any = await this.lakesOrm.db.query(query.sql, query.params);
-
-    return result.rowCount ?? 0; // Return number of affected rows
+    return result.rowCount ?? 0;
   }
 }
 
 
-
-
-export class UpdateSelectBuilder extends Database {
-    
-  private query: UpdateJoinParams | null = null;
-
-  private tableName: string;
-
-  constructor(table: string, encryptedColumns :string[]) {
-    super();
-    this.tableName = table;
-    this.encryptedColumns = encryptedColumns.map( columnKey => this.camelToSnakeCase(columnKey));
-
-    // start a query
-    this.query = {
-        updates: {},
-        join: {
-            targetTable: this.tableName,
-            sourceTable: '', // Must be set later
-            onCondition: '', // Must be set later
-            sourceField: '', // Must be set later
-          }
-    };
-  }
-
-  /**
-  * Initializes the builder for an UPDATE operation.
-  * param tableName The primary table to be updated (e.g., 'users').
-  */
-  // public update(): this {
-    
-  //   return this;
-  // }
-
-    /**
-     * Specifies the source table and the join criteria.
-     */
-    public joinFrom(
-        sourceTable: string,
-        onCondition: string,
-        sourceField: string
-    ): this {
-        if (!this.query) throw new Error("Must call .update() first.");
-        this.query.join.sourceTable = sourceTable;
-        this.query.join.onCondition = onCondition;
-        this.query.join.sourceField = sourceField;
-        return this;
-    }
-
-    /**
-     * Defines which columns and values should be updated in the target table.
-     */
-    public set(updates: UpdateSet): this {
-        if (!this.query) throw new Error("Must call .update() first.");
-        this.query.updates = updates;
-        return this;
-    }
-
-    /**
-     * Adds a standard WHERE clause (optional).
-     */
-    public where(condition: string): this {
-        if (!this.query) throw new Error("Must call .update() first.");
-        this.query.where = condition;
-        return this;
-    }
-
-    // wheres<K extends keyof T & string>(
-    //   column: K,
-    //   operator: ValueOperator,
-    //   value: T[K]
-    // ): this {
-    //   this.conditions.push({ column, operator, value });
-    //   return this;
-    // }
-
-    /**
-     * Constructs the final SQL query and returns the parameters.
-     */
-    public build(): BuiltQuery {
-        if (!this.query) {
-            throw new Error("Query configuration is incomplete. Call .update() first.");
-        }
-
-        const { updates, join } = this.query;
-
-        // 1. Construct the SET clause using the join logic
-        const setClauses: string[] = [];
-        
-        // Example: SET column1 = source.column2, column3 = source.column4
-        for (const targetCol in updates) {
-            const sourceValue = `${join.sourceTable}.${join.sourceField}`;
-            setClauses.push(`${targetCol} = ${sourceValue}`);
-        }
-
-        const setSql = setClauses.join(', ');
-
-        // 2. Construct the full UPDATE query
-        const sql = `UPDATE ${join.targetTable} SET ${setSql} WHERE 1=1`; // Start with WHERE 1=1 for cleaner joins
-
-        // 3. Collect parameters (for safe binding)
-        const params: any[] = [];
-        
-        // In a real implementation, we would use placeholders ($1, $2, etc.)
-        // Here we just collect the actual values for demonstration.
-        for (const key in updates) {
-            params.push(updates[key]);
-        }
-
-        // Note: For a production query builder, you would generate parameterized SQL
-        // like: UPDATE users SET status = audit_logs.status WHERE users.id = audit_logs.user_id
-        
-        return { sql, params };
-    }
-
-  // Execute the built query (mock execution step)
-  async save(): Promise<number> {
-    
-    const query =  this.build();
-
-    const data : any = await this.execute(query);
-
-    return 1; // Return number of affected rows
-  }
+/** A query whose SELECT feeds insertUsingQuery(): any builder with build(). */
+export interface SelectSource {
+  build(): BuiltQuery;
 }
 
-
-
-export class InsertSelectBuilder<TargetTable extends object> extends Database  {
+/**
+ * INSERT INTO table (columns) SELECT ...: the rows another query selects.
+ * The selected columns go, in order, into columns(); values() adds the same
+ * constants to every row, sent as parameters.
+ *
+ *   orderTable.insertUsingQuery()
+ *     .columns(['userId', 'total'])
+ *     .from(userTable.select('id', 'credit').where('role', 'vip'))
+ *     .values({ status: 'pending' })
+ *     .execute();
+ *
+ * The model's insertUsing() runs this, and also checks at compile time that the
+ * selected columns have the types of the columns they go into.
+ */
+export class InsertUsingBuilder<T extends object> extends Database {
   private tableName: string;
-  private sourceTable: string | null = null ;
-  private columnsMapped: { target: string; source: string }[] = [];
-  private whereConditions: WhereCondition[] = [];
-  private data: Partial<TargetTable> = {};
-  private columns : string [] = [];
-  private params: unknown[] = [];
+  private targetColumns: string[] = [];
+  private source?: SelectSource;
+  private constants: Record<string, unknown> = {};
 
-  constructor(table: string, encryptedColumns :string[]) {
+  constructor(table: string, encryptedColumns: string[]) {
     super();
-    this.tableName = table;
-    this.encryptedColumns = encryptedColumns.map( columnKey => this.camelToSnakeCase(columnKey));
+    this.tableName = this.camelToSnakeCase(table);
+    this.encryptedColumns = encryptedColumns.map(column => this.camelToSnakeCase(column));
   }
 
-  /**
-   * set other values of target table column
-   */
-  setSourceTable(sourceTable : (keyof DatabaseSchema)):this{
-    this.sourceTable = sourceTable;
+  /** The columns the selected values go into, in the order of the SELECT. */
+  columns(columns: readonly (WritableKeys<T> & string)[]): this {
+    this.targetColumns = [...columns];
     return this;
   }
 
-  /**
-   * Maps a target table column to a source table column
-   */
-  public mapColumn<T extends string, S extends string>(
-    targetColumn: T,
-    sourceColumn: S
-  ): this {
-    if (!this.sourceTable) {
-            throw new Error("Query configuration is incomplete. Call .setSourceTable() first.");
-        }
-    this.columnsMapped.push({ target: targetColumn, source: sourceColumn });
+  /** The query whose rows are inserted. */
+  from(query: SelectSource): this {
+    this.source = query;
     return this;
   }
 
-  // Set multiple values at once
-  value(data: Partial<TargetTable>): this {
-    if (!this.sourceTable) {
-            throw new Error("Query configuration is incomplete. Call .setSourceTable() first.");
-        }
-    data =this.convertKeysToSnakeCase(data);
-    this.data = { ...this.data, ...data };
+  /** Constants set on every inserted row. */
+  values(values: Partial<Writable<T>>): this {
+    this.constants = { ...this.constants, ...values };
     return this;
   }
 
-  /**
-   * Adds a basic raw WHERE condition to filter the source IDs
-   */
-  public where(
-    column: string,
-    operator: Operator,
-    value?: unknown
-  ): this {
-    this.whereConditions.push({ column, operator, value });
-    if (operator !== 'IS NULL' && operator !== 'IS NOT NULL') {
-      this.params.push(value);
+  build(): BuiltQuery {
+    if (this.targetColumns.length === 0) {
+      throw new Error("LakesORM: insertUsingQuery() needs at least one column in columns()");
     }
-    return this;
-  }
-
-  
-
-  /**
-   * Compiles the configuration into a raw SQL query string
-   */
-  public build(): BuiltQuery {
-    if (this.columnsMapped.length === 0) {
-      throw new Error("At least one column mapping must be specified.");
+    if (!this.source) {
+      throw new Error("LakesORM: insertUsingQuery() needs the query to insert from(...)");
     }
 
-    const parts: string[] = [];
+    const source = this.source.build();
+    const params = [...source.params];
 
-    const targetCols = this.columnsMapped.map((c) => `"${c.target}"`);
-    const sourceCols = this.columnsMapped.map((c) => `"${c.source}"`).join(", ");
+    // constants are encrypted as in any other write; undefined ones are left out
+    const constants = Object.entries(this.convertKeysToSnakeCase(definedOnly(this.constants)));
+    const target = [...this.targetColumns.map(column => this.camelToSnakeCase(column)), ...constants.map(([column]) => column)];
 
-
-    const columns = Object.keys(this.data);
-    let values = Object.values(this.data);
-    const placeholders = columns.map((_, i) => `$${i + 1}`);
-
-    this.columns.push(...targetCols);
-    this.columns.push(...columns);
-
-    const sourceTable = this.camelToSnakeCase(this.sourceTable ?? '') + 's';
-
-    parts.push(`INSERT INTO "${this.tableName}" (${this.camelToSnakeCase(this.columns.join(', '))}) SELECT ${sourceCols}, ${placeholders.join(', ')} FROM "${sourceTable}"`);
-
-    // WHERE clause
-    if (this.whereConditions.length > 0) {
-      const conditions = this.whereConditions.map((c, i) => {
-
-        // refactor column name in snake-case 
-        c.column = this.camelToSnakeCase(c.column);
-
-        if (c.operator === 'IS NULL' || c.operator === 'IS NOT NULL') {
-          return `${c.column} ${c.operator}`;
-        }
-
-        return `${c.column} ${c.operator} $${i + 1 + placeholders.length}`;
+    // the source query keeps its own placeholders ($1..); the constants come after them
+    let select = source.sql;
+    if (constants.length > 0) {
+      const placeholders = constants.map(([, value]) => {
+        params.push(value);
+        return `$${params.length}`;
       });
-
-      parts.push(` WHERE ${sourceTable}.${conditions.join(' AND ')}`);
+      select = `SELECT source.*, ${placeholders.join(', ')} FROM (${source.sql}) AS source`;
     }
 
-    // add the where parms
-    values.push(...this.params.filter(p => p !== undefined)); 
-
-    return {
-      sql: parts.join('') + ' RETURNING *', 
-      params: values };
+    return { sql: `INSERT INTO ${this.tableName} (${target.join(', ')}) ${select} RETURNING *`, params };
   }
 
-  // Execute the built query (mock execution step)
-  // async save(): Promise<number> {
-    
-  //   const query =  this.build();
+  /** Runs the INSERT ... SELECT: the inserted rows. */
+  async execute(): Promise<T[]> {
+    const rows = await this.runQuery<Record<string, unknown>>(this.build());
 
-  //   const data : any = await this.execute(query);
-
-  //   return 1; // Return number of affected rows
-  // }
-
-  // save the table data on the database
-  async save<T>(): Promise<CamelizeKeys<T| null>>{
-    
-    const query =  this.build();
-
-    const data : any = await this.executeOne(query);
-
-    if(data == null)
-    {
-      return null;
-    }
-
-    return this.camelizeKeys(data);
+    return this.camelizeKeys(rows) as T[];
   }
 }
-
-
-
-

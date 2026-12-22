@@ -13,15 +13,48 @@ export type ColumnNames<T> = keyof T & string;
 // Helper type to get the value type of a specific column
 export type ColumnType<T, K extends keyof T> = T[K];
 
+// A column of T, bare or with its table in front, as a join needs: 'id' or 'orders.id'.
+// Only the column is checked: the table part can be any name.
+export type QualifiedColumn<T> = ColumnNames<T> | `${string}.${ColumnNames<T>}`;
+
+// The column a possibly table-prefixed name points at: 'orders.id' -> 'id'
+export type Unqualified<K extends string> = K extends `${string}.${infer C}` ? Unqualified<C> : K;
+
+// The value type of a possibly table-prefixed column: 'orders.id' has the type of 'id'
+export type QualifiedType<T, K extends string> = T[Unqualified<K> & keyof T];
+
 // Types to track joined tables and compatible join columns
 // This allows selecting columns from joined tables
 export type JoinedTables<T, U> = T & U;
 
+type IfEquals<X, Y, A, B = never> = (<G>() => G extends X ? 1 : 2) extends (<G>() => G extends Y ? 1 : 2) ? A : B;
+
+/** The columns of T that are not readonly. */
+export type WritableKeys<T> = {
+  [K in keyof T]-?: IfEquals<{ [Q in K]: T[K] }, { -readonly [Q in K]: T[K] }, K>
+}[keyof T];
+
+/**
+ * The types of the columns K of T, in order: what a query that selected them returns per row.
+ * An optional column counts without undefined (`readonly id?: number` is a number in a row).
+ */
+export type SelectedTypes<T, K extends readonly string[]> = {
+  -readonly [I in keyof K]: Exclude<QualifiedType<T, K[I] & string>, undefined>
+};
+
+/** Carried by a query once select() is called: the types of its selected columns, in order. */
+export type Selected<V extends readonly unknown[]> = { readonly __selected?: V };
+
+/** T without its readonly columns (the id, usually): what update() may change. */
+export type Writable<T> = Pick<T, WritableKeys<T>>;
+
 export type Nullable<T> = { [K in keyof T]: T[K] | null };
 
+// the columns of T whose type matches V, optional or not: a join never matches on null,
+// so `readonly id?: number` joins with `userId: number`
 export type CompatibleColumnNames<T, V> = {
-  [K in ColumnNames<T>]: T[K] extends V
-    ? V extends T[K]
+  [K in ColumnNames<T>]-?: [NonNullable<T[K]>] extends [NonNullable<V>]
+    ? [NonNullable<V>] extends [NonNullable<T[K]>]
       ? K
       : never
     : never;
