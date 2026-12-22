@@ -959,7 +959,7 @@ Good to know:
 - `hidden` is not applied to results yet.
 - A column as a value is written `column('users.credit')`: it takes a typed column name, never SQL.
 
-The earlier methods still work: `find('email', value)`, `findWhere`, `getAll`, `selectQuery()`, `selectWithQuery().withOnly(...)` and the other query builders. `fromQuery()` and `fromWithBuilder()` are now `selectQuery()` and `selectWithQuery()`, and a query runs with `get()` or `execute()` (the query's `find()` was removed; use `first()` for one row). `insertSelectQuery()` and `updateSelectQuery()` were removed: use `insertUsing()` and `update()` on a join. `upsetQuery()` is now `upsertQuery()`.
+The earlier methods still work: `find('email', value)`, `selectQuery()`, `selectWithQuery().withOnly(...)` and the other query builders. `fromQuery()` and `fromWithBuilder()` are now `selectQuery()` and `selectWithQuery()`, and a query runs with `get()` or `execute()` (the query's `find()` was removed; use `first()` for one row). `insertSelectQuery()` and `updateSelectQuery()` were removed: use `insertUsing()` and `update()` on a join. `upsetQuery()` is now `upsertQuery()`. `findWhere(column, value)` and `getAll()` were removed in 0.2.6: use `where(column, value).get()` and `all()`.
 
 ## Queries without a model
 
@@ -1073,6 +1073,59 @@ await DB.transaction(async () => {
 - `Promise.all` inside the callback works: the queries share the transaction's connection and run one after another. Run nested `DB.transaction()` calls one at a time.
 - A transaction holds one connection from the pool until it ends, so keep slow work (HTTP calls, file uploads) outside the callback.
 - The older `TransactionBuilder` still works; see below.
+
+### Transactions by hand: DB.beginTransaction()
+
+When a callback doesn't fit, start and end the transaction yourself:
+
+```typescript
+import { DB } from '@blm/lakesorm';
+
+await DB.beginTransaction();
+try {
+  const user = await userTable.create({ firstName: 'John', lastName: 'Doe', email: 'john@doe.com' });
+  await orderTable.create({ userId: user!.id!, quantity: 2, price: 200, status: 'pending' });
+  await DB.commit();
+} catch (error) {
+  await DB.rollBack();
+  throw error;
+}
+// BEGIN, INSERT users, INSERT orders, COMMIT (or ROLLBACK)
+```
+
+| Call | SQL |
+|---|---|
+| `DB.beginTransaction()` | BEGIN; inside an open transaction, SAVEPOINT (a nested level) |
+| `DB.commit()` | COMMIT, or RELEASE the savepoint of the innermost level |
+| `DB.rollBack()` | ROLLBACK, or undo only the innermost level |
+| `DB.savePoint()` | SAVEPOINT; returns its name, e.g. 'lakes_savepoint_1' |
+| `DB.rollBack(point)` | ROLLBACK TO that savepoint; the transaction stays open |
+
+```typescript
+// a savepoint: undo part of the work and keep the rest
+await DB.beginTransaction();
+await userTable.create({ firstName: 'Jane', lastName: 'Doe', email: 'jane@doe.com' });
+
+const point = await DB.savePoint();               // SAVEPOINT lakes_savepoint_1
+try {
+  await DB.rawQuery('INSERT INTO audit (event) VALUES ($1)', ['signup']);
+} catch {
+  await DB.rollBack(point);                       // ROLLBACK TO SAVEPOINT lakes_savepoint_1
+}
+await DB.commit();                                // the user is saved either way
+
+// nested: a second beginTransaction() opens a level that the next commit() / rollBack() ends
+await DB.beginTransaction();                      // BEGIN
+await DB.beginTransaction();                      // SAVEPOINT lakes_savepoint_1
+await DB.rawQuery('DELETE FROM sessions');
+await DB.rollBack();                              // ROLLBACK TO SAVEPOINT ...: only the delete is undone
+await DB.commit();                                // COMMIT
+```
+
+- Every query made after `DB.beginTransaction()` by the code that called it (models, `DB.table()`, `DB.rawQuery()`, however deep the calls go) runs in the transaction. Other requests served at the same time are not affected.
+- The connection stays out of the pool until the transaction ends: make sure every path reaches `DB.commit()` or `DB.rollBack()` (use `try`/`catch` as above). When that is hard, prefer `DB.transaction()`, which always ends it.
+- `DB.commit()`, `DB.rollBack()` and `DB.savePoint()` throw when no transaction is open.
+- Inside a `DB.transaction()` callback, `DB.beginTransaction()` opens a level and `DB.savePoint()` works, but `DB.commit()` cannot end the callback's own transaction (it throws): the callback commits when it returns. A `DB.transaction()` after `DB.beginTransaction()` is a savepoint of it.
 
 ### The older TransactionBuilder
 

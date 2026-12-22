@@ -78,4 +78,50 @@ export const DB = {
   transaction<R>(work: () => Promise<R>): Promise<R> {
     return new TransactionRunner().run(work);
   },
+
+  /**
+   * Start a transaction by hand: every query made after it, by the code that called it (models,
+   * DB.table(), DB.rawQuery(), however deep the calls go), runs in it until DB.commit() or DB.rollBack().
+   *
+   *   await DB.beginTransaction();
+   *   try {
+   *     const user = await userTable.create({ ... });
+   *     await orderTable.create({ userId: user!.id!, ... });
+   *     await DB.commit();
+   *   } catch (error) {
+   *     await DB.rollBack();
+   *     throw error;
+   *   }
+   *
+   * Called again before DB.commit(), it opens a nested level (a savepoint) that the next
+   * DB.commit() or DB.rollBack() ends. The connection stays out of the pool until the
+   * transaction ends: always reach DB.commit() or DB.rollBack().
+   */
+  beginTransaction(): Promise<void> {
+    return new TransactionRunner().begin();
+  },
+
+  /** COMMIT the transaction started by DB.beginTransaction(), or end its innermost nested level. */
+  commit(): Promise<void> {
+    return new TransactionRunner().commit();
+  },
+
+  /**
+   * ROLLBACK the transaction started by DB.beginTransaction(), or undo only its innermost nested level.
+   * With a point from DB.savePoint(), undo everything since that point; the transaction stays open.
+   */
+  rollBack(point?: string): Promise<void> {
+    return new TransactionRunner().rollBack(point);
+  },
+
+  /**
+   * Mark a point in the open transaction (a SAVEPOINT) and return its name; DB.rollBack(point)
+   * undoes what ran after it and keeps what ran before:
+   *
+   *   const point = await DB.savePoint();
+   *   try { await importRows(); } catch { await DB.rollBack(point); }
+   */
+  savePoint(): Promise<string> {
+    return new TransactionRunner().savePoint();
+  },
 };

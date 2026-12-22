@@ -6,19 +6,25 @@ import type { LakesOrm } from '../interfaces/driver';
 import { randomUUID } from 'crypto';
 
 
-/** The transaction a DB.transaction() callback runs in: its client, while it is open. */
+/** The open transaction of the code running now (DB.transaction() or DB.beginTransaction()): its client, while it is open. */
 export interface TransactionContext {
     client: PoolClient;
     open: boolean;
-    // savepoints made by nested DB.transaction() calls, to name the next one
+    // savepoints made so far (nested transactions, DB.savePoint()), to name the next one
     savepoints: number;
+    // opened by DB.beginTransaction(): DB.commit() / DB.rollBack() end it, and queries go back to the pool after
+    manual?: boolean;
+    // savepoints of the nested DB.beginTransaction() calls still open, innermost last
+    levels?: number[];
+    // savepoints made by DB.savePoint(), that DB.rollBack(point) can return to
+    points?: number[];
 }
 
 // connection to the db
 export class Database {
 
-    // the open DB.transaction() of the code running now: every query made inside its callback,
-    // however deep, runs on its client instead of the pool
+    // the open transaction of the code running now (a DB.transaction() callback, or the code after
+    // DB.beginTransaction()): every query made there, however deep, runs on its client instead of the pool
     protected static readonly transactions = new AsyncLocalStorage<TransactionContext>();
 
     // Prostgres
@@ -69,6 +75,8 @@ export class Database {
         if (!transaction) return this.postgresConnection();
 
         if (!transaction.open) {
+            // after DB.commit() / DB.rollBack(), the code that follows is back on the pool
+            if (transaction.manual) return this.postgresConnection();
             throw new Error("LakesORM: a query ran after its DB.transaction() ended; await every query inside the callback");
         }
 

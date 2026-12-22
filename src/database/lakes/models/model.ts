@@ -277,7 +277,9 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
 
   /** Every row: `userTable.all()`. Selects every column when `columns` is empty. */
   async all(columns: ColumnNames<T>[] = []): Promise<T[]> {
-    return await this.getAll(columns);
+    return await this.query()
+      .select(...columns)
+      .execute();
   }
 
   /**
@@ -500,25 +502,6 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
       isInverse: true,
       sourceModel: this,
     };
-  }
-
-  // ---------------------------------------------------------------------------
-  // Shortcuts kept from earlier versions
-  // ---------------------------------------------------------------------------
-
-  /** Every row where `field` equals `value`. Selects every column when `fieldsToSelect` is empty. */
-  async findWhere<K extends ColumnNames<T>>(field: K, value: ColumnType<T, K>, fieldsToSelect: ColumnNames<T>[] = []): Promise<T[]> {
-    return await this.query()
-      .select(...fieldsToSelect)
-      .whereEquals(field, value as never)
-      .execute();
-  }
-
-  /** Every row of the table. Selects every column when `fieldsToSelect` is empty. */
-  async getAll(fieldsToSelect: ColumnNames<T>[] = []): Promise<T[]> {
-    return await this.query()
-      .select(...fieldsToSelect)
-      .execute();
   }
 
   // ---------------------------------------------------------------------------

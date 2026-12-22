@@ -1,6 +1,6 @@
 {
   "name": "@blm/lakesorm",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "description": "ORM with typescript",
   "module": "index.ts",
   "type": "module",
