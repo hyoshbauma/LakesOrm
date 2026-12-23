@@ -4,7 +4,7 @@ import { JoinableQueryBuilder } from "../src/database/lakes/builder/query-joins"
 import { QueryWithBuilder } from "../src/database/lakes/builder/query-relationship";
 import { BaseModel } from "../src/database/lakes/models/model";
 
-process.env.DB_CONNECTION = "pgsql";
+process.env.DB_DRIVER = "pgsql";
 
 interface User { id: number; firstName: string }
 interface Order { id: number; userId: number; status: string; metaData: object }

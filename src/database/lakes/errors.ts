@@ -15,7 +15,7 @@ export class LakesOrmError extends Error {
   }
 }
 
-/** The environment or the setup is wrong: DATABASE_URL, DB_CONNECTION, APP_KEY, the project files. */
+/** The environment or the setup is wrong: DATABASE_URL, DB_DRIVER, APP_KEY, the project files. */
 export class ConfigurationError extends LakesOrmError {}
 
 /** PostgreSQL could not be reached, or refused the connection. */

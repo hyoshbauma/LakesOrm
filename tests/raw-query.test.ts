@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { DB } from "../src/database/lakes/models/table";
 import { connections } from "../src/database/lakes/builder/connection";
 
-process.env.DB_CONNECTION = "pgsql";
+process.env.DB_DRIVER = "pgsql";
 
 type Seen = { sql: string; params: unknown[] }[];
 

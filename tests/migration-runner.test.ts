@@ -6,7 +6,7 @@ import { MigrationService } from "../src/database/lakes/migration.service";
 import { ormPaths } from "../src/database/path-registry";
 import { connections } from "../src/database/lakes/builder/connection";
 
-process.env.DB_CONNECTION = "pgsql";
+process.env.DB_DRIVER = "pgsql";
 
 // the runner logs its progress; keep the test output readable
 spyOn(console, "log").mockImplementation(() => {});
@@ -80,20 +80,17 @@ test("the lock is released only while this run still holds it", async () => {
   expect(statements.find((text) => /locked_at = NULL/.test(text))).toMatch(/WHERE id = 1 AND locked_by = \$1/);
 });
 
-test("every connection is closed, even when releasing the lock fails", async () => {
-  let connects = 0;
+test("the client goes back to the pool even when releasing the lock fails", async () => {
   let releases = 0;
   const run = async (text: string) => {
     if (/locked_at = NULL/.test(text)) throw new Error("connection lost");
     return { rows: [], rowCount: /SET locked_at = NOW\(\)/.test(text) ? 1 : 0 };
   };
   const svc = new MigrationService();
-  (svc as any).connection.lakesOrm = { driver: "pgsql", db: { query: run, connect: async () => { connects++; return { query: run, release() { releases++; } }; } } };
+  (svc as any).connection.lakesOrm = { driver: "pgsql", db: { query: run, connect: async () => ({ query: run, release() { releases++; } }) } };
 
   await expect(svc.up()).rejects.toThrow("connection lost");
-  // the migrations' client and the connection of each lock query
-  expect(connects).toBeGreaterThan(1);
-  expect(releases).toBe(connects);
+  expect(releases).toBe(1);
 });
 
 // loads the migrations of a folder of its own

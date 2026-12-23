@@ -3,7 +3,7 @@ import { QueryWithBuilder } from "../src/database/lakes/builder/query-relationsh
 import { BaseModel } from "../src/database/lakes/models/model";
 import { CryptoAes256C } from "../src/database/lakes/tools/crypto";
 
-process.env.DB_CONNECTION = "pgsql";
+process.env.DB_DRIVER = "pgsql";
 
 // encrypted columns need APP_KEY: 32 random bytes, base64-encoded
 const KEY = Buffer.alloc(32, 7).toString("base64");

@@ -1,7 +1,7 @@
 // column-encryption.ts
 import { CryptoAes256C } from './crypto';
 import { ConfigurationError } from '../errors';
-import { lakesLogger } from '../logger';
+import { warnOnce } from '../logger';
 
 /**
  * The key older versions used when APP_KEY was not set. It is public (it ships with LakesORM), so it
@@ -16,16 +16,6 @@ const MISSING_APP_KEY = "LakesORM: APP_KEY is not set. Add it to the project's .
 /** One cipher per key: deriving a key is slow, so it is done once per process. */
 export class KeyRing {
   private readonly ciphers = new Map<string, CryptoAes256C>();
-  // warnings about the keys are given once per process, not once per row
-  private readonly warned = new Set<string>();
-
-  warnOnce(message: string): void {
-    if (this.warned.has(message)) return;
-
-    this.warned.add(message);
-    lakesLogger().warn(message);
-  }
-
   /** The cipher of an APP_KEY value. */
   cipherFor(appKey: string): CryptoAes256C {
     return this.cached(appKey, () => new CryptoAes256C(KeyRing.appKeyBytes(appKey)));
@@ -101,7 +91,7 @@ export class ColumnEncryption {
         throw error;
       }
 
-      this.keys.warnOnce("LakesORM: a value encrypted with the old built-in key was read; it is encrypted with APP_KEY when it is written again");
+      warnOnce("LakesORM: a value encrypted with the old built-in key was read; it is encrypted with APP_KEY when it is written again");
       return plain;
     }
   }

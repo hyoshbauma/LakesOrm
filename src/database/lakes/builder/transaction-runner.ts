@@ -20,6 +20,7 @@ export class TransactionRunner {
 
     const client = await this.connect();
     const context: TransactionContext = { client, open: true, savepoints: 0 };
+    let broken = false;
 
     try {
       await client.query('BEGIN');
@@ -30,14 +31,15 @@ export class TransactionRunner {
       try {
         await client.query('ROLLBACK');
       } catch {
-        // the connection is closed below, so a transaction its ROLLBACK left open ends with it
+        // the client may still be inside the transaction: it is closed below, not given back
+        broken = true;
       }
       throw error;
     } finally {
       // a query still running from the callback must not use the client once it is back in the pool
       context.open = false;
-      // the transaction's connection is closed, not kept in the pool
-      this.connection.release(client);
+      // back to the pool, open, for the next query
+      this.connection.release(client, broken);
     }
   }
 
@@ -72,9 +74,12 @@ export class TransactionRunner {
     context.open = false;
     try {
       await context.client.query('COMMIT');
-    } finally {
-      this.connection.release(context.client);
+    } catch (error) {
+      // the client may still be inside the transaction: closed, not given back
+      this.connection.release(context.client, true);
+      throw error;
     }
+    this.connection.release(context.client);
   }
 
   /**
@@ -107,9 +112,12 @@ export class TransactionRunner {
     context.open = false;
     try {
       await context.client.query('ROLLBACK');
-    } finally {
-      this.connection.release(context.client);
+    } catch (error) {
+      // the client may still be inside the transaction: closed, not given back
+      this.connection.release(context.client, true);
+      throw error;
     }
+    this.connection.release(context.client);
   }
 
   /** DB.savePoint(): a savepoint in the open transaction; DB.rollBack(point) returns to it. */
@@ -131,7 +139,7 @@ export class TransactionRunner {
     try {
       await client.query('BEGIN');
     } catch (error) {
-      this.connection.release(client);
+      this.connection.release(client, true);
       throw error;
     }
     context.client = client;

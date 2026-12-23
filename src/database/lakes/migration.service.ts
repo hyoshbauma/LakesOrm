@@ -192,6 +192,8 @@ export class MigrationService {
   // Run pending migrations
   async up(options: { steps?: number } = {}): Promise<MigrationResult[]> {
     const client = await this.connection.connectClient();
+    // set when a ROLLBACK failed: the client may still be inside the transaction
+    let broken = false;
     const results: MigrationResult[] = [];
     let locked = false;
     // the schema builders a migration calls (createTable().execute(), DB.rawQuery()...) run on this
@@ -243,7 +245,7 @@ export class MigrationService {
 
           lakesLogger().info(`Completed: ${migration.name} (${Date.now() - startTime}ms)`);
         } catch (error) {
-          await this.rollBack(client);
+          if (!(await this.rollBack(client))) broken = true;
 
           results.push({
             name: migration.name,
@@ -261,12 +263,12 @@ export class MigrationService {
     } finally {
       // a query a migration did not await must not use the client once it is back in the pool
       transaction.open = false;
-      // only the run that holds the lock may release it; the connection is closed even if unlocking fails
+      // only the run that holds the lock may release it; the client is given back even if unlocking fails
       try {
         if (locked) await this.releaseLock();
       } finally {
-        // the migrations' connection is closed, not kept in the pool
-        this.connection.release(client);
+        // back to the pool, open, unless its ROLLBACK failed
+        this.connection.release(client, broken);
       }
     }
   }
@@ -274,6 +276,8 @@ export class MigrationService {
   // Rollback migrations
   async down(options: { steps?: number } = {}): Promise<MigrationResult[]> {
     const client = await this.connection.connectClient();
+    // set when a ROLLBACK failed: the client may still be inside the transaction
+    let broken = false;
     const results: MigrationResult[] = [];
     let locked = false;
     // as in up(): the rollback's statements run inside its BEGIN ... COMMIT
@@ -331,7 +335,7 @@ export class MigrationService {
 
           lakesLogger().info(`Rolled back: ${migration.name} (${Date.now() - startTime}ms)`);
         } catch (error) {
-          await this.rollBack(client);
+          if (!(await this.rollBack(client))) broken = true;
 
           results.push({
             name: migration.name,
@@ -348,23 +352,26 @@ export class MigrationService {
     } finally {
       // a query a migration did not await must not use the client once it is back in the pool
       transaction.open = false;
-      // only the run that holds the lock may release it; the connection is closed even if unlocking fails
+      // only the run that holds the lock may release it; the client is given back even if unlocking fails
       try {
         if (locked) await this.releaseLock();
       } finally {
-        // the migrations' connection is closed, not kept in the pool
-        this.connection.release(client);
+        // back to the pool, open, unless its ROLLBACK failed
+        this.connection.release(client, broken);
       }
     }
   }
 
   // ROLLBACK after a failed migration; a failure of the ROLLBACK itself is logged, not thrown,
-  // so that the migration's own error is the one reported (the connection is closed after it anyway)
-  private async rollBack(client: PoolClient): Promise<void> {
+  // so that the migration's own error is the one reported. Returns false when it failed: the
+  // client may still be inside the transaction, so it is closed instead of going back to the pool
+  private async rollBack(client: PoolClient): Promise<boolean> {
     try {
       await client.query('ROLLBACK');
+      return true;
     } catch (rollbackError) {
       lakesLogger().error('LakesORM: ROLLBACK failed after a failed migration; the connection is closed', rollbackError);
+      return false;
     }
   }
 
@@ -395,7 +402,7 @@ export class MigrationService {
     try {
       pool = this.connection.sharedPool();
     } catch (error) {
-      // no pool could be made (DATABASE_URL or DB_CONNECTION is wrong): there is nothing to close,
+      // no pool could be made (DATABASE_URL or DB_DRIVER is wrong): there is nothing to close,
       // and the command already reported why
       if (error instanceof ConfigurationError) return;
       throw error;

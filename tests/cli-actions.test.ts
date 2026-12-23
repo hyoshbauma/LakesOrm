@@ -2,7 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { lakesOrmCtl } from "../src/database/ctl";
 import { LakesFilesService } from "../src/database/lakes/lakesFiles.service";
 
-process.env.DB_CONNECTION = "pgsql";
+process.env.DB_DRIVER = "pgsql";
 
 // runs the CLI with the given arguments against a fake facade and returns the exit code it asked for
 async function exitCodeOf(args: string[], facade: object): Promise<number | undefined> {

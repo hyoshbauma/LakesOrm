@@ -3,7 +3,7 @@ import { createDecipheriv } from "node:crypto";
 import { Database } from "../src/database/lakes/builder/database";
 import { CryptoAes256C } from "../src/database/lakes/tools/crypto";
 
-process.env.DB_CONNECTION = "pgsql";
+process.env.DB_DRIVER = "pgsql";
 
 // 32 bytes, base64-encoded, as `openssl rand -base64 32` prints them
 const KEY = Buffer.alloc(32, 7).toString("base64");

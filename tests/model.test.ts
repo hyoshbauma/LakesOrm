@@ -3,7 +3,7 @@ import { BaseModel } from "../src/database/lakes/models/model";
 import type { Relation } from "../src/database/lakes/interfaces/belongto";
 import { column } from "../src/database/lakes/builder/column-ref";
 
-process.env.DB_CONNECTION = "pgsql";
+process.env.DB_DRIVER = "pgsql";
 
 // shaped like the interfaces the table template generates: a readonly, optional id
 interface User { readonly id?: number; firstName: string; email: string; role: string; settings?: Record<string, unknown> | null; deletedAt?: Date | null; createdAt?: Date }

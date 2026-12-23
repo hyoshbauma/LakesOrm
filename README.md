@@ -112,33 +112,38 @@ bun add  @blm/lakesorm
 
 ## Key Environment Variables
 
-All three must be set in the project's `.env`: LakesORM has no defaults for them. When one is missing, the first query that needs it throws a `ConfigurationError` that names it.
+`DATABASE_URL`, `DB_DRIVER` and `APP_KEY` must be set in the project's `.env`: LakesORM has no defaults for them. When one is missing, the first query that needs it throws a `ConfigurationError` that names it.
 
 | Variable | Purpose |
 |---|---|
 | `DATABASE_URL` | The Postgres connection string: `postgres://user:password@localhost:5432/my_database` |
-| `DB_CONNECTION` | The driver: `pgsql`, the only one supported |
+| `DB_DRIVER` | The driver: `pgsql`, the only one supported |
+| `CONNECTION_LIMIT` | Optional. How many connections the pool keeps open and reuses at most; `10` when it is not set |
 | `APP_KEY` | Key for encrypted columns and ids: 32 random bytes, base64-encoded (`openssl rand -base64 32`). Needed as soon as a model has `encryptedColumns` or `encryptedIds`. Keep it secret, and keep the same key: values encrypted with one key can't be read with another |
 
 ```bash
 # .env
 DATABASE_URL="postgres://postgres:secret@127.0.0.1:5432/my_app"
-DB_CONNECTION=pgsql
+DB_DRIVER=pgsql
 APP_KEY="<output of: openssl rand -base64 32>"
+CONNECTION_LIMIT=10   # optional, 10 by default
 ```
 
 Full variable reference: [.env.example](.env.example)
 
 Bun loads `.env` by itself.
 
+> Upgrading from 0.2.10 or earlier: `DB_CONNECTION` is now called `DB_DRIVER`. The old name still works, with a warning asking you to rename it.
+>
 > Upgrading from 0.2.8 or earlier: older versions encrypted with a built-in public key when `APP_KEY` was not set. Values written that way are still read once `APP_KEY` is set, and are encrypted with `APP_KEY` the next time they are written.
 
 ## Database connection
 
 - All queries share one connection pool (from `pg`) per `DATABASE_URL`, created by the first query. Models and builders are never given a pool: they take the one of `DATABASE_URL`.
 - `DATABASE_URL` is read each time a query is built, so it only has to be set before the first query, not before the models are created.
-- Every query closes its connection once it is done: a query builder's `execute()`, a model query, `DB.rawQuery()`, `DB.table()`. Nothing stays open after the work, so a script ends by itself.
-- A transaction (`DB.transaction()`, `DB.beginTransaction()`, `TransactionBuilder`, a migration) keeps one connection for all its queries, and closes it when it commits or rolls back.
+- The pool keeps up to `CONNECTION_LIMIT` connections open (10 when it is not set) and reuses them across queries and requests: a query builder's `execute()`, a model query, `DB.rawQuery()` and `DB.table()` take an open connection and give it back when the query is done. A query made while they are all busy waits for one to be free.
+- Idle connections stay open, with TCP keep-alive, ready for the next request; they don't keep a script running once its work is done.
+- A transaction (`DB.transaction()`, `DB.beginTransaction()`, `TransactionBuilder`, a migration) keeps one connection for all its queries, and gives it back when it commits or rolls back. A connection whose ROLLBACK or COMMIT failed is closed instead, since it may still be inside the transaction.
 - The CLI closes the pool when a command finishes, and exits with code 1 when a command fails.
 
 
@@ -1311,7 +1316,7 @@ tx.addOperation(async (c) => {
 - After a failure, `commit()` throws even when the work before a savepoint was committed: catch the error to go on with what was saved.
 - Rows returned by `c.query()` are raw: snake_case keys, and encrypted columns and ids are not decrypted.
 - Only `c.query()` reaches the transaction: other ORM queries inside an operation throw (see above). To use models directly, use `DB.transaction()`.
-- `new TransactionBuilder()` takes no arguments: its connection comes from the pool of `DATABASE_URL`, and is closed when `commit()` ends.
+- `new TransactionBuilder()` takes no arguments: its connection comes from the pool of `DATABASE_URL`, and goes back to it when `commit()` ends.
 - What `build()` prints and the commit/rollback messages go to the logger (see [Logging](#logging)).
 
 # DB queries
@@ -1412,7 +1417,7 @@ await DB.rawQuery('REFRESH MATERIALIZED VIEW monthly_totals');   // no rows: []
 
 ### Closing the connections: DB.disconnect()
 
-Every query shares one connection pool per `DATABASE_URL`, and closes its connection when it is done, so the pool keeps nothing open. `DB.disconnect()` ends the pools themselves, for example at the end of a test suite or before a server shuts down:
+Every query shares one connection pool per `DATABASE_URL`, which keeps its connections open for the next queries. `DB.disconnect()` closes them and ends the pools, for example at the end of a test suite or before a server shuts down:
 
 ```ts
 await DB.disconnect();   // ends every pool; a later query opens a new one
@@ -1717,7 +1722,7 @@ try {
 | Class | Thrown when | Extra fields |
 |---|---|---|
 | `LakesOrmError` | base class; also misuse of the API (an update without `where()`, a query outside `tx.addOperation()`, a bad encrypted value...) | `cause` |
-| `ConfigurationError` | `DATABASE_URL`, `DB_CONNECTION` or `APP_KEY` (for encrypted columns and ids) is not set in `.env`, `DB_CONNECTION` is not `pgsql`, `APP_KEY` is not 32 bytes | `cause` |
+| `ConfigurationError` | `DATABASE_URL`, `DB_DRIVER` or `APP_KEY` (for encrypted columns and ids) is not set in `.env`, `DB_DRIVER` is not `pgsql`, `APP_KEY` is not 32 bytes | `cause` |
 | `ConnectionError` | PostgreSQL cannot be reached, the user or password is wrong, the database does not exist | `code` (`ECONNREFUSED`, `28P01`, `3D000`...) |
 | `QueryError` | PostgreSQL rejected a query | `sql`, `code` (SQLSTATE), `detail`, `table`, `column`, `constraint` |
 

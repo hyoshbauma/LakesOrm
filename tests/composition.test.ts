@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { ConnectionRegistry, DatabaseConnection, connections } from "../src/database/lakes/builder/connection";
+import { ConnectionRegistry, DatabaseConnection, DEFAULT_CONNECTION_LIMIT, connections } from "../src/database/lakes/builder/connection";
 import { RowMapper } from "../src/database/lakes/builder/row-mapper";
 import { Hydrator } from "../src/database/lakes/builder/hydrator";
 import { ColumnEncryption, KeyRing } from "../src/database/lakes/tools/column-encryption";
@@ -9,7 +9,7 @@ import { TransactionBuilder } from "../src/database/lakes/builder/query-transact
 import { DB } from "../src/database/lakes/models/table";
 import { ConsoleLogger, lakesLogger, setLakesLogger, type LakesLogger } from "../src/database/lakes/logger";
 
-process.env.DB_CONNECTION = "pgsql";
+process.env.DB_DRIVER = "pgsql";
 const KEY = Buffer.alloc(32, 7).toString("base64");
 const savedKey = process.env.APP_KEY;
 
@@ -118,26 +118,38 @@ test("the driver comes from .env and can be read, not replaced; no key is expose
   expect(() => { (builder as any).driver = "mysql"; }).toThrow();
 });
 
-test("a query on the pool runs on a connection of its own, closed right after it", async () => {
+test("queries reuse the pool's open connections; the pool keeps CONNECTION_LIMIT of them, 10 by default", async () => {
   const registry = new ConnectionRegistry();
-  const closed: unknown[] = [];
+  const sent: string[] = [];
   registry.set(process.env.DATABASE_URL, {
     ending: false,
-    connect: async () => ({ query: async () => ({ rows: [{ one: 1 }] }), release: (destroy?: unknown) => { closed.push(destroy); } }),
+    query: async (sql: string) => { sent.push(sql); return { rows: [{ one: 1 }] }; },
+    connect: async () => { throw new Error("a query does not take a client of its own"); },
   } as any);
-
   const connection = new DatabaseConnection(registry);
   expect(await connection.firstRow({ sql: "SELECT 1 AS one", params: [] })).toEqual({ one: 1 });
-  // release(true): pg-pool ends the connection instead of keeping it
-  expect(closed).toEqual([true]);
+  expect(sent).toEqual(["SELECT 1 AS one"]);
 
-  // also when the query fails
-  registry.set(process.env.DATABASE_URL, {
-    ending: false,
-    connect: async () => ({ query: async () => { throw new Error("boom"); }, release: (destroy?: unknown) => { closed.push(destroy); } }),
-  } as any);
-  await expect(connection.firstRow({ sql: "SELECT 1", params: [] })).rejects.toThrow("boom");
-  expect(closed).toEqual([true, true]);
+  const saved = process.env.CONNECTION_LIMIT;
+  try {
+    delete process.env.CONNECTION_LIMIT;
+    expect(ConnectionRegistry.connectionLimit()).toBe(10);
+    expect(DEFAULT_CONNECTION_LIMIT).toBe(10);
+
+    process.env.CONNECTION_LIMIT = "25";
+    expect(ConnectionRegistry.connectionLimit()).toBe(25);
+    const pool = new ConnectionRegistry().pool("postgres://u:p@localhost:5432/db");
+    expect(pool.options.max).toBe(25);
+    expect(pool.options.idleTimeoutMillis).toBe(0);
+    await pool.end();
+
+    for (const wrong of ["0", "-1", "ten", "2.5"]) {
+      process.env.CONNECTION_LIMIT = wrong;
+      expect(() => ConnectionRegistry.connectionLimit()).toThrow("LakesORM: CONNECTION_LIMIT must be a whole number of connections, 1 or more");
+    }
+  } finally {
+    if (saved === undefined) delete process.env.CONNECTION_LIMIT; else process.env.CONNECTION_LIMIT = saved;
+  }
 });
 
 test("the library's messages go to the logger set with setLakesLogger()", async () => {

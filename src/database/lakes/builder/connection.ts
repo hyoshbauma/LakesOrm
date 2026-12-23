@@ -4,6 +4,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BuiltQuery } from '../interfaces/structure';
 import type { LakesOrm } from '../interfaces/driver';
 import { ConfigurationError, LakesOrmError, toLakesOrmError } from '../errors';
+import { warnOnce } from '../logger';
 
 /** The open transaction of the code running now (DB.transaction() or DB.beginTransaction()): its client, while it is open. */
 export interface TransactionContext {
@@ -31,6 +32,9 @@ export const transactions = new AsyncLocalStorage<TransactionContext>();
  */
 export const transactionOperations = new AsyncLocalStorage<true>();
 
+/** How many connections a pool keeps open when CONNECTION_LIMIT is not set in .env. */
+export const DEFAULT_CONNECTION_LIMIT = 10;
+
 /** One pg pool per connection string, shared by every connection that uses it. */
 export class ConnectionRegistry {
   private readonly pools = new Map<string | undefined, Pool>();
@@ -47,13 +51,40 @@ export class ConnectionRegistry {
           + "DATABASE_URL=postgres://user:password@localhost:5432/my_database"
         );
       }
-      // every connection is closed after its query (see DatabaseConnection.release()), and an idle
-      // pool does not keep the process alive
-      pool = new Pool({ connectionString, allowExitOnIdle: true });
+      pool = new Pool({
+        connectionString,
+        // up to CONNECTION_LIMIT connections are kept open and reused by every query and request
+        max: ConnectionRegistry.connectionLimit(),
+        // an idle connection stays open, ready for the next query, instead of being closed after 10 s
+        idleTimeoutMillis: 0,
+        // TCP keep-alive, so idle connections are not dropped by the network on the way
+        keepAlive: true,
+        // the open connections don't keep a script running once its work is done
+        allowExitOnIdle: true,
+      });
       this.pools.set(connectionString, pool);
     }
 
     return pool;
+  }
+
+  /**
+   * CONNECTION_LIMIT from .env: how many connections the pool keeps open at most; 10 when it is not set.
+   * A query made while they are all busy waits for one to be free.
+   */
+  static connectionLimit(): number {
+    const setting = process.env.CONNECTION_LIMIT ?? process.env.connection_limit;
+    if (setting === undefined || setting.trim() === '') return DEFAULT_CONNECTION_LIMIT;
+
+    const limit = Number(setting);
+    if (!Number.isInteger(limit) || limit < 1) {
+      throw new ConfigurationError(
+        `LakesORM: CONNECTION_LIMIT must be a whole number of connections, 1 or more (it is '${setting}'); `
+        + `remove it from .env to use ${DEFAULT_CONNECTION_LIMIT}`
+      );
+    }
+
+    return limit;
   }
 
   /** The pool registered for `connectionString`, if any (none is made). */
@@ -87,7 +118,7 @@ export const connections = new ConnectionRegistry();
  * of DATABASE_URL. Every query goes through sendQuery(), so a failure comes back as a LakesOrmError.
  */
 export class DatabaseConnection {
-  /** DB_CONNECTION from .env ('' when it is not set); only pgsql is supported. */
+  /** DB_DRIVER from .env ('' when it is not set); only pgsql is supported. */
   readonly driver: string;
   /** DATABASE_URL when the connection was made. */
   readonly connectionString?: string;
@@ -95,9 +126,23 @@ export class DatabaseConnection {
   lakesOrm: LakesOrm;
 
   constructor(private readonly registry: ConnectionRegistry = connections) {
-    this.driver = process.env.DB_CONNECTION ?? '';
+    this.driver = DatabaseConnection.driverSetting();
     this.connectionString = process.env.DATABASE_URL;
     this.lakesOrm = this.connectionFor(this.driver);
+  }
+
+  // DB_DRIVER from .env; DB_CONNECTION, its name up to 0.2.10, is still read, with a warning to rename it
+  private static driverSetting(): string {
+    const driver = process.env.DB_DRIVER;
+    if (driver) return driver;
+
+    const legacy = process.env.DB_CONNECTION;
+    if (legacy) {
+      warnOnce("LakesORM: DB_CONNECTION is now called DB_DRIVER: rename it in the project's .env (DB_DRIVER=pgsql)");
+      return legacy;
+    }
+
+    return '';
   }
 
   /** Where a query runs now: the client of the open DB.transaction() around it, or the pool. */
@@ -129,24 +174,17 @@ export class DatabaseConnection {
   async sendQuery(sql: string, params: unknown[] = [], connection?: Pool | PoolClient): Promise<QueryResult | QueryResult[]> {
     const target = connection ?? this.lakesOrm.db;
 
-    // on the pool, the query gets its own connection, closed once the query is done;
-    // a transaction's client stays open until the transaction ends
-    if (!DatabaseConnection.isPool(target)) return this.send(target, sql, params);
-
-    const client = await this.connectClient(target);
-    try {
-      return await this.send(client, sql, params);
-    } finally {
-      this.release(client);
-    }
+    // on the pool, the query runs on one of its open connections, which goes back to the pool for
+    // the next query; in a transaction, on the transaction's client
+    return this.send(target, sql, params);
   }
 
   /**
-   * Gives a client back and closes its connection: every query and transaction of LakesORM ends
-   * its connection when it is done, so no connection stays open after the work.
+   * Gives a transaction's client back to the pool, open, for the next query. A `broken` client (its
+   * ROLLBACK or COMMIT failed, so it may still be inside the transaction) is closed instead.
    */
-  release(client: PoolClient): void {
-    client.release(true);
+  release(client: PoolClient, broken: boolean = false): void {
+    client.release(broken || undefined);
   }
 
   private async send(target: Pool | PoolClient, sql: string, params: unknown[]): Promise<QueryResult | QueryResult[]> {
@@ -157,10 +195,6 @@ export class DatabaseConnection {
     }
   }
 
-  // a pg Pool (also one from the application's own copy of pg): it lends clients, it is not one
-  private static isPool(target: Pool | PoolClient): target is Pool {
-    return typeof (target as Pool).connect === 'function' && typeof (target as PoolClient).release !== 'function';
-  }
 
   /** The rows of a query; of its last statement when it has several (CREATE TABLE + CREATE INDEX). */
   async rows<T>(query: BuiltQuery): Promise<T[]> {
@@ -203,7 +237,7 @@ export class DatabaseConnection {
       return {
         driver,
         get db(): never {
-          throw new ConfigurationError("LakesORM: DB_CONNECTION is not set. Add it to the project's .env: DB_CONNECTION=pgsql");
+          throw new ConfigurationError("LakesORM: DB_DRIVER is not set. Add it to the project's .env: DB_DRIVER=pgsql");
         },
       };
     }
@@ -221,7 +255,7 @@ export class DatabaseConnection {
       driver,
       get db(): never {
         throw new ConfigurationError(
-          `LakesORM: DB_CONNECTION '${driver}' is not supported; LakesORM runs on PostgreSQL: set DB_CONNECTION=pgsql or remove it`
+          `LakesORM: DB_DRIVER '${driver}' is not supported; LakesORM runs on PostgreSQL: set DB_DRIVER=pgsql or remove it`
         );
       },
     };

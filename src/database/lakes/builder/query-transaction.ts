@@ -139,6 +139,8 @@ export class TransactionBuilder {
         // the last savepoint reached, and whether COMMIT itself was sent
         let lastSavepoint: string | undefined;
         let committing = false;
+        // set when ROLLBACK failed: the client may still be inside the transaction
+        let broken = false;
 
         // reuse the client acquired by begin()
         this.client = this.client ?? await this.getPoolClient();
@@ -178,8 +180,8 @@ export class TransactionBuilder {
                     await this.client.query('ROLLBACK');
                     lakesLogger().info("Transaction successfully rolled back.");
                 } catch (rollbackError) {
-                    // Handle potential error during rollback (rare, but possible)
-                    // the connection is closed below, so a transaction its ROLLBACK left open ends with it
+                    // the client may still be inside the transaction: it is closed below, not given back
+                    broken = true;
                     lakesLogger().error("CRITICAL: Failed to rollback transaction:", rollbackError);
                 }
             }
@@ -187,9 +189,9 @@ export class TransactionBuilder {
             throw error;
 
         } finally {
-            // the transaction's connection is closed, not kept in the pool
+            // back to the pool, open, for the next query
             if (this.client) {
-                this.connection.release(this.client);
+                this.connection.release(this.client, broken);
                 this.client = null;
             }
 

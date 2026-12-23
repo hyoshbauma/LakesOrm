@@ -9,7 +9,7 @@ import { CryptoAes256C } from "../src/database/lakes/tools/crypto";
 import { Container } from "../container";
 import { connections } from "../src/database/lakes/builder/connection";
 
-process.env.DB_CONNECTION = "pgsql";
+process.env.DB_DRIVER = "pgsql";
 spyOn(console, "log").mockImplementation(() => {});
 spyOn(console, "error").mockImplementation(() => {});
 
@@ -36,7 +36,7 @@ function withPool<T>(pool: unknown, make: () => T): T {
 }
 
 afterEach(() => {
-  process.env.DB_CONNECTION = "pgsql";
+  process.env.DB_DRIVER = "pgsql";
   restorePools.splice(0).forEach((restore) => restore());
 });
 
@@ -123,12 +123,12 @@ test("a model query, a write builder, a delete and DB.rawQuery() all fail with a
   }
 });
 
-test("an unsupported DB_CONNECTION fails at the first query with a ConfigurationError, not at import", async () => {
-  process.env.DB_CONNECTION = "mysql";
+test("an unsupported DB_DRIVER fails at the first query with a ConfigurationError, not at import", async () => {
+  process.env.DB_DRIVER = "mysql";
   const users = DB.table<User>("users");                 // no error yet
 
   await expect(users.where("email", "a@b.c").get()).rejects.toThrow(
-    "LakesORM: DB_CONNECTION 'mysql' is not supported; LakesORM runs on PostgreSQL",
+    "LakesORM: DB_DRIVER 'mysql' is not supported; LakesORM runs on PostgreSQL",
   );
   await expect(users.where("email", "a@b.c").get()).rejects.toBeInstanceOf(ConfigurationError);
 });

@@ -3,7 +3,7 @@ import { TransactionBuilder } from "../src/database/lakes/builder/query-transact
 import { DB } from "../src/database/lakes/models/table";
 import { connections } from "../src/database/lakes/builder/connection";
 
-process.env.DB_CONNECTION = "pgsql";
+process.env.DB_DRIVER = "pgsql";
 
 // the builder logs its progress; keep the test output readable
 const printed: string[] = [];
@@ -79,7 +79,7 @@ test("calling begin() twice keeps one client", async () => {
   expect(state.releases).toBe(1);
 });
 
-test("the connection is closed after the transaction, also when its ROLLBACK failed", async () => {
+test("a client whose ROLLBACK failed is closed instead of going back to the pool", async () => {
   const { state, pool } = fakePool({ failRollback: true });
   const tx = new Tx(pool);
   await tx.begin();
@@ -87,7 +87,7 @@ test("the connection is closed after the transaction, also when its ROLLBACK fai
 
   await expect(tx.commit()).rejects.toThrow("boom");
   expect(state.releases).toBe(1);
-  // release(true): pg-pool closes the connection instead of keeping it
+  // release(true): pg-pool closes the connection instead of lending it again
   expect(state.releaseErrors[0]).toBe(true);
 });
 
@@ -116,7 +116,7 @@ test("savePoint(): a failure after it undoes only the later operations, commits 
     "COMMIT",
   ]);
   expect(state.releases).toBe(1);
-  expect(state.releaseErrors).toEqual([true]);
+  expect(state.releaseErrors).toEqual([undefined]);
 });
 
 test("with several savepoints, the work up to the last one reached is kept", async () => {

@@ -2,7 +2,7 @@ import { beforeEach, expect, test } from "bun:test";
 import { CreateBuilder, DeleteQueryBuilder, UpdateBuilder, UpsertQueryBuilder } from "../src/database/lakes/builder/query-mutations";
 import { CryptoAes256C } from "../src/database/lakes/tools/crypto";
 
-process.env.DB_CONNECTION = "pgsql";
+process.env.DB_DRIVER = "pgsql";
 
 // encrypted columns need APP_KEY: 32 random bytes, base64-encoded
 const KEY = Buffer.alloc(32, 7).toString("base64");

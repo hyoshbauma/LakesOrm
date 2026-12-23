@@ -3,7 +3,7 @@ import { DB, Table, type TableOptions } from "../src/database/lakes/models/table
 import { BaseModel } from "../src/database/lakes/models/model";
 import { column } from "../src/database/lakes/builder/column-ref";
 
-process.env.DB_CONNECTION = "pgsql";
+process.env.DB_DRIVER = "pgsql";
 
 interface User { readonly id?: number; email: string; role: string; createdAt?: Date }
 interface Order { readonly id?: number; userId: number; total: number }

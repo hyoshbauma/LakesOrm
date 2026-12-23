@@ -41,7 +41,7 @@ export class Database {
     protected get lakesOrm(): LakesOrm { return this.connection.lakesOrm; }
     protected set lakesOrm(lakesOrm: LakesOrm) { this.connection.lakesOrm = lakesOrm; }
 
-    /** DB_CONNECTION from .env when the builder was made. */
+    /** DB_DRIVER from .env when the builder was made. */
     public get driver(): string { return this.connection.driver; }
 
     public withTimestamps(on: boolean): this

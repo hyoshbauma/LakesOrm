@@ -49,3 +49,19 @@ export function setLakesLogger(logger: LakesLogger | null): void {
 export function lakesLogger(): LakesLogger {
   return current;
 }
+
+// warnings given once per process, not once per row or per builder
+const warned = new Set<string>();
+
+/** Logs `message` as a warning the first time only. */
+export function warnOnce(message: string): void {
+  if (warned.has(message)) return;
+
+  warned.add(message);
+  current.warn(message);
+}
+
+/** Lets the warnings given once be given again; for tests. */
+export function forgetWarnings(): void {
+  warned.clear();
+}
