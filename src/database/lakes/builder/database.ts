@@ -27,6 +27,10 @@ export class Database {
     // DB.beginTransaction()): every query made there, however deep, runs on its client instead of the pool
     protected static readonly transactions = new AsyncLocalStorage<TransactionContext>();
 
+    // set while a TransactionBuilder operation runs: only its c.query() reaches the transaction,
+    // so every other query made there (models, execute(), DB.rawQuery(), DB.transaction()) is refused
+    protected static readonly transactionOperations = new AsyncLocalStorage<true>();
+
     // Prostgres
     protected lakesOrm: LakesOrm;
     // Prostgres: the shared pool, looked up on every use unless a pool was assigned
@@ -71,6 +75,14 @@ export class Database {
     // where a query runs: the client of the open DB.transaction() around it, or the pool
     private queryConnection(): Pool | PoolClient
     {
+        if (Database.transactionOperations.getStore()) {
+            throw new Error(
+                "LakesORM: inside tx.addOperation() only c.query() runs in the transaction; a model query, execute(), "
+                + "DB.rawQuery() or DB.transaction() would run outside it. Build the query and send it: "
+                + "const q = userTable.createQuery().values({ ... }).build(); await c.query(q.sql, q.params)"
+            );
+        }
+
         const transaction = Database.transactions.getStore();
         if (!transaction) return this.postgresConnection();
 
