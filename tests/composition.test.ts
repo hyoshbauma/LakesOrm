@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { ConnectionRegistry, DatabaseConnection, connections } from "../src/database/lakes/tools/connection";
 import { RowMapper } from "../src/database/lakes/hydrator/row-mapper";
-import { Hydrator } from "../src/database/lakes/hydrator/hydrator";
+import { HydratorService as Hydrator } from "../src/database/lakes/hydrator/hydrator.service";
 import { LakesCrypto } from "../src/database/lakes/tools/lakes-crypto";
 import { LakesNamingStrategy } from "../src/database/lakes/tools/lakes-naming";
 import { Database } from "../src/database/lakes/tools/database";

@@ -6,7 +6,7 @@ import type { LakesOrm } from '../interfaces/driver';
 import { LakesError } from './lakes-error';
 import { LakesCrypto } from './lakes-crypto';
 import { DatabaseConnection, transactionOperations, transactions } from './connection';
-import { Hydrator } from '../hydrator/hydrator';
+import { HydratorService } from '../hydrator/hydrator.service';
 
 export type { TransactionContext } from '../interfaces/transaction';
 
@@ -14,7 +14,7 @@ export type { TransactionContext } from '../interfaces/transaction';
  * The base of the query builders and models: one table's queries. It does not do the work itself:
  * it puts together
  * - a DatabaseConnection: where queries run (the pool, or the open transaction) and how they are sent;
- * - a Hydrator: rows from the database to the application and back (its LakesNamingStrategy for the names,
+ * - a HydratorService: rows from the database to the application and back (its LakesNamingStrategy for the names,
  *   its RowMapper for each row, with LakesCrypto for APP_KEY and the encrypted columns).
  * The protected methods below are kept for the subclasses (models included) and pass the work on.
  */
@@ -27,7 +27,7 @@ export class Database {
 
     protected readonly connection = new DatabaseConnection();
     // the encrypted columns are read on every use: a model sets them after it was made
-    protected readonly hydrator = new Hydrator(() => ({ values: this.encryptedColumns, ids: this.encryptedIds }));
+    protected readonly hydrator = new HydratorService(() => ({ values: this.encryptedColumns, ids: this.encryptedIds }));
 
     // column names in snake_case
     protected encryptedColumns: string[] = [];

@@ -12,7 +12,7 @@ const NO_ENCRYPTED_COLUMNS: EncryptedColumns = { values: [], ids: [] };
  * - a RowMapper: one row at a time, using the naming, the table's encrypted columns and
  *   LakesCrypto (APP_KEY, the encryption of columns and ids).
  */
-export class Hydrator {
+export class HydratorService {
   /**
    * @param columns The table's encrypted columns, read on every use: a model sets them after it was made.
    */
