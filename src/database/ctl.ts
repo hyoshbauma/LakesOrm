@@ -47,6 +47,19 @@ program
   });
 
 
+program
+  .command('key')
+  .description('Generate the APP_KEY of encrypted columns and ids')
+  .option('-g, --generate', 'Generate an APP_KEY and write it in .env')
+  .option('-f, --force', 'With -g: replace an APP_KEY that is already set')
+  .option('-s, --show', 'Print a new APP_KEY without writing it')
+  .action(async (options) => {
+
+    if(options.generate || options.show) await lakesCtl.generateAppKey({ force: options.force, show: options.show });
+
+  });
+
+
 program.parseAsync().catch((error) => {
   lakesLogger().error(describeFailure(error));
   // exit now: after a failure the pool can still hold idle clients, which keep the process alive

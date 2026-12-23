@@ -112,21 +112,23 @@ bun add  @blm/lakesorm
 
 ## Key Environment Variables
 
-`DATABASE_URL`, `DB_DRIVER` and `APP_KEY` must be set in the project's `.env`: LakesORM has no defaults for them. When one is missing, the first query that needs it throws a `ConfigurationError` that names it.
+`DATABASE_URL` and `DB_DRIVER` must be set in the project's `.env`: LakesORM has no defaults for them. When one is missing, the first query that needs it throws a `ConfigurationError` that names it.
 
 | Variable | Purpose |
 |---|---|
 | `DATABASE_URL` | The Postgres connection string: `postgres://user:password@localhost:5432/my_database` |
 | `DB_DRIVER` | The driver: `pgsql`, the only one supported |
 | `CONNECTION_LIMIT` | Optional. How many connections the pool keeps open and reuses at most; `10` when it is not set |
-| `APP_KEY` | Key for encrypted columns and ids: 32 random bytes, base64-encoded (`openssl rand -base64 32`). Needed as soon as a model has `encryptedColumns` or `encryptedIds`. Keep it secret, and keep the same key: values encrypted with one key can't be read with another |
+| `CONNECTION_WAIT_TIME` | Optional, PostgreSQL only. How long a query waits for a connection before it fails, in seconds (`30`, `2.5`), or `infinite`; `infinite` (no limit) when it is not set. With `mysql` the wait is always 10 seconds |
+| `APP_KEY` | Optional: only a project with encrypted columns or ids needs it. Key for encrypted columns and ids: 32 random bytes, base64-encoded. `bun run lakes key -g` makes one and writes it in `.env`. There is no built-in key: without `APP_KEY`, writing or reading an encrypted column or id throws a `ConfigurationError`. Keep it secret, and keep the same key: values encrypted with one key can't be read with another |
 
 ```bash
 # .env
 DATABASE_URL="postgres://postgres:secret@127.0.0.1:5432/my_app"
 DB_DRIVER=pgsql
-APP_KEY="<output of: openssl rand -base64 32>"
+APP_KEY="<written by: bun run lakes key -g>"   # optional
 CONNECTION_LIMIT=10   # optional, 10 by default
+CONNECTION_WAIT_TIME=30   # optional: seconds, or infinite (the default)
 ```
 
 Full variable reference: [.env.example](.env.example)
@@ -134,16 +136,28 @@ Full variable reference: [.env.example](.env.example)
 Bun loads `.env` by itself.
 
 > Upgrading from 0.2.10 or earlier: `DB_CONNECTION` is now called `DB_DRIVER`. The old name still works, with a warning asking you to rename it.
->
-> Upgrading from 0.2.8 or earlier: older versions encrypted with a built-in public key when `APP_KEY` was not set. Values written that way are still read once `APP_KEY` is set, and are encrypted with `APP_KEY` the next time they are written.
+
 
 ## Database connection
 
-- All queries share one connection pool (from `pg`) per `DATABASE_URL`, created by the first query. Models and builders are never given a pool: they take the one of `DATABASE_URL`.
+Connections are managed by `LakesPool`, one per `DATABASE_URL`, which wraps the pool of `pg`:
+
+| What | How |
+|---|---|
+| Pool size | Up to `CONNECTION_LIMIT` connections open at once (10 when it is not set); a query made while they are all busy waits for one to be free |
+| Wait time | How long a query waits for a connection (one to be free, or the server to accept a new one) before it fails with a `ConnectionError`: `CONNECTION_WAIT_TIME` for PostgreSQL, in seconds; no limit (`infinite`) by default. 10 seconds for MySQL |
+| Reuse | A query borrows an open connection and gives it back as soon as it is done |
+| Staying open | Idle connections are never closed for being idle, and use TCP keep-alive; they don't keep a script running once its work is done |
+| Giving back | A transaction's connection goes back open when it commits or rolls back; one whose ROLLBACK or COMMIT failed is closed, since it may still be inside the transaction |
+
+```ts
+DB.pool().settings;   // { connectionString, size: 10, waitTime: 'infinite', stayOpen: true, keepAlive: true, exitWhenIdle: true }
+DB.pool().stats();    // { size: 10, waitTime: 'infinite', open: 3, idle: 2, waiting: 0 }
+```
+
+- All queries share the pool of `DATABASE_URL`, opened by the first query. Models and builders are never given a pool.
 - `DATABASE_URL` is read each time a query is built, so it only has to be set before the first query, not before the models are created.
-- The pool keeps up to `CONNECTION_LIMIT` connections open (10 when it is not set) and reuses them across queries and requests: a query builder's `execute()`, a model query, `DB.rawQuery()` and `DB.table()` take an open connection and give it back when the query is done. A query made while they are all busy waits for one to be free.
-- Idle connections stay open, with TCP keep-alive, ready for the next request; they don't keep a script running once its work is done.
-- A transaction (`DB.transaction()`, `DB.beginTransaction()`, `TransactionBuilder`, a migration) keeps one connection for all its queries, and gives it back when it commits or rolls back. A connection whose ROLLBACK or COMMIT failed is closed instead, since it may still be inside the transaction.
+- A query builder's `execute()`, a model query, `DB.rawQuery()` and `DB.table()` each borrow a connection for one query; a transaction (`DB.transaction()`, `DB.beginTransaction()`, `TransactionBuilder`, a migration) keeps one for all its queries.
 - The CLI closes the pool when a command finishes, and exits with code 1 when a command fails.
 
 
@@ -274,6 +288,13 @@ Or short format
 ```bash
 bun run lakes migrate -d
 ```
+Generate the `APP_KEY` of encrypted columns and ids, and write it in `.env`
+```bash
+bun run lakes key -g            # --generate: fills APP_KEY in .env (adds the line, or creates .env)
+bun run lakes key -g --force    # replaces an APP_KEY that is already set
+bun run lakes key -s            # --show: prints a new key and writes nothing
+```
+`key -g` refuses to replace an `APP_KEY` that is already set: everything encrypted with it would become unreadable. Add `--force` only for a key that has never encrypted real data. The key is not printed when it is written.
 
 ### What `table -c User` writes
 
@@ -1590,11 +1611,11 @@ What to know:
 - `null` and empty strings are stored as they are.
 - `DB.table()` takes the same list as an option: `DB.table('contacts', { encryptedColumns: ['phone'] })`.
 - `getRows()`, `DB.rawQuery()`, and rows returned by `c.query()` in a `TransactionBuilder` are not decrypted.
-- `APP_KEY` must be set in `.env`: without it, writing or reading an encrypted column throws a `ConfigurationError`. Values written by older versions with their built-in key are still read, and are encrypted with `APP_KEY` when written again.
+- `APP_KEY` is optional for the project, but encrypted columns need it: there is no built-in key, so without `APP_KEY` writing or reading an encrypted column throws a `ConfigurationError`.
 
 ## Encrypted ids
 
-A model can ask for its id to be stored encrypted. The database then only ever holds ciphertext, while your code keeps working with the real id. `APP_KEY` must be set in `.env` (32 random bytes, base64-encoded).
+A model can ask for its id to be stored encrypted. The database then only ever holds ciphertext, while your code keeps working with the real id. Encrypted ids need `APP_KEY` in `.env` (32 random bytes, base64-encoded): without it they throw a `ConfigurationError`.
 
 List the id in `encryptedIds`, together with any foreign key that points at an encrypted id:
 
@@ -1722,8 +1743,8 @@ try {
 | Class | Thrown when | Extra fields |
 |---|---|---|
 | `LakesOrmError` | base class; also misuse of the API (an update without `where()`, a query outside `tx.addOperation()`, a bad encrypted value...) | `cause` |
-| `ConfigurationError` | `DATABASE_URL`, `DB_DRIVER` or `APP_KEY` (for encrypted columns and ids) is not set in `.env`, `DB_DRIVER` is not `pgsql`, `APP_KEY` is not 32 bytes | `cause` |
-| `ConnectionError` | PostgreSQL cannot be reached, the user or password is wrong, the database does not exist | `code` (`ECONNREFUSED`, `28P01`, `3D000`...) |
+| `ConfigurationError` | `DATABASE_URL` or `DB_DRIVER` is not set in `.env`, `DB_DRIVER` is not `pgsql`, `APP_KEY` is missing for encrypted columns or ids, or is not 32 bytes, `CONNECTION_LIMIT` is not a whole number of 1 or more, `CONNECTION_WAIT_TIME` is not `infinite` or a number of seconds above 0 | `cause` |
+| `ConnectionError` | PostgreSQL cannot be reached, the user or password is wrong, the database does not exist, no connection came within `CONNECTION_WAIT_TIME` | `code` (`ECONNREFUSED`, `28P01`, `3D000`...) |
 | `QueryError` | PostgreSQL rejected a query | `sql`, `code` (SQLSTATE), `detail`, `table`, `column`, `constraint` |
 
 Examples of messages:
@@ -1742,7 +1763,7 @@ LakesORM: migration 3_create_orders failed and was rolled back: ...
 
 ## Logging
 
-LakesORM writes a few messages: what the CLI and migrations are doing, what `tx.build()` prints, and warnings such as "a value encrypted with the old built-in key was read". They go to the console by default. Send them to your own logger, or turn them off:
+LakesORM writes a few messages: what the CLI and migrations are doing, what `tx.build()` prints, and warnings such as "DB_CONNECTION is now called DB_DRIVER". They go to the console by default. Send them to your own logger, or turn them off:
 
 ```ts
 import { setLakesLogger, type LakesLogger } from '@blm/lakesorm';

@@ -322,7 +322,7 @@ test("queries outside the operations are not affected", async () => {
   const saved = pools.get(key);
   pools.set(key, pool);
   try {
-    expect((new Tx(pool) as any).connection.queryConnection()).toBe(pool);
+    expect((new Tx(pool) as any).connection.queryConnection()).toBe(pools.get(key));
   } finally {
     if (saved) pools.set(key, saved); else pools.delete(key);
   }

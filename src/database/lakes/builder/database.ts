@@ -1,4 +1,5 @@
-import type { Pool, PoolClient, QueryResult } from 'pg';
+import type { PoolClient, QueryResult } from 'pg';
+import type { LakesPool } from './lakes-pool';
 import { randomUUID } from 'crypto';
 import type { BuiltQuery } from '../interfaces/structure';
 import type { LakesOrm } from '../interfaces/driver';
@@ -59,7 +60,7 @@ export class Database {
     // ---- queries: passed on to the connection ----
 
     /** Sends one query; a failure comes back as a ConnectionError or a QueryError. */
-    protected sendQuery(sql: string, params: unknown[] = [], connection?: Pool | PoolClient): Promise<QueryResult | QueryResult[]>
+    protected sendQuery(sql: string, params: unknown[] = [], connection?: LakesPool | PoolClient): Promise<QueryResult | QueryResult[]>
     {
         return this.connection.sendQuery(sql, params, connection);
     }
@@ -75,12 +76,12 @@ export class Database {
     }
 
     /** The shared pool, also inside a DB.transaction(). */
-    protected sharedPool(): Pool
+    protected sharedPool(): LakesPool
     {
         return this.connection.sharedPool();
     }
 
-    protected connectClient(pool: Pool): Promise<PoolClient>
+    protected connectClient(pool: LakesPool): Promise<PoolClient>
     {
         return this.connection.connectClient(pool);
     }

@@ -47,3 +47,21 @@ test("table file failures reach the command line", async () => {
   files.deleteTableJson = async () => { throw new Error("permission denied"); };
   await expect(files.deteleTableFiles("users")).rejects.toThrow("permission denied");
 });
+
+test("lakes key -g / -g --force / -s reach generateAppKey, and a refused key exits with code 1", async () => {
+  const calls: unknown[] = [];
+  const facade = { generateAppKey: async (options: unknown) => { calls.push(options); } };
+
+  expect(await exitCodeOf(["key", "-g"], facade)).toBeUndefined();
+  expect(await exitCodeOf(["key", "-g", "--force"], facade)).toBeUndefined();
+  expect(await exitCodeOf(["key", "--show"], facade)).toBeUndefined();
+  for (let i = 0; i < 40 && calls.length < 3; i++) await Bun.sleep(5);
+  expect(calls).toEqual([
+    { force: undefined, show: undefined },
+    { force: true, show: undefined },
+    { force: undefined, show: true },
+  ]);
+
+  const refusing = { generateAppKey: async () => { throw new Error("APP_KEY is already set"); } };
+  expect(await exitCodeOf(["key", "-g"], refusing)).toBe(1);
+});

@@ -126,6 +126,14 @@ export function toLakesOrmError(error: unknown, context: { sql?: string; connect
 
   if (isConnectionError(driverError)) {
     const target = describeDatabase(context.connectionString);
+    // pg's connectionTimeoutMillis: no connection came within CONNECTION_WAIT_TIME
+    if (/timeout exceeded when trying to connect/i.test(driverError.message)) {
+      return new ConnectionError(
+        `no connection to PostgreSQL at ${target} was free within the wait time: all CONNECTION_LIMIT connections stayed busy, `
+        + `or the server did not answer. Raise CONNECTION_LIMIT or CONNECTION_WAIT_TIME (a number of seconds, or 'infinite') in .env`,
+        { cause: error, code: driverError.code },
+      );
+    }
     const reason = driverError.code === '28P01' ? 'the user name or password is wrong'
       : driverError.code === '3D000' ? 'the database does not exist'
       : driverError.message;

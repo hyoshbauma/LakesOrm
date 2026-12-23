@@ -3,14 +3,36 @@ import { Injectable } from "../../../container";
 import { LakesFilesService } from "./lakesFiles.service";
 import { MigrationService } from "./migration.service";
 import { lakesLogger } from "./logger";
+import { AppKeyService } from "./tools/app-key.service";
 
 @Injectable()
 export class LakesCtlFacade 
 {
     constructor( 
         protected migrationService : MigrationService,
-        protected lakesFilesService:  LakesFilesService
+        protected lakesFilesService:  LakesFilesService,
+        protected appKeyService: AppKeyService = new AppKeyService(),
     ){}
+
+    /**
+     * `lakes key -g`: a new APP_KEY written in .env (the key itself is not printed);
+     * `--force` replaces one that is already set; `lakes key -s` prints a new key and writes nothing.
+     */
+    async generateAppKey(options: { force?: boolean; show?: boolean } = {}){
+        if (options.show) {
+            lakesLogger().info(this.appKeyService.generate());
+            return;
+        }
+
+        const written = await this.appKeyService.writeToEnv({ force: options.force });
+        const action = written.created ? 'created with a new APP_KEY'
+            : written.replaced ? 'updated: APP_KEY replaced'
+            : 'updated with a new APP_KEY';
+        lakesLogger().info(`${written.path} ${action}`);
+        if (written.replaced) {
+            lakesLogger().warn('LakesORM: values encrypted with the previous APP_KEY can no longer be read');
+        }
+    }
 
     async migrationInit(){
         await this.withMigrations(async () => {

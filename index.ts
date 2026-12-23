@@ -18,4 +18,5 @@ export * from './src/database/lakes/lakes.provider.ts';
 export * from './src/database/lakes/lake.command.ts';
 export * from './src/database/lakes/builder/column-ref.ts';
 export * from './src/database/lakes/models/table.ts';
+export { LakesPool, type LakesPoolSettings, type LakesPoolStats, type LakesPoolWaitTime } from './src/database/lakes/builder/lakes-pool.ts';
 export type { JoinUpdate } from './src/database/lakes/builder/query-joins.ts';

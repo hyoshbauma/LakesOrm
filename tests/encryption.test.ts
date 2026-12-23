@@ -9,7 +9,7 @@ process.env.DB_DRIVER = "pgsql";
 const KEY = Buffer.alloc(32, 7).toString("base64");
 const OTHER_KEY = Buffer.alloc(32, 8).toString("base64");
 
-// "legacy value" encrypted with the built-in key older versions used when APP_KEY was not set
+// "legacy value" encrypted with the key older versions built in (removed): it can't be read any more
 const LEGACY = "eyJpdiI6ImMxN2M4NWIxYzE2YjNiODI3MGViNmYyMmNjMmM0NWRlIiwiZW5jcnlwdGVkRGF0YSI6IjBiZWIwODY0MDcwZGE3OTFmM2ZmMTdiYWM0ZGQyODliIiwibWFjIjoiYzE2N2Y5OGEzYzY5NjYxZmYyYzgxZTQxYjNiYTcxNDc0Mzg0ZDUxM2UxNDgyNzQwMzZmY2ZjOTU2ZGViYzJmNCJ9";
 
 // "column value" encrypted with KEY before encrypt-then-MAC: its MAC covers the plaintext
@@ -86,21 +86,22 @@ test("a value encrypted with another APP_KEY does not decrypt", () => {
   expect(() => new Probe(["telephone"]).fromDb(stored)).toThrow();
 });
 
-test("APP_KEY must be set in .env: without it, encrypting and decrypting say so", () => {
+test("APP_KEY is optional: rows without encrypted columns need no key", () => {
   delete process.env.APP_KEY;
-  expect(() => new Probe(["telephone"]).toDb({ telephone: "123" })).toThrow("LakesORM: APP_KEY is not set. Add it to the project's .env");
-  expect(() => new Probe(["telephone"]).fromDb({ telephone: LEGACY })).toThrow("LakesORM: APP_KEY is not set");
-  // rows without encrypted columns need no key
   expect(new Probe([]).toDb({ telephone: "123" })).toEqual({ telephone: "123" });
+  expect(new Probe([]).fromDb({ telephone: "123" })).toEqual({ telephone: "123" });
 });
 
-test("a value an older version stored with its built-in key is still read once APP_KEY is set", () => {
-  process.env.APP_KEY = KEY;
-  expect(new Probe(["telephone"]).fromDb({ telephone: LEGACY })).toEqual({ telephone: "legacy value" });
+test("there is no built-in key: encrypting or decrypting without APP_KEY says to set it", () => {
+  delete process.env.APP_KEY;
+  const message = "LakesORM: encrypted columns and ids need APP_KEY: add it to the project's .env";
+  expect(() => new Probe(["telephone"]).toDb({ telephone: "123" })).toThrow(message);
+  expect(() => new Probe(["telephone"]).fromDb({ telephone: LEGACY })).toThrow(message);
+});
 
-  // new values are written with APP_KEY
-  const stored = new Probe(["telephone"]).toDb({ telephone: "123" });
-  expect(new CryptoAes256C(Buffer.from(KEY, "base64")).decrypt(stored.telephone)).toBe("123");
+test("a value encrypted with the removed built-in key is not read with APP_KEY", () => {
+  process.env.APP_KEY = KEY;
+  expect(() => new Probe(["telephone"]).fromDb({ telephone: LEGACY })).toThrow();
 });
 
 test("the cipher is derived once and used by every conversion", () => {

@@ -88,8 +88,8 @@ test("each builder uses the DATABASE_URL it was created with, and shares its poo
   process.env.DATABASE_URL = "postgres://app@db-b.example/b";
   const b = new Probe();
 
-  expect(a.pool.options.connectionString).toBe("postgres://app@db-a.example/a");
-  expect(b.pool.options.connectionString).toBe("postgres://app@db-b.example/b");
+  expect(a.pool.settings?.connectionString).toBe("postgres://app@db-a.example/a");
+  expect(b.pool.settings?.connectionString).toBe("postgres://app@db-b.example/b");
   expect(new Probe().pool).toBe(b.pool);
 
   if (saved === undefined) delete process.env.DATABASE_URL; else process.env.DATABASE_URL = saved;

@@ -5,6 +5,7 @@ import { MigrationTemplateService } from "./templates/migration.template";
 import { TableTemplateService } from "./templates/table.template";
 import { LakesFilesService } from "./lakesFiles.service";
 import { LakesCtlFacade } from "./lake.command";
+import { AppKeyService } from "./tools/app-key.service";
 
 // 
 @Injectable()
@@ -22,6 +23,7 @@ export class LakesServiceProvider extends Container
       MigrationTemplateService,
       MigrationService,
       LakesFilesService,
+      AppKeyService,
       LakesCtlFacade
     ]);
     

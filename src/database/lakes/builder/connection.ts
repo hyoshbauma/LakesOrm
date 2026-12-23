@@ -1,5 +1,6 @@
 // connection.ts
-import { Pool, type PoolClient, type QueryResult } from 'pg';
+import type { PoolClient, QueryResult } from 'pg';
+import { LakesPool, type PgPool } from './lakes-pool';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BuiltQuery } from '../interfaces/structure';
 import type { LakesOrm } from '../interfaces/driver';
@@ -32,15 +33,15 @@ export const transactions = new AsyncLocalStorage<TransactionContext>();
  */
 export const transactionOperations = new AsyncLocalStorage<true>();
 
-/** How many connections a pool keeps open when CONNECTION_LIMIT is not set in .env. */
-export const DEFAULT_CONNECTION_LIMIT = 10;
+/** @deprecated use LakesPool.DEFAULT_SIZE. */
+export const DEFAULT_CONNECTION_LIMIT = LakesPool.DEFAULT_SIZE;
 
-/** One pg pool per connection string, shared by every connection that uses it. */
+/** One LakesPool per connection string, shared by every connection that uses it. */
 export class ConnectionRegistry {
-  private readonly pools = new Map<string | undefined, Pool>();
+  private readonly pools = new Map<string | undefined, LakesPool>();
 
-  /** The pool of `connectionString`: made on first use, and again after it was ended. */
-  pool(connectionString?: string): Pool {
+  /** The pool of `connectionString`: opened on first use (with the settings of `driver`), and again after it was ended. */
+  pool(connectionString?: string, driver: string = 'pgsql'): LakesPool {
     let pool = this.pools.get(connectionString);
 
     if (!pool || pool.ending) {
@@ -51,50 +52,26 @@ export class ConnectionRegistry {
           + "DATABASE_URL=postgres://user:password@localhost:5432/my_database"
         );
       }
-      pool = new Pool({
-        connectionString,
-        // up to CONNECTION_LIMIT connections are kept open and reused by every query and request
-        max: ConnectionRegistry.connectionLimit(),
-        // an idle connection stays open, ready for the next query, instead of being closed after 10 s
-        idleTimeoutMillis: 0,
-        // TCP keep-alive, so idle connections are not dropped by the network on the way
-        keepAlive: true,
-        // the open connections don't keep a script running once its work is done
-        allowExitOnIdle: true,
-      });
+      pool = LakesPool.open(connectionString, driver);
       this.pools.set(connectionString, pool);
     }
 
     return pool;
   }
 
-  /**
-   * CONNECTION_LIMIT from .env: how many connections the pool keeps open at most; 10 when it is not set.
-   * A query made while they are all busy waits for one to be free.
-   */
+  /** @deprecated use LakesPool.size(). */
   static connectionLimit(): number {
-    const setting = process.env.CONNECTION_LIMIT ?? process.env.connection_limit;
-    if (setting === undefined || setting.trim() === '') return DEFAULT_CONNECTION_LIMIT;
-
-    const limit = Number(setting);
-    if (!Number.isInteger(limit) || limit < 1) {
-      throw new ConfigurationError(
-        `LakesORM: CONNECTION_LIMIT must be a whole number of connections, 1 or more (it is '${setting}'); `
-        + `remove it from .env to use ${DEFAULT_CONNECTION_LIMIT}`
-      );
-    }
-
-    return limit;
+    return LakesPool.size();
   }
 
-  /** The pool registered for `connectionString`, if any (none is made). */
-  get(connectionString?: string): Pool | undefined {
+  /** The pool registered for `connectionString`, if any (none is opened). */
+  get(connectionString?: string): LakesPool | undefined {
     return this.pools.get(connectionString);
   }
 
-  /** Use `pool` for `connectionString`: a pool made by the application, or a fake one in tests. */
-  set(connectionString: string | undefined, pool: Pool): void {
-    this.pools.set(connectionString, pool);
+  /** Use `pool` for `connectionString`: a pg pool made by the application, or a fake one in tests. */
+  set(connectionString: string | undefined, pool: LakesPool | PgPool): void {
+    this.pools.set(connectionString, pool instanceof LakesPool ? pool : new LakesPool(pool));
   }
 
   /** Forget the pool of `connectionString`, without ending it. */
@@ -102,7 +79,7 @@ export class ConnectionRegistry {
     this.pools.delete(connectionString);
   }
 
-  /** End every pool, so the process can exit; the next query makes a new pool. */
+  /** End every pool, so the process can exit; the next query opens a new pool. */
   async closeAll(): Promise<void> {
     const pools = [...this.pools.values()];
     this.pools.clear();
@@ -146,7 +123,7 @@ export class DatabaseConnection {
   }
 
   /** Where a query runs now: the client of the open DB.transaction() around it, or the pool. */
-  queryConnection(): Pool | PoolClient {
+  queryConnection(): LakesPool | PoolClient {
     if (transactionOperations.getStore()) {
       throw new LakesOrmError(
         "LakesORM: inside tx.addOperation() only c.query() runs in the transaction; a model query, execute(), "
@@ -156,11 +133,11 @@ export class DatabaseConnection {
     }
 
     const transaction = transactions.getStore();
-    if (!transaction) return this.registry.pool(this.connectionString);
+    if (!transaction) return this.registry.pool(this.connectionString, this.driver);
 
     if (!transaction.open) {
       // after DB.commit() / DB.rollBack(), the code that follows is back on the pool
-      if (transaction.manual) return this.registry.pool(this.connectionString);
+      if (transaction.manual) return this.registry.pool(this.connectionString, this.driver);
       throw new LakesOrmError("LakesORM: a query ran after its DB.transaction() ended; await every query inside the callback");
     }
 
@@ -171,7 +148,7 @@ export class DatabaseConnection {
    * Sends one query and returns pg's result: a ConnectionError when PostgreSQL can't be reached,
    * a QueryError (with the SQL, the SQLSTATE code and a readable message) when it rejects the query.
    */
-  async sendQuery(sql: string, params: unknown[] = [], connection?: Pool | PoolClient): Promise<QueryResult | QueryResult[]> {
+  async sendQuery(sql: string, params: unknown[] = [], connection?: LakesPool | PoolClient): Promise<QueryResult | QueryResult[]> {
     const target = connection ?? this.lakesOrm.db;
 
     // on the pool, the query runs on one of its open connections, which goes back to the pool for
@@ -184,10 +161,10 @@ export class DatabaseConnection {
    * ROLLBACK or COMMIT failed, so it may still be inside the transaction) is closed instead.
    */
   release(client: PoolClient, broken: boolean = false): void {
-    client.release(broken || undefined);
+    LakesPool.release(client, broken);
   }
 
-  private async send(target: Pool | PoolClient, sql: string, params: unknown[]): Promise<QueryResult | QueryResult[]> {
+  private async send(target: LakesPool | PoolClient, sql: string, params: unknown[]): Promise<QueryResult | QueryResult[]> {
     try {
       return await target.query(sql, params);
     } catch (error) {
@@ -214,13 +191,13 @@ export class DatabaseConnection {
    * The shared pool, also when called inside a DB.transaction(): migrations, TransactionBuilder and
    * the transaction runner take their own client from it.
    */
-  sharedPool(): Pool {
+  sharedPool(): LakesPool {
     // outside a transaction, lakesOrm.db is always the pool
-    return transactions.exit(() => this.lakesOrm.db) as Pool;
+    return transactions.exit(() => this.lakesOrm.db) as LakesPool;
   }
 
   /** A client of the pool, for a transaction; a failure to connect is a ConnectionError. */
-  async connectClient(pool: Pool = this.sharedPool()): Promise<PoolClient> {
+  async connectClient(pool: LakesPool = this.sharedPool()): Promise<PoolClient> {
     try {
       return await pool.connect();
     } catch (error) {

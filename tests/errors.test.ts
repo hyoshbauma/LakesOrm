@@ -167,6 +167,15 @@ test("in a TransactionBuilder, a query PostgreSQL rejects comes back as a QueryE
   expect(statements).toEqual(["BEGIN", "INSERT INTO users (email) VALUES ($1)", "ROLLBACK"]);
 });
 
+test("waiting longer than CONNECTION_WAIT_TIME for a connection is a ConnectionError that says what to raise", async () => {
+  const busy = { connect: async () => { throw new Error("timeout exceeded when trying to connect"); } };
+  const tx = withPool(busy, () => new TransactionBuilder());
+  const error = await tx.begin().catch((e: unknown) => e);
+  expect(error).toBeInstanceOf(ConnectionError);
+  expect((error as Error).message).toContain("was free within the wait time");
+  expect((error as Error).message).toContain("Raise CONNECTION_LIMIT or CONNECTION_WAIT_TIME");
+});
+
 test("a failure to take a client from the pool is a ConnectionError", async () => {
   const refused = { connect: async () => { throw Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:5432"), { code: "ECONNREFUSED" }); } };
   const tx = withPool(refused, () => new TransactionBuilder());

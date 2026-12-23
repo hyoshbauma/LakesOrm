@@ -4,6 +4,7 @@ import { RawQueryBuilder } from "../builder/query-raw";
 import { TransactionRunner } from "../builder/transaction-runner";
 import type { ColumnNames } from "../types/type-db";
 import { connections } from "../builder/connection";
+import type { LakesPool } from "../builder/lakes-pool";
 
 /** What a model class would declare, for a table queried without one. */
 export interface TableOptions<T> {
@@ -64,8 +65,17 @@ export const DB = {
   },
 
   /**
-   * End every connection pool, so a script or a test can exit: Bun keeps the process alive while
-   * a pool has idle connections. A query made after it opens a new pool.
+   * The connection pool of DATABASE_URL (opened if it is not yet): its settings, and what it is doing.
+   *
+   *   DB.pool().stats();   // { size: 10, open: 3, idle: 2, waiting: 0 }
+   */
+  pool(): LakesPool {
+    return connections.pool(process.env.DATABASE_URL);
+  },
+
+  /**
+   * Close every connection and end every pool, for example at the end of a test suite or before a
+   * server shuts down. A query made after it opens a new pool.
    *
    *   await DB.disconnect();
    */
