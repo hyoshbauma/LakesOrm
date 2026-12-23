@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { AlterTableBuilder } from "../src/database/lakes/builder/query-structure";
 
-process.env.DB_CONNECTION = "pgsql";
+process.env.DB_DRIVER = "pgsql";
 
 interface User { id: number; firstName: string; lastName: string; total: number }
 

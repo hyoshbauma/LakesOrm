@@ -1,7 +1,8 @@
-import type { Pool, PoolClient } from "pg";
-import { Singleton } from "../../../../container";
+import type { PoolClient } from "pg";
+import { DatabaseConnection, transactionOperations } from "./connection";
+import { lakesLogger } from "../logger";
 import type { BuiltQuery } from "../interfaces/structure";
-import { Database } from "./database";
+import { LakesOrmError, toLakesOrmError } from "../errors";
 
 
 /**
@@ -9,20 +10,19 @@ import { Database } from "./database";
  */
 type TransactionOperation = (client: PoolClient) => Promise<void>;
 
+// what commit() runs, in order: an operation, or a savepoint made by savePoint()
+type TransactionStep = { operation: TransactionOperation } | { savepoint: string };
+
 // The Transaction Manager Class
-// @Singleton
-export class TransactionBuilder extends Database {
+export class TransactionBuilder {
 
     private client: PoolClient | null = null;
-    private operations: TransactionOperation[] = [];
+    private steps: TransactionStep[] = [];
+    private savepoints = 0;
     private isTransactionActive: boolean = false;
 
-    /**
-     * @param client The active PostgreSQL client connection to use for the transaction.
-     */
-    constructor() {
-        super();
-    }
+    // the pool of DATABASE_URL, from the connection: a builder is never given a pool
+    private readonly connection = new DatabaseConnection();
 
     /**
      *  Start the transaction
@@ -38,31 +38,109 @@ export class TransactionBuilder extends Database {
      * @param PoolClient The async function to get PoolClient.
      */
     private async getPoolClient (): Promise<PoolClient>{
-        return this.client = await this.postgres!.connect();
+        return this.client = await this.connection.connectClient();
     }
 
     /**
-     * Adds a query/operation to the list of pending execution steps.
+     * Adds a query/operation to the list of pending execution steps. Inside it, send every query with
+     * `c.query(sql, params)`: SQL from a builder's build(), or SQL written by hand. Any other ORM query
+     * (userTable.create(), a builder's execute(), DB.rawQuery(), DB.transaction()) would run outside
+     * the transaction, so it throws.
      * @param operation The async function to execute.
      */
     public addOperation(operation: TransactionOperation): this {
         if (!this.isTransactionActive) {
-            throw new Error("Transaction must be started before adding operations.");
+            throw new LakesOrmError("Transaction must be started before adding operations.");
         }
-        this.operations.push(operation);
+        this.steps.push({ operation });
         return this;
+    }
+
+    /**
+     * Marks a point between the queued operations (a SAVEPOINT). If an operation after it fails,
+     * commit() undoes only what ran after the last point reached, COMMITs everything before it,
+     * and still throws the error:
+     *
+     *   tx.addOperation(createUser);
+     *   tx.savePoint();
+     *   tx.addOperation(writeAudit);   // if it fails, the user is still saved
+     *   await tx.commit();
+     */
+    public savePoint(): this {
+        if (!this.isTransactionActive) {
+            throw new LakesOrmError("Transaction must be started before adding a savepoint.");
+        }
+        this.steps.push({ savepoint: `lakes_savepoint_${++this.savepoints}` });
+        return this;
+    }
+
+    /**
+     * Prints the SQL commit() would send, one statement per line, without running anything,
+     * and returns the same lines:
+     *
+     *   await tx.build();
+     *   // BEGIN
+     *   // INSERT INTO users (email) VALUES ($1) -- params: ["john@doe.com"]
+     *   // SAVEPOINT lakes_savepoint_1
+     *   // COMMIT
+     *
+     * Each operation runs against a stand-in connection that records its queries and answers
+     * every one with no rows; nothing is sent to the database and the queue is kept for commit().
+     * An operation that reads a row from a result (rows[0].id) gets undefined, so build() may
+     * show it differently from commit(); one that throws makes build() throw.
+     */
+    public async build(): Promise<string> {
+        const queries: BuiltQuery[] = [{ sql: 'BEGIN', params: [] }];
+        const recorder = {
+            async query(text: string | { text: string; values?: unknown[] }, values?: unknown[]) {
+                const sql = typeof text === 'string' ? text : text.text;
+                const params = (typeof text === 'string' ? values : text.values ?? values) ?? [];
+                queries.push({ sql, params: [...params] });
+                return { rows: [], rowCount: 0, fields: [], command: '', oid: 0 };
+            },
+            release() {},
+        } as unknown as PoolClient;
+
+        let operations = 0;
+        for (const step of this.steps) {
+            if ('savepoint' in step) {
+                queries.push({ sql: `SAVEPOINT ${step.savepoint}`, params: [] });
+                continue;
+            }
+            operations++;
+            try {
+                await this.runOperation(step.operation, recorder);
+            } catch (error) {
+                throw new LakesOrmError(`LakesORM: tx.build(): operation ${operations} threw without a database: ${(error as Error).message}`, { cause: error });
+            }
+        }
+
+        queries.push({ sql: 'COMMIT', params: [] });
+
+        const lines: string[] = [];
+        for (const { sql, params } of queries) {
+            const line = sql.replace(/\s+/g, ' ').trim() + (params.length ? ` -- params: ${JSON.stringify(params, (_, value) => typeof value === 'bigint' ? value.toString() : value)}` : '');
+            lakesLogger().info(line);
+            lines.push(line);
+        }
+        return lines.join('\n');
     }
 
     /**
      * Runs the queued operations in one transaction: BEGIN, each operation in
      * order, then COMMIT; if one throws, ROLLBACK and the error is thrown again.
+     * After a savePoint(), a failure undoes only what ran after the last point reached,
+     * and what ran before it is committed; the error is still thrown.
      * Only query builders have execute(); a transaction is committed.
      * @returns `{ success: true, message: 'Transaction completed.' }`
      */
     public async commit(): Promise<{ success: true; message: string }> {
 
-        let transactionSuccessful = false;
-        let failedRollback: Error | undefined;
+        // the last savepoint reached, and whether COMMIT itself was sent
+        let lastSavepoint: string | undefined;
+        let committing = false;
+        // set when ROLLBACK failed: the client may still be inside the transaction
+        let broken = false;
 
         // reuse the client acquired by begin()
         this.client = this.client ?? await this.getPoolClient();
@@ -73,189 +151,89 @@ export class TransactionBuilder extends Database {
             this.isTransactionActive = true;
 
             // 2. Execute all queued operations sequentially
-            for (const operation of this.operations) {
-                // The operation must handle its own execution and potential error throwing
-                await operation(this.client);
+            for (const step of this.steps) {
+                if ('savepoint' in step) {
+                    await this.client.query(`SAVEPOINT ${step.savepoint}`);
+                    lastSavepoint = step.savepoint;
+                } else {
+                    // The operation must handle its own execution and potential error throwing
+                    await this.runOperation(step.operation, this.reportingErrors(this.client));
+                }
             }
 
             // 3. If successful, commit the transaction
+            committing = true;
             await this.client.query('COMMIT');
-            transactionSuccessful = true;
-            console.log("Transaction successfully committed.");
+            lakesLogger().info("Transaction successfully committed.");
             return { success: true, message: "Transaction completed." };
 
         } catch (error) {
 
-            // 4. If any operation fails, roll back the transaction
-            console.error("Transaction failed. Initiating ROLLBACK:", error);
+            // 4. If any operation fails: keep the work before the last savepoint reached, if any;
+            //    otherwise (or if that fails) roll back the whole transaction
+            lakesLogger().error("Transaction failed:", error);
 
-            try {
+            const kept = lastSavepoint !== undefined && !committing && await this.keepUntil(lastSavepoint);
 
-                await this.client.query('ROLLBACK');
-                console.log("Transaction successfully rolled back.");
-
-            } catch (rollbackError) {
-                // Handle potential error during rollback (rare, but possible)
-                console.error("CRITICAL: Failed to rollback transaction:", rollbackError);
-                failedRollback = rollbackError as Error;
+            if (!kept) {
+                try {
+                    await this.client.query('ROLLBACK');
+                    lakesLogger().info("Transaction successfully rolled back.");
+                } catch (rollbackError) {
+                    // the client may still be inside the transaction: it is closed below, not given back
+                    broken = true;
+                    lakesLogger().error("CRITICAL: Failed to rollback transaction:", rollbackError);
+                }
             }
 
-
-            console.error(`Transaction failed and was rolled back: ${error}`);
             throw error;
 
         } finally {
-            // Release the client back to the pool
+            // back to the pool, open, for the next query
             if (this.client) {
-                // a client whose ROLLBACK failed may still be inside the transaction:
-                // given the error, pg-pool destroys it instead of lending it again
-                this.client.release(failedRollback);
+                this.connection.release(this.client, broken);
                 this.client = null;
             }
 
             // Reset state regardless of success or failure
             this.isTransactionActive = false;
-            this.operations = [];
-
-            
+            this.steps = [];
+            this.savepoints = 0;
         }
     }
 
-    /**
-     * Finalizes the sequence and returns the full SQL log.
-     * Note: This is usually called after commit() or rollback().
-     */
-    // public getTransactionLog(): { sql: string; success: boolean }[] {
-    //     return this.sqlCommands.map(sql => ({ sql, success: true }));
-    // }
-    
-    // private isActive: boolean = false;
+    // only the operation's c.query() reaches the transaction: any other ORM query made inside it throws
+    private runOperation(operation: TransactionOperation, client: PoolClient): Promise<void> {
+        return transactionOperations.run(true, () => operation(client));
+    }
 
-    // constructor() { 
-    //     // 'any' represents your actual DB connection/client
-    //     super();
-    //     console.log("Transaction Manager initialized.");
-    // }
+    // the client an operation receives: a query PostgreSQL rejects comes back as a QueryError with its SQL
+    private reportingErrors(client: PoolClient): PoolClient {
+        return new Proxy(client, {
+            get(target, property, receiver) {
+                if (property !== 'query') return Reflect.get(target, property, receiver);
+                return async (...args: unknown[]) => {
+                    try {
+                        return await (target.query as (...a: unknown[]) => Promise<unknown>)(...args);
+                    } catch (error) {
+                        const query = args[0] as string | { text?: string };
+                        throw toLakesOrmError(error, { sql: typeof query === 'string' ? query : query?.text });
+                    }
+                };
+            },
+        });
+    }
 
-    // /**
-    //  * Begins a transaction.
-    //  */
-    // public async begin(): Promise<void> {
-    //     if (this.isActive) {
-    //         throw new Error("Transaction is already active.");
-    //     }
-    //     this.isActive = true;
-
-    //     console.log("Transaction is activated.");
-
-    //     try {
-    //         // -- This cleans the slate.,
-    //         await this.execute({
-    //             sql : `BEGIN ;` ,
-    //             params: []
-    //         });
-            
-    //     } catch (error: any) {
-
-    //         console.log("Error : "+error.message);
-    //     }
-    // }
-
-    // /**
-    //  * Adds a statement to the transaction log.
-    //  */
-    // public async query(statement: BuiltQuery): Promise<void> {
-    //     if (!this.isActive) {
-    //         throw new Error("Cannot add statement. Transaction must be started first.");
-    //     }
-
-    //     console.log(`[SQL Queued]: ${statement.sql}`);
-        
-
-    //     try {
-    //         // run the query
-    //         await this.execute(statement);
-            
-    //     } catch (error: any) {
-
-    //         console.log("Error : "+error.message);
-    //     }
-        
-    // }
-
-    // /**
-    //  *  Set a checkpoint
-    //  */
-    // public async setCheckpoint(checkpoint: string): Promise<void> {
-    //     // check if transaction has started
-    //     if (!this.isActive) {
-    //         throw new Error("Cannot add statement. Transaction must be started first.");
-    //     }
-
-    //     console.log("Set Transaction check point");
-
-    //     // -- Set a transaction checkpoint
-    //     await this.execute({
-    //         sql: `SAVEPOINT ${checkpoint};`,
-    //         params: []
-    //     });
-    // }
-
-    // /**
-    //  * Commits all pending operations successfully.
-    //  */
-    // public async commit(): Promise<void> {
-    //     if (!this.isActive) {
-    //         throw new Error("No active transaction to commit.");
-    //     }
-
-    //     console.log("Transaction has been commited");
-
-    //     try {
-    //          // -- Permanently saves all update
-    //         await this.execute({
-    //             sql: `COMMIT ; `,
-    //             params: []
-    //         });
-            
-    //     } catch (error: any) {
-
-    //         console.log("Error : "+error.message);
-    //     }
-    // }
-
-    // /**
-    //  * Rolls back all operations if an error occurs.
-    //  */
-    // public async rollback(): Promise<void> {
-    //     if (!this.isActive) {
-    //         console.log("No active transaction to rollback.");
-    //         return;
-    //     }
-
-    //     console.log("Transaction has been Rollback");
-
-    //     // -- This cleans the slate.
-    //     await this.execute({
-    //         sql: `ROLLBACK ; `,
-    //         params: []
-    //     });
-        
-    // }
-
-    // /**
-    //  * Rolls back Only one check point if an error occurs.
-    //  */
-    // public async rollbackPartial(checkpoint: string): Promise<void> {
-    //     if (!this.isActive) {
-    //         console.log("No active transaction to rollback.");
-    //         return;
-    //     }
-
-    //     // -- Undoes ONLY that check point step"
-    //     await this.execute({
-    //         sql: `ROLLBACK TO SAVEPOINT ${checkpoint} ; `,
-    //         params: []
-    //     });
-    // }
+    // undo what ran after the savepoint and COMMIT the rest; false when that fails (then ROLLBACK everything)
+    private async keepUntil(savepoint: string): Promise<boolean> {
+        try {
+            await this.client!.query(`ROLLBACK TO SAVEPOINT ${savepoint}`);
+            await this.client!.query('COMMIT');
+            lakesLogger().info(`Transaction rolled back to ${savepoint}; the operations before it were committed.`);
+            return true;
+        } catch (keepError) {
+            lakesLogger().error(`Could not keep the work before ${savepoint}; rolling back everything:`, keepError);
+            return false;
+        }
+    }
 }

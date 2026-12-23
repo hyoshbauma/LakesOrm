@@ -1,5 +1,5 @@
 import * as crypto from 'crypto';
-// import { createHmac, timingSafeEqual } from 'crypto';
+import { LakesOrmError } from "../errors";
 
 interface EncryptionResult {
   iv: string;
@@ -37,7 +37,7 @@ export class CryptoAes256C {
     }
 
     if (this.key.length !== 32) {
-      throw new Error('Key must be exactly 32 bytes for AES-256-CBC.');
+      throw new LakesOrmError('the encryption key must be exactly 32 bytes (AES-256): check APP_KEY (openssl rand -base64 32)');
     }
 
     this.encryptionKey = Buffer.from(crypto.hkdfSync('sha256', this.key, Buffer.alloc(0), 'lakes-orm/randomized/key', 32));
@@ -134,8 +134,6 @@ export class CryptoAes256C {
 
     const jsonEcrypted: string = JSON.stringify(encryptedData);
 
-    // let sha = this.base64Encode(jsonEcrypted);
-
     return this.base64Encode(jsonEcrypted);
   }
 
@@ -144,12 +142,7 @@ export class CryptoAes256C {
    */
   public decrypt(encrypted64: string): string {
 
-    
-    // decrypt the base 64
-    const jsonEcrypted = this.base64Decode(encrypted64);
-
-    // get the JSON data
-    const encrypted : EncryptionResult  =  JSON.parse(jsonEcrypted);
+    const encrypted = this.parseEncrypted(encrypted64);
 
     const encryptedData : string = encrypted.encryptedData;
 
@@ -171,6 +164,25 @@ export class CryptoAes256C {
   }
 
   /**
+   * Reads the base64 JSON envelope ({ iv, encryptedData, mac }) of an encrypted value.
+   * Plain text, or data encrypted by something else, gives a LakesOrmError instead of a JSON SyntaxError.
+   */
+  private parseEncrypted(encrypted64: string): EncryptionResult {
+    let encrypted: unknown;
+    try {
+      encrypted = JSON.parse(this.base64Decode(String(encrypted64)));
+    } catch {
+      encrypted = undefined;
+    }
+
+    const envelope = encrypted as Partial<EncryptionResult> | undefined;
+    if (!envelope || typeof envelope !== 'object' || typeof envelope.iv !== 'string' || typeof envelope.encryptedData !== 'string') {
+      throw new LakesOrmError("this is not a valid encrypted value: the column holds plain data, or data encrypted by something else");
+    }
+    return envelope as EncryptionResult;
+  }
+
+  /**
    * Decrypts a value written before encrypt-then-MAC: it was encrypted with the key itself, and its MAC covers the plaintext.
    * That MAC can only be checked after decrypting, so every failure gives the same error:
    * a bad padding must not be told apart from a bad MAC.
@@ -189,7 +201,7 @@ export class CryptoAes256C {
       // reported below, as a MAC that does not match
     }
 
-    throw new Error("MAC doesn't match the orignal value");
+    throw new LakesOrmError("an encrypted value could not be decrypted: MAC doesn't match the original value. It was encrypted with another APP_KEY, or changed in the database");
   }
 
   /**
@@ -215,7 +227,7 @@ export class CryptoAes256C {
 
     // 16 bytes of MAC come before the ciphertext
     if (data.length < 16) {
-      throw new Error("This is not a valid encrypted value");
+      throw new LakesOrmError("this is not a valid encrypted value: the column holds plain data, or data encrypted by something else");
     }
 
     const mac = data.subarray(0, 16);
@@ -223,7 +235,7 @@ export class CryptoAes256C {
     const decrypted = Buffer.concat([decipher.update(data.subarray(16)), decipher.final()]);
 
     if (!crypto.timingSafeEqual(mac, this.deterministicMAC(decrypted))) {
-      throw new Error("MAC doesn't match the orignal value");
+      throw new LakesOrmError("an encrypted id could not be decrypted: MAC doesn't match the original value. It was encrypted with another APP_KEY, or changed in the database");
     }
 
     return decrypted.toString('utf8');

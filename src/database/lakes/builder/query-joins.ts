@@ -3,6 +3,7 @@ import type { DatabaseSchema } from "../interfaces/schema";
 import type { ColumnNames, ColumnType, CompatibleColumnNames, JoinedTables, Nullable, QualifiedColumn, QualifiedType } from "../types/type-db";
 import { QueryBuilder } from "./query-builder";
 import type { UpdateValues } from "./column-ref";
+import { LakesOrmError } from "../errors";
 
 /** The operators a join condition can use. */
 export type JoinOperator = '=' | '!=' | '<' | '>' | '<=' | '>=';
@@ -132,7 +133,7 @@ export class JoinableQueryBuilder<T extends object, S extends object = DatabaseS
   protected override writeJoins(statement: 'update' | 'delete'): { tables: string[]; conditions: string[] } {
     const outer = this.joinParts.find(join => join.kind !== 'INNER JOIN' && join.kind !== 'CROSS JOIN');
     if (outer) {
-      throw new Error(`LakesORM: ${statement}() cannot go through a ${outer.kind} (${outer.table}); PostgreSQL ${statement}s through join() and crossJoin() only`);
+      throw new LakesOrmError(`LakesORM: ${statement}() cannot go through a ${outer.kind} (${outer.table}); PostgreSQL ${statement}s through join() and crossJoin() only`);
     }
 
     return {
@@ -141,7 +142,4 @@ export class JoinableQueryBuilder<T extends object, S extends object = DatabaseS
     };
   }
 
-  // update() and delete() come from QueryBuilder: after join() they write the queried table's rows
-  // through the joins, as UPDATE ... FROM / DELETE ... USING:
-  //   orderTable.join(userTable, 'userId', 'id').where('users.role', 'vip').update({ status: 'priority' })
 }

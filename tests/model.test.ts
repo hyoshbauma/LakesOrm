@@ -3,7 +3,7 @@ import { BaseModel } from "../src/database/lakes/models/model";
 import type { Relation } from "../src/database/lakes/interfaces/belongto";
 import { column } from "../src/database/lakes/builder/column-ref";
 
-process.env.DB_CONNECTION = "pgsql";
+process.env.DB_DRIVER = "pgsql";
 
 // shaped like the interfaces the table template generates: a readonly, optional id
 interface User { readonly id?: number; firstName: string; email: string; role: string; settings?: Record<string, unknown> | null; deletedAt?: Date | null; createdAt?: Date }
@@ -79,6 +79,17 @@ test("the older find(field, value) form still works", async () => {
 
   await users.find("email", "a@b.c");
   expect(users.seen[0]).toEqual({ sql: "SELECT * FROM users WHERE email = $1 LIMIT 1", params: ["a@b.c"] });
+});
+
+test("all() selects every row, or only the given columns", async () => {
+  const users = new UserTable().reply([{ id: 1, first_name: "John" }]);
+
+  expect(await users.all() as unknown).toEqual([{ id: 1, firstName: "John" }]);
+  await users.all(["id", "email"]);
+  expect(users.seen).toEqual([
+    { sql: "SELECT * FROM users", params: [] },
+    { sql: "SELECT id, email FROM users", params: [] },
+  ]);
 });
 
 test("findOrFail and firstOrFail throw when there is no row", async () => {
@@ -485,6 +496,8 @@ test("the model names the upsert builder upsertQuery(); the update-select builde
   expect((users as any).upsetQuery).toBeUndefined();
   expect((users as any).insertSelectQuery).toBeUndefined();
   expect((users as any).updateSelectQuery).toBeUndefined();
+  expect((users as any).findWhere).toBeUndefined();
+  expect((users as any).getAll).toBeUndefined();
 });
 
 test("whereJsonContains() and whereJsonEquals() start a query from the model", async () => {

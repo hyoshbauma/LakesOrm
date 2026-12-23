@@ -1,5 +1,4 @@
-import type { BaseModel } from "../models/model";
-import { type foreignKeyAction, type ColumnNames, type DataType, type Operator, type Table, type RelationshipType } from "../types/type-db";
+import type { foreignKeyAction, ColumnNames, DataType, Operator } from "../types/type-db";
 import type { DatabaseSchema } from "./schema";
 
 
@@ -40,15 +39,6 @@ export interface WhereCondition {
   column: string;
   operator: Operator;
   value?: unknown;
-}
-
-// Example: Building a search query with optional filters
-export interface SearchFilters {
-  email?: string;
-  isActive?: boolean;
-  sortBy?: 'name' | 'created_at';
-  sortOrder?: 'ASC' | 'DESC';
-  page?: number;
 }
 
 //

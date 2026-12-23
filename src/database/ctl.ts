@@ -1,10 +1,10 @@
 import { Command } from 'commander';
 import { LakesCtlFacade } from './lakes/lake.command';
+import { describeFailure } from './lakes/errors';
+import { lakesLogger } from './lakes/logger';
 
 
-
-
-export function lakesOrmCtl (lakesClt : LakesCtlFacade){
+export function lakesOrmCtl (lakesCtl : LakesCtlFacade){
 
 const program = new Command();
 
@@ -14,7 +14,6 @@ program
   .version('1.0.0');
 
 
-
 program
   .command('table')
   .description('Create or delete table files')
@@ -22,9 +21,9 @@ program
   .option('-d, --delete <name>', 'Delete Table Files (TableClass & Migration)')
   .action(async (options) => {
     
-    if(options.create) await lakesClt.createTableFiles(options.create) ;
+    if(options.create) await lakesCtl.createTableFiles(options.create) ;
 
-    if(options.delete) await lakesClt.deleteTableFiles(options.delete);
+    if(options.delete) await lakesCtl.deleteTableFiles(options.delete);
 
   });
 
@@ -37,20 +36,32 @@ program
   .option('-d, --down', 'Migrations to rollback')
   .action(async (options) => {
     
-    if(options.init) await lakesClt.migrationInit() ;
+    if(options.init) await lakesCtl.migrationInit() ;
 
-    if(options.status) await lakesClt.migrationStatus();
+    if(options.status) await lakesCtl.migrationStatus();
 
-    if(options.up) await lakesClt.migrationUp();
+    if(options.up) await lakesCtl.migrationUp();
 
-    if(options.down) await lakesClt.migrationDown();
+    if(options.down) await lakesCtl.migrationDown();
 
   });
 
 
+program
+  .command('key')
+  .description('Generate the APP_KEY of encrypted columns and ids')
+  .option('-g, --generate', 'Generate an APP_KEY and write it in .env')
+  .option('-f, --force', 'With -g: replace an APP_KEY that is already set')
+  .option('-s, --show', 'Print a new APP_KEY without writing it')
+  .action(async (options) => {
+
+    if(options.generate || options.show) await lakesCtl.generateAppKey({ force: options.force, show: options.show });
+
+  });
+
 
 program.parseAsync().catch((error) => {
-  console.error(error);
+  lakesLogger().error(describeFailure(error));
   // exit now: after a failure the pool can still hold idle clients, which keep the process alive
   process.exit(1);
 });

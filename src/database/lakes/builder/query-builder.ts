@@ -1,10 +1,10 @@
 // query-builder.ts
 import type { BuiltQuery, WhereCondition } from "../interfaces/structure";
 import type { DatabaseSchema } from "../interfaces/schema";
-import { CryptoAes256C } from "../tools/crypto";
-import type { ColumnNames, ColumnType, JSONValue, Operator, QualifiedColumn, QualifiedType, Selected, SelectedTypes, ValueOperator } from "../types/type-db";
+import type { ColumnNames, JSONValue, Operator, QualifiedColumn, QualifiedType, Selected, SelectedTypes, ValueOperator } from "../types/type-db";
 import { Database } from "./database";
 import { ColumnRef, type UpdateValues } from "./column-ref";
+import { LakesOrmError } from "../errors";
 
 // The main query builder class
 // T is the current table type, S is the full schema
@@ -46,13 +46,6 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
     return this;
   }
 
-  // Add a WHERE condition with type-safe column and value
-  // where<K extends ColumnNames<T>>(
-  //   column: K,
-  //   operator: NullOperator
-  // ): this;
-  // where('status', 'paid') means where('status', '=', 'paid')
-  // the column can carry its table: where('orders.id', '=', 3)
   where<K extends QualifiedColumn<T>>(
     column: K,
     value: QualifiedType<T, K>
@@ -268,7 +261,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
     }
 
     if (sets.length === 0) {
-      throw new Error("LakesORM: update() needs at least one column to set");
+      throw new LakesOrmError("LakesORM: update() needs at least one column to set");
     }
     if (this.touchesUpdatedAt && !('updatedAt' in values)) sets.push('updated_at = NOW()');
 
@@ -288,7 +281,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
    */
   async delete(): Promise<number> {
     const query = this.buildDelete();
-    const result: { rowCount?: number | null } = await this.lakesOrm.db.query(query.sql, query.params);
+    const result = await this.sendQuery(query.sql, query.params) as { rowCount?: number | null };
 
     return result.rowCount ?? 0;
   }
@@ -392,8 +385,8 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
       params: this.whereValues()
     };
 
-    // { count: "5" }
-    const data : any =  await this.executeOne(query);
+    // { count: "5" }: PostgreSQL returns COUNT(*) as a string
+    const data = await this.executeOne(query) as { count: string | number };
 
     return  Number(data.count);
   }
@@ -436,7 +429,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
     const row = await this.first();
 
     if (row == null) {
-      throw new Error(`No query results for table [${this.tableName}]`);
+      throw new LakesOrmError(`No query results for table [${this.tableName}]`);
     }
 
     return row;

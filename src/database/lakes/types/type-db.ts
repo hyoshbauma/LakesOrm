@@ -4,8 +4,6 @@ import type { DatabaseSchema } from "../interfaces/schema";
 // Create the generic helper type
 export type Table<K extends keyof DatabaseSchema> = DatabaseSchema[K];
 
-export type RelationTable<K> = Exclude<keyof DatabaseSchema, keyof DatabaseSchema>;
-
 // Helper type to extract column names from a table
 // keyof User returns 'id' | 'email' | 'name' | 'created_at' | 'is_active'
 export type ColumnNames<T> = keyof T & string;
@@ -73,6 +71,5 @@ export type foreignKeyAction = 'NO ACTION' | 'RESTRICT' | 'CASCADE' | 'SET NULL'
 
 // Relationship
 export type RelationshipType = 'one' | 'many' | 'manyToMany';
-
 
 

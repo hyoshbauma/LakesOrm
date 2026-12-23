@@ -7,6 +7,7 @@ import { AlterTableBuilder, CreateTableBuilder, DeleteTableBuilder } from "../bu
 import type { Relation, RelationOf } from "../interfaces/belongto";
 import type { DatabaseSchema } from "../interfaces/schema";
 import type { ColumnNames, ColumnType, JoinedTables, JSONValue, Nullable, QualifiedColumn, QualifiedType, Selected, SelectedTypes, ValueOperator, Writable, WritableKeys } from "../types/type-db";
+import { LakesOrmError } from "../errors";
 /** A primary key value. */
 export type ModelKey = string | number;
 
@@ -277,7 +278,9 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
 
   /** Every row: `userTable.all()`. Selects every column when `columns` is empty. */
   async all(columns: ColumnNames<T>[] = []): Promise<T[]> {
-    return await this.getAll(columns);
+    return await this.query()
+      .select(...columns)
+      .execute();
   }
 
   /**
@@ -304,7 +307,7 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
     const row = await this.find(id, columns);
 
     if (row == null) {
-      throw new Error(`No query results for table [${this.tableName}] ${id}`);
+      throw new LakesOrmError(`No query results for table [${this.tableName}] ${id}`);
     }
 
     return row;
@@ -503,25 +506,6 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
   }
 
   // ---------------------------------------------------------------------------
-  // Shortcuts kept from earlier versions
-  // ---------------------------------------------------------------------------
-
-  /** Every row where `field` equals `value`. Selects every column when `fieldsToSelect` is empty. */
-  async findWhere<K extends ColumnNames<T>>(field: K, value: ColumnType<T, K>, fieldsToSelect: ColumnNames<T>[] = []): Promise<T[]> {
-    return await this.query()
-      .select(...fieldsToSelect)
-      .whereEquals(field, value as never)
-      .execute();
-  }
-
-  /** Every row of the table. Selects every column when `fieldsToSelect` is empty. */
-  async getAll(fieldsToSelect: ColumnNames<T>[] = []): Promise<T[]> {
-    return await this.query()
-      .select(...fieldsToSelect)
-      .execute();
-  }
-
-  // ---------------------------------------------------------------------------
   // Internals
   // ---------------------------------------------------------------------------
 
@@ -568,7 +552,7 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
       };
     }
 
-    throw new Error(`LakesORM: the relation between ${source.tableName} and ${target.tableName} does not involve ${this.tableName}`);
+    throw new LakesOrmError(`LakesORM: the relation between ${source.tableName} and ${target.tableName} does not involve ${this.tableName}`);
   }
 
   /** Where loaded rows go: one row under the model's name (UserTable -> user), several under its table name (order_items -> orderItems). */

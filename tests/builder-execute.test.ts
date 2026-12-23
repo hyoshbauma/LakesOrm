@@ -6,7 +6,7 @@ import { AlterTableBuilder, CreateTableBuilder, DeleteTableBuilder } from "../sr
 import { QueryBuilder } from "../src/database/lakes/builder/query-builder";
 import { QueryWithBuilder } from "../src/database/lakes/builder/query-relationship";
 
-process.env.DB_CONNECTION = "pgsql";
+process.env.DB_DRIVER = "pgsql";
 
 interface User { readonly id?: number; firstName: string; lastName?: string; role?: string }
 

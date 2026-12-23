@@ -3,6 +3,8 @@
 import type { TableSchema } from "../interfaces/structure";
 import { lakesTablePath } from "../tools/location";
 import { Injectable } from "../../../../container";
+import { LakesOrmError } from "../errors";
+import { lakesLogger } from "../logger";
 
 
 @Injectable()
@@ -56,16 +58,15 @@ export class ${tableClass}Table extends BaseModel<${tableClass}>{
     const tablePath: string = `${lakesTablePath}/${tableName}.ts`;
 
     try {
-      
       await Bun.write(tablePath, content);
     } catch (error) {
-      console.log(error);
+      throw new LakesOrmError(`could not write ${tablePath}: ${(error as Error).message}`, { cause: error });
     }
-    
 
-    console.log(` ++ table ${tableName} File created successfully!`);
-    console.log(` - table ${tableClass} Interace created successfully!`);
-    console.log(` - table ${tableClass} Class created successfully!`);
+
+    lakesLogger().info(` ++ table ${tableName} File created successfully!`);
+    lakesLogger().info(` - table ${tableClass} Interface created successfully!`);
+    lakesLogger().info(` - table ${tableClass} Class created successfully!`);
   }
 
 
@@ -85,8 +86,7 @@ export class ${tableClass}Table extends BaseModel<${tableClass}>{
     // create file if it doesn't exist
     if (!fileExists)
     {
-      const error  = "Table File doesn't exist";
-      console.log(error);
+      lakesLogger().warn(`LakesORM: ${tablePath} does not exist; nothing to delete`);
       return;
       
     }  
@@ -94,9 +94,9 @@ export class ${tableClass}Table extends BaseModel<${tableClass}>{
     // Delete the file asynchronously
     await file.delete();
 
-    console.log(` -- table ${table.name} File Deleted successfully!`)
-    console.log(` - table ${table.class} Interace Deleted successfully!`)
-    console.log(` - table ${table.class} Interace Deleted successfully!`)
+    lakesLogger().info(` -- table ${table.name} File deleted successfully!`)
+    lakesLogger().info(` - table ${table.class} Interface deleted successfully!`)
+    lakesLogger().info(` - table ${table.class} Class deleted successfully!`)
   
   }
 

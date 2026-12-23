@@ -1,11 +1,19 @@
 // query-builder.ts
 import type { BuiltQuery, WhereCondition } from "../interfaces/structure";
 import type { DatabaseSchema } from "../interfaces/schema";
-import { CryptoAes256C } from "../tools/crypto";
-import type { CamelizeKeys } from "../types/type-case";
 import type { ColumnNames, ColumnType, JSONValue, Operator, ValueOperator } from "../types/type-db";
 import { Database } from "./database";
 import { belongsTo } from "../interfaces/belongto";
+import { LakesOrmError } from "../errors";
+
+// a row as loaded, before the relations are attached
+type Row = Record<string, unknown>;
+
+// the model on the other side of a relation: it loads its own rows
+interface RelatedModel {
+  tableName: string;
+  selectQuery(): { whereIn(column: string, values: unknown[]): { execute(): Promise<Row[]> } };
+}
 
 // The main query builder class
 // T is the current table type, S is the full schema
@@ -24,7 +32,7 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
   private relationshipType: string[] = [];
   private foreignKeys: string[] = [];
   private tableKeys: string[] = [];
-  private targets: any[] = [];
+  private targets: RelatedModel[] = [];
 
   constructor(table: string, encryptedColumns: string[]  = []) {
     super()
@@ -45,21 +53,15 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
     return this;
   }
 
-//   // selete also these tables
-//   with(tables : BaseModel[]):this{
-
-//     return this;
-//   }
-
   // selete also  only this table
   withOnly(table: belongsTo):this{
 
-    const tableTwoRepository: any =  table.targetModel;
+    const tableTwoRepository = table.targetModel as RelatedModel;
 
     // related rows are attached under the relation's name, or else the table name: a second relation under the same key would replace the first
     const key: string = table.name ?? tableTwoRepository.tableName;
     if (this.tablesRelations.includes(key)) {
-      throw new Error(`withOnly() already loads ${key}: one relation per key`);
+      throw new LakesOrmError(`withOnly() already loads ${key}: one relation per key`);
     }
 
     // push the key the related rows are attached under
@@ -89,12 +91,6 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
     return this;
   }
 
-  // Add a WHERE condition with type-safe column and value
-  // where<K extends ColumnNames<T>>(
-  //   column: K,
-  //   operator: NullOperator
-  // ): this;
-  // where('status', 'paid') means where('status', '=', 'paid')
   where<K extends ColumnNames<T>>(
     column: K,
     value: ColumnType<T, K>
@@ -290,7 +286,7 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
   {
     const queries =  this.build();
 
-    let responseOne: any[]  = await this.camelizeList(await  this.runQuery(queries[0]));
+    const responseOne: Row[] = await this.camelizeList(await this.runQuery(queries[0])) as Row[];
 
     // no relation asked or no parent found: nothing to attach
     if (this.targets.length === 0 || responseOne.length === 0) {
@@ -309,11 +305,11 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
       const keysList: unknown[] = responseOne.map(item => item[tableKey]);
 
       if (keysList.some(key => key === undefined)) {
-        throw new Error(`withOnly() needs the ${tableKey} column of the parent table to be selected`);
+        throw new LakesOrmError(`withOnly() needs the ${tableKey} column of the parent table to be selected`);
       }
 
       // the related model loads its own rows, with its own column casing and decryption
-      const responseTwo: any[] = await this.targets[relation].selectQuery()
+      const responseTwo: Row[] = await this.targets[relation].selectQuery()
         .whereIn(this.camelToSnakeCase(foreignKey), keysList)
         .execute();
 

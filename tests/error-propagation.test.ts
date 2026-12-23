@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { Database } from "../src/database/lakes/builder/database";
 import type { BuiltQuery } from "../src/database/lakes/interfaces/structure";
 
-process.env.DB_CONNECTION = "pgsql";
+process.env.DB_DRIVER = "pgsql";
 
 const query: BuiltQuery = { sql: "SELECT 1", params: [] };
 

@@ -3,13 +3,13 @@ import { createDecipheriv } from "node:crypto";
 import { Database } from "../src/database/lakes/builder/database";
 import { CryptoAes256C } from "../src/database/lakes/tools/crypto";
 
-process.env.DB_CONNECTION = "pgsql";
+process.env.DB_DRIVER = "pgsql";
 
 // 32 bytes, base64-encoded, as `openssl rand -base64 32` prints them
 const KEY = Buffer.alloc(32, 7).toString("base64");
 const OTHER_KEY = Buffer.alloc(32, 8).toString("base64");
 
-// "legacy value" encrypted with the built-in key, as rows stored without APP_KEY are
+// "legacy value" encrypted with the key older versions built in (removed): it can't be read any more
 const LEGACY = "eyJpdiI6ImMxN2M4NWIxYzE2YjNiODI3MGViNmYyMmNjMmM0NWRlIiwiZW5jcnlwdGVkRGF0YSI6IjBiZWIwODY0MDcwZGE3OTFmM2ZmMTdiYWM0ZGQyODliIiwibWFjIjoiYzE2N2Y5OGEzYzY5NjYxZmYyYzgxZTQxYjNiYTcxNDc0Mzg0ZDUxM2UxNDgyNzQwMzZmY2ZjOTU2ZGViYzJmNCJ9";
 
 // "column value" encrypted with KEY before encrypt-then-MAC: its MAC covers the plaintext
@@ -32,6 +32,8 @@ class Probe extends Database {
   toDb(row: Record<string, any>) { return this.convertKeysToSnakeCase(row); }
   fromDb<T>(row: T) { return this.camelizeKeys(row); }
   key() { return this.cipher(); }
+  encryptOld(value: string) { return this.dbEcncryption(value); }
+  decrypt(value: string) { return this.decryptValue(value); }
 }
 
 test("a multi-word encrypted column is not stored in plaintext and round-trips", () => {
@@ -42,6 +44,12 @@ test("a multi-word encrypted column is not stored in plaintext and round-trips",
   expect(stored.last_name).toBe("Kwena");
   expect(stored.first_name).not.toBe("John");
   expect(probe.fromDb(stored)).toEqual({ firstName: "John", lastName: "Kwena" });
+});
+
+test("the misspelled dbEcncryption() still works, as an alias of dbEncryption()", () => {
+  process.env.APP_KEY = KEY;
+  const probe = new Probe([]);
+  expect(probe.decrypt(probe.encryptOld("John"))).toBe("John");
 });
 
 test("null and the empty string pass through an encrypted column", () => {
@@ -78,16 +86,22 @@ test("a value encrypted with another APP_KEY does not decrypt", () => {
   expect(() => new Probe(["telephone"]).fromDb(stored)).toThrow();
 });
 
-test("a value stored with the built-in key is read without APP_KEY, and after APP_KEY is set", () => {
+test("APP_KEY is optional: rows without encrypted columns need no key", () => {
   delete process.env.APP_KEY;
-  expect(new Probe(["telephone"]).fromDb({ telephone: LEGACY })).toEqual({ telephone: "legacy value" });
+  expect(new Probe([]).toDb({ telephone: "123" })).toEqual({ telephone: "123" });
+  expect(new Probe([]).fromDb({ telephone: "123" })).toEqual({ telephone: "123" });
+});
 
+test("there is no built-in key: encrypting or decrypting without APP_KEY says to set it", () => {
+  delete process.env.APP_KEY;
+  const message = "LakesORM: encrypted columns and ids need APP_KEY: add it to the project's .env";
+  expect(() => new Probe(["telephone"]).toDb({ telephone: "123" })).toThrow(message);
+  expect(() => new Probe(["telephone"]).fromDb({ telephone: LEGACY })).toThrow(message);
+});
+
+test("a value encrypted with the removed built-in key is not read with APP_KEY", () => {
   process.env.APP_KEY = KEY;
-  expect(new Probe(["telephone"]).fromDb({ telephone: LEGACY })).toEqual({ telephone: "legacy value" });
-
-  // new values are written with APP_KEY
-  const stored = new Probe(["telephone"]).toDb({ telephone: "123" });
-  expect(new CryptoAes256C(Buffer.from(KEY, "base64")).decrypt(stored.telephone)).toBe("123");
+  expect(() => new Probe(["telephone"]).fromDb({ telephone: LEGACY })).toThrow();
 });
 
 test("the cipher is derived once and used by every conversion", () => {
@@ -126,7 +140,7 @@ test("every change to a value gives the same error, whether its padding breaks o
   const cipher = new CryptoAes256C(Buffer.from(KEY, "base64"));
 
   for (const value of changed(cipher.encrypt("4111 1111 1111 1111"))) {
-    expect(() => cipher.decrypt(value)).toThrow("MAC doesn't match the orignal value");
+    expect(() => cipher.decrypt(value)).toThrow("MAC doesn't match the original value");
   }
 });
 
@@ -136,7 +150,7 @@ test("a value with the old MAC is still read, and every change to it gives the s
 
   const cipher = new CryptoAes256C(Buffer.from(KEY, "base64"));
   for (const value of changed(OLD_MAC)) {
-    expect(() => cipher.decrypt(value)).toThrow("MAC doesn't match the orignal value");
+    expect(() => cipher.decrypt(value)).toThrow("MAC doesn't match the original value");
   }
 });
 
@@ -154,10 +168,3 @@ test("new values are encrypted with a key derived from APP_KEY, not with APP_KEY
   expect(Buffer.concat([decipher.update(Buffer.from(value.encryptedData, "hex")), decipher.final()]).toString("latin1")).not.toContain("column value");
 });
 
-test("a value written without APP_KEY is still read after APP_KEY is set", () => {
-  delete process.env.APP_KEY;
-  const stored = new Probe(["telephone"]).toDb({ telephone: "123" });
-
-  process.env.APP_KEY = KEY;
-  expect(new Probe(["telephone"]).fromDb(stored)).toEqual({ telephone: "123" });
-});

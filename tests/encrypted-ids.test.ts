@@ -4,7 +4,7 @@ import { BaseModel } from "../src/database/lakes/models/model";
 import { CryptoAes256C } from "../src/database/lakes/tools/crypto";
 import type { ColumnNames } from "../src/database/lakes/types/type-db";
 
-process.env.DB_CONNECTION = "pgsql";
+process.env.DB_DRIVER = "pgsql";
 // APP_KEY is 32 random bytes, base64-encoded
 const KEY = Buffer.alloc(32, 9).toString("base64");
 const KEY_BYTES = Buffer.from(KEY, "base64");

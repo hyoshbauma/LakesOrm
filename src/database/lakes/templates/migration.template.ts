@@ -1,9 +1,11 @@
 
 
-import type { DateTimeLakes, TableSchema } from "../interfaces/structure";
+import type { TableSchema } from "../interfaces/structure";
 import { lakesTableMigrationPath } from "../tools/location";
-import { Injectable, Singleton } from "../../../../container";
+import { Injectable } from "../../../../container";
 import { ToolLakesService } from "../tools/tools.service";
+import { LakesOrmError } from "../errors";
+import { lakesLogger } from "../logger";
 
 
 @Injectable()
@@ -59,9 +61,13 @@ export class Migration implements AbstractMigration<${tableClass}> {
 
     const tableMigrationPath: string = `${lakesTableMigrationPath}/migration/${fileNanme}.ts`;
 
-    await Bun.write(tableMigrationPath, content);
+    try {
+      await Bun.write(tableMigrationPath, content);
+    } catch (error) {
+      throw new LakesOrmError(`could not write ${tableMigrationPath}: ${(error as Error).message}`, { cause: error });
+    }
 
-    console.log(` - table ${tableClass} Migraton file created successfully!`);
+    lakesLogger().info(` - table ${tableClass} Migration file created successfully!`);
 
     return fileNanme;
   }
@@ -83,9 +89,7 @@ export class Migration implements AbstractMigration<${tableClass}> {
     // create file if it doesn't exist
     if (!fileExists)
     {
-      const error  = "Migration File doesn't exist";
-      console.log(error);
-      // throw new Error(error);
+      lakesLogger().warn(`LakesORM: ${tableMigrationPath} does not exist; nothing to delete`);
       return;
       
     }  
@@ -93,7 +97,7 @@ export class Migration implements AbstractMigration<${tableClass}> {
     // Delete the file asynchronously
     await file.delete();
 
-    console.log(` - table ${table.class} Migration file deleted successfully!`)
+    lakesLogger().info(` - table ${table.class} Migration file deleted successfully!`)
   
   }
 

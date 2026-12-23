@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MigrationService } from "../src/database/lakes/migration.service";
 import { ormPaths } from "../src/database/path-registry";
-import { Database } from "../src/database/lakes/builder/database";
+import { connections } from "../src/database/lakes/builder/connection";
 
-process.env.DB_CONNECTION = "pgsql";
+process.env.DB_DRIVER = "pgsql";
 
 // the runner logs its progress; keep the test output readable
 spyOn(console, "log").mockImplementation(() => {});
@@ -21,7 +21,7 @@ function service(lockIsFree: boolean) {
     return { rows: [], rowCount: acquiring && lockIsFree ? 1 : 0 };
   };
   const svc = new MigrationService();
-  (svc as any).lakesOrm = { driver: "pgsql", db: { query: run, connect: async () => ({ query: run, release() {} }) } };
+  (svc as any).connection.lakesOrm = { driver: "pgsql", db: { query: run, connect: async () => ({ query: run, release() {} }) } };
   return { svc, statements };
 }
 
@@ -80,14 +80,14 @@ test("the lock is released only while this run still holds it", async () => {
   expect(statements.find((text) => /locked_at = NULL/.test(text))).toMatch(/WHERE id = 1 AND locked_by = \$1/);
 });
 
-test("the client is released even when releasing the lock fails", async () => {
+test("the client goes back to the pool even when releasing the lock fails", async () => {
   let releases = 0;
   const run = async (text: string) => {
     if (/locked_at = NULL/.test(text)) throw new Error("connection lost");
     return { rows: [], rowCount: /SET locked_at = NOW\(\)/.test(text) ? 1 : 0 };
   };
   const svc = new MigrationService();
-  (svc as any).lakesOrm = { driver: "pgsql", db: { query: run, connect: async () => ({ query: run, release() { releases++; } }) } };
+  (svc as any).connection.lakesOrm = { driver: "pgsql", db: { query: run, connect: async () => ({ query: run, release() { releases++; } }) } };
 
   await expect(svc.up()).rejects.toThrow("connection lost");
   expect(releases).toBe(1);
@@ -201,13 +201,21 @@ async function runWith(file: string, action: "up" | "down") {
     return { rows: [], rowCount: 0 };
   };
 
-  const pools = (Database as unknown as { pools: Map<string | undefined, unknown> }).pools;
+  const pools = connections as unknown as Map<string | undefined, unknown>;
   const key = process.env.DATABASE_URL;
   const original = pools.get(key);
   pools.set(key, { ending: false, query: record("pool"), connect: async () => { throw new Error("no pool connections"); } });
 
   const svc = new MigrationService();
-  (svc as any).lakesOrm = { driver: "pgsql", db: { query: record("lock"), connect: async () => ({ query: record("client"), release() {} }) } };
+  // the lock queries each borrow a connection of their own ("lock"); the migrations' client starts with BEGIN
+  const connection = () => {
+    let where: string | undefined;
+    return {
+      query: (text: string) => { where ??= text === "BEGIN" ? "client" : "lock"; return record(where)(text); },
+      release() {},
+    };
+  };
+  (svc as any).connection.lakesOrm = { driver: "pgsql", db: { query: record("lock"), connect: async () => connection() } };
 
   ormPaths.push({ path: own, referencesPath: "" });
   try {
@@ -236,7 +244,7 @@ test("a migration's schema statements run inside its transaction", async () => {
 test("a failing migration rolls back the statements it already ran", async () => {
   const { outcome, log } = await runWith(builderMigration("widgets", "FAIL"), "up");
 
-  expect(outcome).toBe("statement failed");
+  expect(outcome).toBe("LakesORM: migration widgets failed and was rolled back: statement failed");
   expect(log[0]).toBe("client: BEGIN");
   expect(log[1]).toBe('client: CREATE TABLE "widgets" ( "id" SERIAL PRIMARY KEY );');
   expect(log.slice(2)).toEqual([
@@ -256,4 +264,11 @@ test("a rollback's statements run inside its transaction", async () => {
     "client: DELETE FROM schema_migrations WHERE name = $1",
     "client: COMMIT",
   ]);
+});
+
+test("a migration file without a Migration class, or that fails to load, is named in the error", async () => {
+  await expect(loadFrom({ "1_no_class.ts": "export const nothing = 1;\n" }))
+    .rejects.toThrow("LakesORM: migration 1_no_class.ts must export a class named Migration");
+  await expect(loadFrom({ "1_broken.ts": "export class Migration { up( }\n" }))
+    .rejects.toThrow("LakesORM: migration 1_broken.ts could not be loaded:");
 });

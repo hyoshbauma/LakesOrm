@@ -1,0 +1,221 @@
+import { afterEach, expect, spyOn, test } from "bun:test";
+import {
+  ConfigurationError, ConnectionError, LakesOrmError, QueryError, describeFailure, toLakesOrmError,
+} from "../src/database/lakes/errors";
+import { DB } from "../src/database/lakes/models/table";
+import { TransactionBuilder } from "../src/database/lakes/builder/query-transaction";
+import { LakesFilesService } from "../src/database/lakes/lakesFiles.service";
+import { CryptoAes256C } from "../src/database/lakes/tools/crypto";
+import { Container } from "../container";
+import { connections } from "../src/database/lakes/builder/connection";
+
+process.env.DB_DRIVER = "pgsql";
+spyOn(console, "log").mockImplementation(() => {});
+spyOn(console, "error").mockImplementation(() => {});
+
+// what pg throws when PostgreSQL rejects a query
+function pgError(code: string, message: string, extra: Record<string, unknown> = {}): Error {
+  return Object.assign(new Error(message), { severity: "ERROR", code, ...extra });
+}
+
+// a driver whose queries fail with `error`
+function failing(error: unknown) {
+  return { driver: "pgsql", db: { query: async () => { throw error; } } };
+}
+
+interface User { readonly id?: number; email: string }
+
+// the pool of DATABASE_URL, replaced by a fake one until the end of the test
+const restorePools: Array<() => void> = [];
+function withPool<T>(pool: unknown, make: () => T): T {
+  const key = process.env.DATABASE_URL;
+  const original = connections.get(key);
+  connections.set(key, pool as any);
+  restorePools.push(() => { if (original) connections.set(key, original); else connections.delete(key); });
+  return make();
+}
+
+afterEach(() => {
+  process.env.DB_DRIVER = "pgsql";
+  restorePools.splice(0).forEach((restore) => restore());
+});
+
+// --- turning driver errors into LakesORM errors ---------------------------------------------
+
+test("a unique violation becomes a QueryError with the SQL, the code and a readable message, without the values", () => {
+  const cause = pgError("23505", 'duplicate key value violates unique constraint "users_email_key"', {
+    table: "users", constraint: "users_email_key", detail: "Key (email)=(john@doe.com) already exists.",
+  });
+  const error = toLakesOrmError(cause, { sql: "INSERT INTO users (email) VALUES ($1)" }) as QueryError;
+
+  expect(error).toBeInstanceOf(QueryError);
+  expect(error).toBeInstanceOf(LakesOrmError);
+  expect(error.name).toBe("QueryError");
+  expect(error.message).toBe("LakesORM: query failed: a row with the same value already exists on users (constraint users_email_key): the column must be unique.");
+  expect(error.message).not.toContain("john@doe.com");
+  expect(error).toMatchObject({ sql: "INSERT INTO users (email) VALUES ($1)", code: "23505", constraint: "users_email_key", table: "users" });
+  expect(error.detail).toContain("john@doe.com");   // there for the developer, not in the message
+  expect(error.cause).toBe(cause);
+});
+
+test("common PostgreSQL errors get a message that says what to do", () => {
+  const message = (code: string, text: string, extra = {}) => (toLakesOrmError(pgError(code, text, extra)) as Error).message;
+
+  expect(message("42P01", 'relation "users" does not exist')).toBe('LakesORM: query failed: relation "users" does not exist: create the table first (bun lakes migrate -u).');
+  expect(message("42703", 'column "nickname" does not exist')).toContain("the model's interface and the table's columns differ");
+  expect(message("23502", "null value", { column: "email", table: "users" })).toContain("column email cannot be null on users");
+  expect(message("23503", "fk", { table: "orders", constraint: "orders_user_id_fkey" })).toContain("points to a row that does not exist");
+  expect(message("XX000", "something unusual")).toBe("LakesORM: query failed: something unusual.");
+  expect(message("22P02", "invalid input syntax for type integer", { hint: "Use a number." })).toContain("Hint: Use a number.");
+});
+
+test("a connection failure becomes a ConnectionError naming the server, never the password", () => {
+  const refused = Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:5432"), { code: "ECONNREFUSED" });
+  const error = toLakesOrmError(refused, { connectionString: "postgres://app:s3cret@db.example:5433/shop" }) as ConnectionError;
+
+  expect(error).toBeInstanceOf(ConnectionError);
+  expect(error.code).toBe("ECONNREFUSED");
+  expect(error.message).toBe("LakesORM: could not connect to PostgreSQL at db.example:5433/shop: connect ECONNREFUSED 127.0.0.1:5432. Check DATABASE_URL and that the server is running");
+  expect(error.message).not.toContain("s3cret");
+  expect(error.message).not.toContain("app:");
+
+  const auth = toLakesOrmError(pgError("28P01", 'password authentication failed for user "app"')) as ConnectionError;
+  expect(auth).toBeInstanceOf(ConnectionError);
+  expect(auth.message).toContain("the user name or password is wrong");
+  expect((toLakesOrmError(pgError("3D000", "database does not exist")) as Error).message).toContain("the database does not exist");
+});
+
+test("an application's own error, and a LakesOrmError, are passed through unchanged", () => {
+  const own = new Error("payment refused");
+  const lakes = new LakesOrmError("already explained");
+  expect(toLakesOrmError(own)).toBe(own);
+  expect(toLakesOrmError(lakes)).toBe(lakes);
+  expect(toLakesOrmError("a string")).toBe("a string");
+  expect(lakes.message).toBe("LakesORM: already explained");
+});
+
+// --- where the ORM sends queries --------------------------------------------------------------
+
+test("a model query, a write builder, a delete and DB.rawQuery() all fail with a QueryError carrying their SQL", async () => {
+  const error = pgError("42P01", 'relation "users" does not exist');
+  const users = DB.table<User>("users");
+
+  const select = users.where("email", "a@b.c");
+  (select as any).lakesOrm = failing(error);
+  await expect(select.get()).rejects.toMatchObject({ name: "QueryError", code: "42P01", sql: "SELECT * FROM users WHERE email = $1" });
+
+  const insert = users.createQuery().values({ email: "a@b.c" });
+  (insert as any).lakesOrm = failing(error);
+  await expect(insert.execute()).rejects.toBeInstanceOf(QueryError);
+
+  const remove = users.deleteQuery().where("email", "a@b.c");
+  (remove as any).lakesOrm = failing(error);
+  await expect(remove.execute()).rejects.toMatchObject({ sql: "DELETE FROM users WHERE email = $1" });
+
+  const pools = connections as unknown as Map<string | undefined, unknown>;
+  const key = process.env.DATABASE_URL;
+  const saved = pools.get(key);
+  pools.set(key, { ending: false, query: async () => { throw error; } });
+  try {
+    await expect(DB.rawQuery("SELECT * FROM users")).rejects.toMatchObject({ name: "QueryError", sql: "SELECT * FROM users" });
+  } finally {
+    if (saved) pools.set(key, saved); else pools.delete(key);
+  }
+});
+
+test("an unsupported DB_DRIVER fails at the first query with a ConfigurationError, not at import", async () => {
+  process.env.DB_DRIVER = "mysql";
+  const users = DB.table<User>("users");                 // no error yet
+
+  await expect(users.where("email", "a@b.c").get()).rejects.toThrow(
+    "LakesORM: DB_DRIVER 'mysql' is not supported; LakesORM runs on PostgreSQL",
+  );
+  await expect(users.where("email", "a@b.c").get()).rejects.toBeInstanceOf(ConfigurationError);
+});
+
+test("without DATABASE_URL, the first query says so instead of trying localhost", async () => {
+  const saved = { url: process.env.DATABASE_URL, host: process.env.PGHOST, db: process.env.PGDATABASE };
+  delete process.env.DATABASE_URL; delete process.env.PGHOST; delete process.env.PGDATABASE;
+  const pools = connections as unknown as Map<string | undefined, unknown>;
+  const registered = pools.get(undefined);
+  pools.delete(undefined);
+  try {
+    await expect(DB.table<User>("users").where("email", "a@b.c").get()).rejects.toThrow("LakesORM: DATABASE_URL is not set");
+  } finally {
+    if (registered) pools.set(undefined, registered);
+    if (saved.url !== undefined) process.env.DATABASE_URL = saved.url;
+    if (saved.host !== undefined) process.env.PGHOST = saved.host;
+    if (saved.db !== undefined) process.env.PGDATABASE = saved.db;
+  }
+});
+
+test("in a TransactionBuilder, a query PostgreSQL rejects comes back as a QueryError and the transaction rolls back", async () => {
+  const statements: string[] = [];
+  const client = {
+    query: async (sql: string) => {
+      statements.push(sql);
+      if (sql.startsWith("INSERT")) throw pgError("23505", "duplicate key", { constraint: "users_email_key" });
+      return { rows: [] };
+    },
+    release: () => {},
+  };
+  const tx = withPool({ connect: async () => client }, () => new TransactionBuilder());
+  await tx.begin();
+  tx.addOperation(async (c) => { await c.query("INSERT INTO users (email) VALUES ($1)", ["a@b.c"]); });
+
+  await expect(tx.commit()).rejects.toMatchObject({ name: "QueryError", code: "23505", sql: "INSERT INTO users (email) VALUES ($1)" });
+  expect(statements).toEqual(["BEGIN", "INSERT INTO users (email) VALUES ($1)", "ROLLBACK"]);
+});
+
+test("waiting longer than CONNECTION_WAIT_TIME for a connection is a ConnectionError that says what to raise", async () => {
+  const busy = { connect: async () => { throw new Error("timeout exceeded when trying to connect"); } };
+  const tx = withPool(busy, () => new TransactionBuilder());
+  const error = await tx.begin().catch((e: unknown) => e);
+  expect(error).toBeInstanceOf(ConnectionError);
+  expect((error as Error).message).toContain("was free within the wait time");
+  expect((error as Error).message).toContain("Raise CONNECTION_LIMIT or CONNECTION_WAIT_TIME");
+});
+
+test("a failure to take a client from the pool is a ConnectionError", async () => {
+  const refused = { connect: async () => { throw Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:5432"), { code: "ECONNREFUSED" }); } };
+  const tx = withPool(refused, () => new TransactionBuilder());
+  await expect(tx.begin()).rejects.toBeInstanceOf(ConnectionError);
+});
+
+// --- errors the ORM raises itself -------------------------------------------------------------
+
+test("the ORM's own errors are LakesOrmErrors", async () => {
+  expect(() => DB.table<User>("users").deleteQuery().build()).toThrow(LakesOrmError);
+  expect(() => new CryptoAes256C("key").decrypt("not encrypted")).toThrow(LakesOrmError);
+  await expect(DB.commit()).rejects.toBeInstanceOf(LakesOrmError);
+});
+
+test("deleting a table that is not in database.json is an error, not a silent success", async () => {
+  const files: any = Object.create(LakesFilesService.prototype);
+  files.getDatabaseTable = async () => null;
+
+  await expect(files.deleteTableFiles("ghosts")).rejects.toThrow("LakesORM: no table named ghosts in database.json");
+});
+
+test("the container names a class that was never registered", () => {
+  class NotRegistered {}
+  expect(() => new Container().get(NotRegistered)).toThrow("LakesORM: NotRegistered is not registered in the container");
+});
+
+// --- what the CLI prints ----------------------------------------------------------------------
+
+test("the CLI prints a LakesORM error as its message, with the SQL and the cause; anything else in full", () => {
+  const query = toLakesOrmError(pgError("42P01", 'relation "users" does not exist'), { sql: "SELECT *\n  FROM users" });
+  expect(describeFailure(query)).toBe(
+    'LakesORM: query failed: relation "users" does not exist: create the table first (bun lakes migrate -u).\n  SQL: SELECT * FROM users',
+  );
+
+  const wrapped = new LakesOrmError("migration widgets failed and was rolled back: boom", { cause: new Error("boom") });
+  expect(describeFailure(wrapped)).toBe("LakesORM: migration widgets failed and was rolled back: boom");
+
+  const withCause = new LakesOrmError("could not write file.ts", { cause: new Error("EACCES: permission denied") });
+  expect(describeFailure(withCause)).toBe("LakesORM: could not write file.ts\n  caused by: EACCES: permission denied");
+
+  const unexpected = new TypeError("x is undefined");
+  expect(describeFailure(unexpected)).toContain("TypeError: x is undefined");
+});

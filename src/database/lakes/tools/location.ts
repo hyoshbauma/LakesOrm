@@ -11,8 +11,7 @@ export const lakesTablePath = `${lakesPath}/tables`;
 
 export const lakesTableMigrationPath = `${lakesPath}`;
 
-export const lakesMigrationsPath = `migration`;
-
-export const lakesTableSchemaPath = `./lakes/tables`;
-
 export const schemaPath = lakesInterfacesPath +'/schema.ts'
+
+// the project's environment file, where `lakes key -g` writes APP_KEY
+export const envPath = './.env';
