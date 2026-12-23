@@ -5,6 +5,8 @@ export type LakesPoolWaitTime = number | 'infinite';
 export interface LakesPoolSettings {
   /** DATABASE_URL. */
   connectionString: string;
+  /** DB_DRIVER: the driver the pool is for (pgsql, mysql ...). */
+  driver: string;
   /** How many connections are kept open at most: CONNECTION_LIMIT, 10 when it is not set. */
   size: number;
   /**

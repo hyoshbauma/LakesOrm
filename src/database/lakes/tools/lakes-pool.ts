@@ -1,6 +1,8 @@
-// lakes-pool.service.ts
+// lakes-pool.ts
 import { Pool, type PoolClient, type QueryResult } from 'pg';
 import { ConfigurationError } from './lakes-error';
+import { warnOnce } from './lakes-logger';
+import { connections } from './connection';
 import type { LakesPoolSettings, LakesPoolStats, LakesPoolWaitTime } from '../interfaces/pool';
 
 /** The pg Pool calls a LakesPool uses; a pg Pool, or a fake one in tests. */
@@ -37,6 +39,73 @@ export class LakesPool {
     readonly settings?: LakesPoolSettings,
   ) {}
 
+  /** The error of a missing DATABASE_URL (without it, pg would quietly try localhost:5432). */
+  static readonly MISSING_URL = "LakesORM: DATABASE_URL is not set. Add it to the project's .env, for example "
+    + "DATABASE_URL=postgres://user:password@localhost:5432/my_database";
+
+  /** The error of a missing DB_DRIVER. */
+  static readonly MISSING_DRIVER = "LakesORM: DB_DRIVER is not set. Add it to the project's .env: DB_DRIVER=pgsql";
+
+  /**
+   * DB_DRIVER from .env ('' when it is not set). DB_CONNECTION, its name up to 0.2.10, is still read,
+   * with a warning to rename it.
+   */
+  static driver(): string {
+    const driver = process.env.DB_DRIVER;
+    if (driver) return driver;
+
+    const legacy = process.env.DB_CONNECTION;
+    if (legacy) {
+      warnOnce("LakesORM: DB_CONNECTION is now called DB_DRIVER: rename it in the project's .env (DB_DRIVER=pgsql)");
+      return legacy;
+    }
+
+    return '';
+  }
+
+  /**
+   * The settings of the pool of DATABASE_URL, for the driver of DB_DRIVER: those of the open pool,
+   * or the ones it gets when the first query opens it. Like DB.pool().settings, but no pool is
+   * opened, so it works with every driver.
+   *
+   *   LakesPool.settings();   // { connectionString, driver: 'pgsql', size: 10, waitTime: 'infinite', ... }
+   */
+  static settings(): LakesPoolSettings {
+    const { connectionString, driver } = LakesPool.environment();
+    const pool = connections.get(connectionString);
+
+    if (pool && !pool.ending && pool.settings) return pool.settings;
+    return LakesPool.settingsFor(connectionString, driver);
+  }
+
+  /**
+   * What the pool of DATABASE_URL is doing now. Like DB.pool().stats(), but no pool is opened, so it
+   * works with every driver: before the first query (or with a driver that has no pool open) every
+   * count is 0.
+   *
+   *   LakesPool.stats();   // { size: 10, waitTime: 'infinite', open: 3, idle: 2, waiting: 0 }
+   */
+  static stats(): LakesPoolStats {
+    const { connectionString, driver } = LakesPool.environment();
+    const pool = connections.get(connectionString);
+
+    if (pool && !pool.ending) return pool.stats();
+
+    const { size, waitTime } = LakesPool.settingsFor(connectionString, driver);
+    return { size, waitTime, open: 0, idle: 0, waiting: 0 };
+  }
+
+  // DATABASE_URL and DB_DRIVER from .env; a ConfigurationError when one is missing
+  private static environment(): { connectionString: string; driver: string } {
+    const connectionString = process.env.DATABASE_URL;
+    if (!connectionString) throw new ConfigurationError(LakesPool.MISSING_URL);
+
+    const driver = LakesPool.driver();
+    if (!driver) throw new ConfigurationError(LakesPool.MISSING_DRIVER);
+
+    return { connectionString, driver };
+  }
+
   /** A new pool for `connectionString`, with the settings of .env. */
   static open(connectionString: string, driver: string = 'pgsql'): LakesPool {
     LakesPool.checkUrl(connectionString);
@@ -72,6 +141,7 @@ export class LakesPool {
   static settingsFor(connectionString: string, driver: string = 'pgsql'): LakesPoolSettings {
     return {
       connectionString,
+      driver,
       size: LakesPool.size(),
       waitTime: LakesPool.waitTime(driver),
       stayOpen: true,
