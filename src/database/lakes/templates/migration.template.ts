@@ -1,15 +1,15 @@
 
 
 import type { TableSchema } from "../interfaces/structure";
-import { lakesTableMigrationPath } from "../tools/location";
+import { lakesTableMigrationPath } from "../tools/files-location";
 import { Injectable } from "../../../../container";
 import { ToolLakesService } from "../tools/tools.service";
-import { LakesOrmError } from "../errors";
-import { lakesLogger } from "../logger";
+import { LakesError } from "../tools/lakes-error";
+import { lakesLogger } from "../tools/lakes-logger";
 
 
 @Injectable()
-export class MigrationTemplateService {
+export class MigrationTemplate {
 
   constructor(protected toolServices : ToolLakesService){}
 
@@ -64,7 +64,7 @@ export class Migration implements AbstractMigration<${tableClass}> {
     try {
       await Bun.write(tableMigrationPath, content);
     } catch (error) {
-      throw new LakesOrmError(`could not write ${tableMigrationPath}: ${(error as Error).message}`, { cause: error });
+      throw new LakesError(`could not write ${tableMigrationPath}: ${(error as Error).message}`, { cause: error });
     }
 
     lakesLogger().info(` - table ${tableClass} Migration file created successfully!`);

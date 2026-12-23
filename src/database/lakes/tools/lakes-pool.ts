@@ -1,43 +1,7 @@
-// lakes-pool.ts
+// lakes-pool.service.ts
 import { Pool, type PoolClient, type QueryResult } from 'pg';
-import { ConfigurationError } from '../errors';
-
-/** How long a query waits for a connection, in seconds, or without a limit. */
-export type LakesPoolWaitTime = number | 'infinite';
-
-/** How a LakesPool runs its connections. */
-export interface LakesPoolSettings {
-  /** DATABASE_URL. */
-  connectionString: string;
-  /** How many connections are kept open at most: CONNECTION_LIMIT, 10 when it is not set. */
-  size: number;
-  /**
-   * How long a query waits for a connection (one of the `size` to be free, or the server to accept
-   * a new one) before it fails with a ConnectionError, in seconds: CONNECTION_WAIT_TIME for pgsql
-   * ('infinite' when it is not set); 10 seconds for mysql.
-   */
-  waitTime: LakesPoolWaitTime;
-  /** Idle connections stay open for the next query instead of being closed after a while. */
-  stayOpen: boolean;
-  /** TCP keep-alive on every connection, so the network does not drop an idle one on the way. */
-  keepAlive: boolean;
-  /** The open connections do not keep a script running once its work is done. */
-  exitWhenIdle: boolean;
-}
-
-/** What a pool is doing now. */
-export interface LakesPoolStats {
-  /** How many connections it keeps open at most. */
-  size: number;
-  /** How long a query waits for a connection. */
-  waitTime: LakesPoolWaitTime;
-  /** Connections open now, busy or idle. */
-  open: number;
-  /** Open connections waiting for a query. */
-  idle: number;
-  /** Queries waiting for a connection because all of them are busy. */
-  waiting: number;
-}
+import { ConfigurationError } from './lakes-error';
+import type { LakesPoolSettings, LakesPoolStats, LakesPoolWaitTime } from '../interfaces/pool';
 
 /** The pg Pool calls a LakesPool uses; a pg Pool, or a fake one in tests. */
 export type PgPool = Pick<Pool, 'query' | 'connect' | 'end'> & Partial<Pick<Pool, 'ending' | 'totalCount' | 'idleCount' | 'waitingCount'>>;
@@ -75,6 +39,7 @@ export class LakesPool {
 
   /** A new pool for `connectionString`, with the settings of .env. */
   static open(connectionString: string, driver: string = 'pgsql'): LakesPool {
+    LakesPool.checkUrl(connectionString);
     const settings = LakesPool.settingsFor(connectionString, driver);
 
     return new LakesPool(new Pool({
@@ -87,6 +52,20 @@ export class LakesPool {
       keepAlive: settings.keepAlive,
       allowExitOnIdle: settings.exitWhenIdle,
     }), settings);
+  }
+
+  // a postgres:// URL that can't be parsed would be a TypeError at the first query; the message leaves the URL
+  // out, since it holds the password
+  private static checkUrl(connectionString: string): void {
+    if (!/^postgres(ql)?:\/\//i.test(connectionString)) return;
+    try {
+      new URL(connectionString);
+    } catch {
+      throw new ConfigurationError(
+        "LakesORM: DATABASE_URL is not a valid URL: percent-encode the special characters of the user name and password "
+        + "(# as %23, / as %2F, @ as %40, : as %3A)"
+      );
+    }
   }
 
   /** The settings a pool for `connectionString` gets from .env. */
@@ -106,6 +85,9 @@ export class LakesPool {
    * from .env: 'infinite', or a number of seconds above 0 (30, 2.5); 'infinite' when it is not set.
    * For mysql, always 10. Anything else in CONNECTION_WAIT_TIME is a ConfigurationError.
    */
+  /** The longest CONNECTION_WAIT_TIME, in seconds: the longest timer JavaScript runs (2^31 - 1 ms, about 24.8 days). */
+  static readonly MAX_WAIT_TIME = 2_147_483.647;
+
   static waitTime(driver: string = 'pgsql'): LakesPoolWaitTime {
     const fallback = LakesPool.DEFAULT_WAIT_TIME[driver] ?? LakesPool.DEFAULT_WAIT_TIME.pgsql!;
     if (!LakesPool.WAIT_TIME_DRIVERS.includes(driver)) return fallback;
@@ -120,6 +102,13 @@ export class LakesPool {
       throw new ConfigurationError(
         `LakesORM: CONNECTION_WAIT_TIME must be 'infinite' or a number of seconds above 0 (it is '${setting}'); `
         + `remove it from .env to wait without a limit`
+      );
+    }
+    // a timer longer than 2^31 - 1 ms fires at once: every connection would time out
+    if (waitTime > LakesPool.MAX_WAIT_TIME) {
+      throw new ConfigurationError(
+        `LakesORM: CONNECTION_WAIT_TIME can be at most ${LakesPool.MAX_WAIT_TIME} seconds (it is '${setting}'); `
+        + `use 'infinite' to wait without a limit`
       );
     }
 

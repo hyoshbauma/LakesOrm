@@ -1,8 +1,8 @@
 import type { BuiltQuery, ColumnType, IndexDefinition } from "../interfaces/structure";
 import type { DatabaseSchema } from "@lakes/interfaces/schema";
 import type { ColumnNames, DataType, defaultFn, foreignKeyAction } from "../types/type-db";
-import { Database } from "./database";
-import { LakesOrmError } from "../errors";
+import { Database } from "../tools/database";
+import { LakesError } from "../tools/lakes-error";
 
 // Create builder with type-safe column values
 export class CreateTableBuilder<T extends object, S extends object = DatabaseSchema> extends Database{
@@ -67,10 +67,6 @@ export class CreateTableBuilder<T extends object, S extends object = DatabaseSch
     dependsOn: ColumnNames<T>[],
     expression: string
   ): this {
-    if (!this.tableName) {
-      throw new LakesOrmError("Table must be created before adding columns.");
-    }
-
     this.columns.push({
         name,
         type,
@@ -94,7 +90,7 @@ export class CreateTableBuilder<T extends object, S extends object = DatabaseSch
 
   build(): BuiltQuery {
     if (this.columns.length === 0) {
-      throw new LakesOrmError(`Cannot generate CREATE TABLE for '${this.tableName}' without columns.`);
+      throw new LakesError(`Cannot generate CREATE TABLE for '${this.tableName}' without columns.`);
     }
 
     const columnDefs = this.columns.map(col => {
@@ -109,7 +105,7 @@ export class CreateTableBuilder<T extends object, S extends object = DatabaseSch
       // Foreign Key Constraint
       // References for the Foreign key
       if(col.references !== undefined ) {
-        let sql: string = ` REFERENCES ${col.references.table}s (${col.references.column})`
+        let sql: string = ` REFERENCES ${this.sqlName(col.references.table, 'table')}s ("${this.sqlName(col.references.column)}")`
         if (col.references.onDelete) sql += ` ON DELETE ${col.references.onDelete}`;
         if (col.references.onUpdate) sql += ` ON UPDATE ${col.references.onUpdate}`;
         parts.push(sql)
@@ -150,7 +146,7 @@ export class DeleteTableBuilder<T extends object, S extends object = DatabaseSch
 
   constructor(table: string) {
     super();
-    this.tableName = table;
+    this.tableName = this.sqlName(table, 'table');
   }
 
   build(): BuiltQuery {
@@ -197,7 +193,7 @@ export class AlterTableBuilder<T extends object, S extends object = DatabaseSche
       if (col.defaultValue !== undefined) parts.push(`DEFAULT ${col.defaultValue}`);
       // references
       if(col.references !== undefined ) {
-        let sql: string = ` REFERENCES ${col.references.table}s (${col.references.column})`
+        let sql: string = ` REFERENCES ${this.sqlName(col.references.table, 'table')}s ("${this.sqlName(col.references.column)}")`
         if (col.references.onDelete) sql += ` ON DELETE ${col.references.onDelete}`;
         if (col.references.onUpdate) sql += ` ON UPDATE ${col.references.onUpdate}`;
         parts.push (sql)

@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
-import { LakesPool } from "../src/database/lakes/builder/lakes-pool";
-import { connections } from "../src/database/lakes/builder/connection";
+import { LakesPool } from "../src/database/lakes/tools/lakes-pool";
+import { connections } from "../src/database/lakes/tools/connection";
 import { DB } from "../src/database/lakes/models/table";
 
 process.env.DB_DRIVER = "pgsql";
@@ -154,4 +154,18 @@ test("DB.pool() is the shared pool of DATABASE_URL", () => {
   } finally {
     if (saved) connections.set(key, saved); else connections.delete(key);
   }
+});
+
+test("CONNECTION_WAIT_TIME above the longest timer (about 24.8 days) is a ConfigurationError, not a 1 ms timeout", () => {
+  process.env.CONNECTION_WAIT_TIME = "99999999";
+  expect(() => LakesPool.waitTime("pgsql")).toThrow("use 'infinite' to wait without a limit");
+
+  process.env.CONNECTION_WAIT_TIME = String(LakesPool.MAX_WAIT_TIME);
+  expect(LakesPool.waitTime("pgsql")).toBe(LakesPool.MAX_WAIT_TIME);
+});
+
+test("a DATABASE_URL that is not a valid URL is a ConfigurationError that doesn't print the password", () => {
+  const error = (() => { try { LakesPool.open("postgres://admin:S3cr#t/pw@db.example/app"); } catch (e) { return e as Error; } })();
+  expect(error?.message).toContain("DATABASE_URL is not a valid URL");
+  expect(error?.message).not.toContain("S3cr");
 });

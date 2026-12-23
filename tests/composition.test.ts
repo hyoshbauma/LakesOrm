@@ -1,13 +1,14 @@
 import { afterEach, expect, test } from "bun:test";
-import { ConnectionRegistry, DatabaseConnection, connections } from "../src/database/lakes/builder/connection";
-import { RowMapper } from "../src/database/lakes/builder/row-mapper";
-import { Hydrator } from "../src/database/lakes/builder/hydrator";
-import { ColumnEncryption, KeyRing } from "../src/database/lakes/tools/column-encryption";
-import { NamingStrategy } from "../src/database/lakes/tools/naming";
-import { Database } from "../src/database/lakes/builder/database";
+import { ConnectionRegistry, DatabaseConnection, connections } from "../src/database/lakes/tools/connection";
+import { RowMapper } from "../src/database/lakes/hydrator/row-mapper";
+import { Hydrator } from "../src/database/lakes/hydrator/hydrator";
+import { LakesCrypto } from "../src/database/lakes/tools/lakes-crypto";
+import { LakesNamingStrategy } from "../src/database/lakes/tools/lakes-naming";
+import { Database } from "../src/database/lakes/tools/database";
 import { TransactionBuilder } from "../src/database/lakes/builder/query-transaction";
 import { DB } from "../src/database/lakes/models/table";
-import { ConsoleLogger, lakesLogger, setLakesLogger, type LakesLogger } from "../src/database/lakes/logger";
+import { ConsoleLogger, lakesLogger, setLakesLogger } from "../src/database/lakes/tools/lakes-logger";
+import type { LakesLogger } from "../src/database/lakes/interfaces/logger";
 
 process.env.DB_DRIVER = "pgsql";
 const KEY = Buffer.alloc(32, 7).toString("base64");
@@ -29,8 +30,8 @@ function fakePool() {
   return { ending: false, ended: 0, async end() { this.ended++; this.ending = true; } };
 }
 
-test("NamingStrategy turns camelCase into snake_case and back", () => {
-  const names = new NamingStrategy();
+test("LakesNamingStrategy turns camelCase into snake_case and back", () => {
+  const names = new LakesNamingStrategy();
   expect(names.toSnake("firstName")).toBe("first_name");
   expect(names.toSnake("first_name")).toBe("first_name");
   expect(names.toCamel("order_item_id")).toBe("orderItemId");
@@ -38,7 +39,7 @@ test("NamingStrategy turns camelCase into snake_case and back", () => {
 
 test("RowMapper writes snake_case with encrypted columns, and reads them back", () => {
   process.env.APP_KEY = KEY;
-  const mapper = new RowMapper({ values: ["phone"], ids: ["user_id"] }, new ColumnEncryption());
+  const mapper = new RowMapper({ values: ["phone"], ids: ["user_id"] });
 
   const stored = mapper.toDatabase({ firstName: "Jane", phone: "0812", userId: 7 });
   expect(stored.first_name).toBe("Jane");
@@ -49,13 +50,12 @@ test("RowMapper writes snake_case with encrypted columns, and reads them back", 
   expect(mapper.fromDatabaseList([{ meta: { created_by: 1 } }])).toEqual([{ meta: { createdBy: 1 } }]);
 });
 
-test("the Hydrator is made of a NamingStrategy, a ColumnEncryption and a RowMapper", () => {
+test("the Hydrator is made of a LakesNamingStrategy and a RowMapper", () => {
   process.env.APP_KEY = KEY;
   let encrypted = { values: [] as string[], ids: [] as string[] };
   const hydrator = new Hydrator(() => encrypted);
 
-  expect(hydrator.naming).toBeInstanceOf(NamingStrategy);
-  expect(hydrator.encryption).toBeInstanceOf(ColumnEncryption);
+  expect(hydrator.naming).toBeInstanceOf(LakesNamingStrategy);
   expect(hydrator.rows).toBeInstanceOf(RowMapper);
   expect(hydrator.column("firstName")).toBe("first_name");
 
@@ -68,10 +68,18 @@ test("the Hydrator is made of a NamingStrategy, a ColumnEncryption and a RowMapp
   expect(hydrator.hydrateAll([{ created_by: 1 }])).toEqual([{ createdBy: 1 }]);
 });
 
-test("KeyRing derives each key once", () => {
-  const keys = new KeyRing();
-  expect(keys.cipherFor(KEY)).toBe(keys.cipherFor(KEY));
-  expect(keys.cipherFor(KEY)).not.toBe(keys.cipherFor(Buffer.alloc(32, 9).toString("base64")));
+test("LakesCrypto derives each APP_KEY once, and fromEnv() uses the APP_KEY of the environment", () => {
+  const other = Buffer.alloc(32, 9).toString("base64");
+  expect(LakesCrypto.forKey(KEY)).toBe(LakesCrypto.forKey(KEY));
+  expect(LakesCrypto.forKey(KEY)).not.toBe(LakesCrypto.forKey(other));
+
+  process.env.APP_KEY = KEY;
+  expect(LakesCrypto.fromEnv()).toBe(LakesCrypto.forKey(KEY));
+  expect(LakesCrypto.decryptColumn(LakesCrypto.encryptColumn("0812"))).toBe("0812");
+  expect(LakesCrypto.decryptId(LakesCrypto.encryptId(7))).toBe("7");
+  expect(LakesCrypto.encryptId(7)).toBe(LakesCrypto.encryptId(7));
+  expect(LakesCrypto.encryptColumn(null as unknown as string)).toBeNull();
+  expect(LakesCrypto.decryptId(42)).toBe(42);
 });
 
 test("ConnectionRegistry keeps one pool per connection string and closeAll() ends them", async () => {
@@ -160,4 +168,27 @@ test("setLakesLogger(null) silences the library", () => {
   setLakesLogger(null);
   expect(() => lakesLogger().info("nothing")).not.toThrow();
   expect(lakesLogger()).not.toBeInstanceOf(ConsoleLogger);
+});
+
+test("RowMapper leaves Buffers (bytea) as they are, and doesn't decrypt a key inside a JSON value", () => {
+  process.env.APP_KEY = KEY;
+  const mapper = new RowMapper({ values: ["phone"], ids: [] });
+  const blob = Buffer.from("ab");
+
+  const row = mapper.fromDatabase({ data_blob: blob, settings: { phone: "visible" } }) as { dataBlob: unknown; settings: unknown };
+  expect(Buffer.isBuffer(row.dataBlob)).toBe(true);
+  expect(row.settings).toEqual({ phone: "visible" });
+});
+
+test("a plain uuid in an encrypted id column (the id of a joined table) is left as it is", () => {
+  process.env.APP_KEY = KEY;
+  const uuid = "3b241101-e2bb-4255-8caf-4136c566a962";
+  expect(new RowMapper({ values: [], ids: ["id"] }).fromDatabase({ id: uuid })).toEqual({ id: uuid });
+});
+
+test("an encrypted column takes a string: another value is a LakesError that says to convert it", () => {
+  process.env.APP_KEY = KEY;
+  const mapper = new RowMapper({ values: ["phone"], ids: [] });
+  expect(() => mapper.toDatabase({ phone: 42 })).toThrow("an encrypted column takes a string, not a number");
+  expect(() => mapper.toDatabase({ phone: new Date() })).toThrow("not a Date");
 });

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { DB } from "../src/database/lakes/models/table";
-import { connections } from "../src/database/lakes/builder/connection";
+import { connections } from "../src/database/lakes/tools/connection";
 
 process.env.DB_DRIVER = "pgsql";
 
@@ -314,4 +314,55 @@ test("two requests served at once: only the one that called DB.beginTransaction(
     "client: INSERT INTO a DEFAULT VALUES",
     "client: COMMIT",
   ]);
+});
+
+test("DB.commit() inside a DB.transaction() nested in DB.beginTransaction() is refused; the outer transaction stays open", async () => {
+  await DB.beginTransaction();
+  await expect(DB.transaction(async () => {
+    await DB.rawQuery("INSERT 1");
+    await DB.commit();
+  })).rejects.toThrow("inside a DB.transaction() callback");
+  await DB.rollBack();
+
+  expect(log).toEqual([
+    "client: BEGIN",
+    "client: SAVEPOINT lakes_savepoint_1",
+    "client: INSERT 1",
+    "client: ROLLBACK TO SAVEPOINT lakes_savepoint_1",
+    "client: ROLLBACK",
+  ]);
+  expect(released).toHaveLength(1);
+});
+
+test("a DB.beginTransaction() made inside a DB.transaction() callback can still be committed there", async () => {
+  await DB.transaction(async () => {
+    await DB.beginTransaction();
+    await DB.rawQuery("INSERT 2");
+    await DB.commit();
+  });
+
+  expect(log).toEqual([
+    "client: BEGIN",
+    "client: SAVEPOINT lakes_savepoint_1",
+    "client: INSERT 2",
+    "client: RELEASE SAVEPOINT lakes_savepoint_1",
+    "client: COMMIT",
+  ]);
+});
+
+test("a COMMIT that fails is a QueryError with its SQLSTATE, so the application can retry on 40001", async () => {
+  const { QueryError } = await import("../src/database/lakes/tools/lakes-error");
+  const serialization = Object.assign(new Error("could not serialize access due to concurrent update"), { code: "40001", severity: "ERROR" });
+  pools.set(key, {
+    ending: false,
+    query: record("pool"),
+    connect: async () => ({
+      query: async (sql: string) => { if (sql === "COMMIT") throw serialization; return { rows: [], rowCount: 0 }; },
+      release: (destroy?: unknown) => { released.push(destroy); },
+    }),
+  });
+
+  const error = await DB.transaction(async () => { await DB.rawQuery("UPDATE accounts SET credit = 0"); }).catch((e: unknown) => e);
+  expect(error).toBeInstanceOf(QueryError);
+  expect((error as { code?: string }).code).toBe("40001");
 });

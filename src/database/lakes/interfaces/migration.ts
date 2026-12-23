@@ -27,3 +27,9 @@ export interface MigrationResult {
   duration: number;
   error?: string;
 }
+
+export interface MigrationPath { 
+    path : string,
+    referencesPath: string
+    
+}

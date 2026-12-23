@@ -2,9 +2,9 @@
 import type { BuiltQuery, WhereCondition } from "../interfaces/structure";
 import type { DatabaseSchema } from "../interfaces/schema";
 import type { ColumnNames, JSONValue, Operator, QualifiedColumn, QualifiedType, Selected, SelectedTypes, ValueOperator } from "../types/type-db";
-import { Database } from "./database";
+import { Database } from "../tools/database";
 import { ColumnRef, type UpdateValues } from "./column-ref";
-import { LakesOrmError } from "../errors";
+import { LakesError } from "../tools/lakes-error";
 
 // The main query builder class
 // T is the current table type, S is the full schema
@@ -27,7 +27,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
 
   constructor(table: string, encryptedColumns: string[]  = []) {
     super()
-    this.tableName = this.camelToSnakeCase(table);
+    this.tableName = this.sqlName(table, 'table');
     this.encryptedColumns = encryptedColumns.map( columnKey => this.camelToSnakeCase(columnKey));
   }
 
@@ -36,6 +36,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
   // a column can carry its table, as a join needs for the columns both tables have: 'orders.id'
   // the query's type keeps the selected columns' types, in order: select('id', 'email') -> [number, string]
   select<const K extends QualifiedColumn<T>[]>(...columns: K): this & Selected<SelectedTypes<T, K>> {
+    columns.forEach((column) => this.sqlName(column));
     this.selectedColumns.push(...columns);
     return this as this & Selected<SelectedTypes<T, K>>;
   }
@@ -63,15 +64,16 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
   ): this {
     // two arguments: an equality, unless the second one is IS NULL / IS NOT NULL (whereNull uses that)
     const isNullCheck = operatorOrValue === 'IS NULL' || operatorOrValue === 'IS NOT NULL';
-    const operator = (rest.length === 0 && !isNullCheck ? '=' : operatorOrValue) as Operator;
-    const value = (rest.length === 0 ? (isNullCheck ? undefined : operatorOrValue) : rest[0]) as QualifiedType<T, K>;
+    const requested = (rest.length === 0 && !isNullCheck ? '=' : operatorOrValue) as string;
+    const value = rest.length === 0 ? (isNullCheck ? undefined : operatorOrValue) : rest[0];
+
+    // checked: the column name and the operator go into the SQL, the value goes in params
+    const condition = this.whereCondition(column, requested, value);
 
     // the placeholder this condition will use
     this.whereParams.push(this.params.length + 1);
-    this.whereConditions.push({ column, operator, value });
-    if (operator !== 'IS NULL' && operator !== 'IS NOT NULL') {
-      this.params.push(this.idParam(column, value, operator));
-    }
+    this.whereConditions.push({ column: condition.column, operator: condition.operator as Operator, value });
+    if (condition.hasParam) this.params.push(condition.param);
     return this;
   }
 
@@ -82,12 +84,12 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
       return this;
     }
 
-    // IN ($1, $2, ...), numbered after the parameters already given
-    const placeholders = values.map((_, index) => `$${this.params.length + index + 1}`);
-    this.conditions.push(`${this.camelToSnakeCase(column)} IN (${placeholders.join(', ')})`);
+    const params = this.whereInParams(column, values);
 
-     // global params
-    this.params.push(...values.map((value) => this.idParam(column, value)));
+    // IN ($1, $2, ...), numbered after the parameters already given
+    const placeholders = params.map((_, index) => `$${this.params.length + index + 1}`);
+    this.conditions.push(`${this.sqlName(column)} IN (${placeholders.join(', ')})`);
+    this.params.push(...params);
 
     return this;
   }
@@ -97,7 +99,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
     const paramKey = `$${this.params.length+1}`;
     // Converts path like "metadata" and checks containment
     this.conditions.push(
-      `${this.camelToSnakeCase(path)} @> ${paramKey}::jsonb`
+      `${this.sqlName(path)} @> ${paramKey}::jsonb`
     );
     this.params.push(JSON.stringify(value));
     return this;
@@ -110,7 +112,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
       const op = idx === jsonPath.length - 1 ? '->>' : '->';
       this.params.push(key);
       return `${acc} ${op} $${this.params.length}::text`;
-    }, this.camelToSnakeCase(column));
+    }, this.sqlName(column));
 
     this.params.push(value);
     this.conditions.push(`${accessor} = $${this.params.length}`);
@@ -140,7 +142,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
     column: K,
     direction: 'ASC' | 'DESC' = 'ASC'
   ): this {
-    this.orderByColumns.push({ column, direction });
+    this.orderByColumns.push({ column: this.sqlName(column), direction: this.sqlDirection(direction) });
     return this;
   }
 
@@ -156,13 +158,13 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
 
   // Limit results
   limit(count: number): this {
-    this.limitValue = count;
+    this.limitValue = this.sqlCount(count, 'limit');
     return this;
   }
 
   // Offset for pagination
   offset(count: number): this {
-    this.offsetValue = count;
+    this.offsetValue = this.sqlCount(count, 'offset');
     return this;
   }
 
@@ -198,6 +200,14 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
     return [...conditions, ...this.conditions].join(' AND ');
   }
 
+  // update() and delete() without a condition would change every row of the table
+  private checkFiltered(statement: 'update' | 'delete'): void {
+    if (this.whereConditionsSql() === '') {
+      const builder = statement === 'update' ? 'updateQuery().set(...)' : 'deleteQuery()';
+      throw new LakesError(`LakesORM: ${statement}() without where() would change every row of ${this.tableName}; use ${builder}.all() if that is meant`);
+    }
+  }
+
   // the WHERE clause, with its leading space; '' without conditions
   protected whereClause(): string {
     const conditions = this.whereConditionsSql();
@@ -207,7 +217,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
 
   // the values of the WHERE placeholders
   protected whereValues(): unknown[] {
-    return this.params.filter(p => p !== undefined);
+    return [...this.params];
   }
 
   // ---------------------------------------------------------------------------
@@ -221,7 +231,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
 
   // a bare column belongs to `table`: userId -> orders.user_id
   protected qualify(column: string, table: string): string {
-    const snake = this.camelToSnakeCase(column);
+    const snake = this.sqlName(column);
 
     return snake.includes('.') ? snake : `${table}.${snake}`;
   }
@@ -230,7 +240,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
    * UPDATE the rows this query matches and return them:
    * `DB.table<User>('users').where('id', 1).update({ role: 'admin' })`.
    * Values are sent as parameters; `column('users.credit')` copies a column instead.
-   * Without where(), every row of the table is updated.
+   * Without where() it throws, rather than update every row: `updateQuery().set(...).all()` does that.
    */
   async update(values: UpdateValues<O, T>): Promise<O[]> {
     const rows = await this.runQuery<O>(this.buildUpdate(values as Record<string, unknown>));
@@ -239,8 +249,9 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
   }
 
   /** The SQL and parameters update() runs. */
-  buildUpdate(values: Record<string, unknown>): BuiltQuery {
+  buildUpdate(values: Record<string, unknown>, everyRow: boolean = false): BuiltQuery {
     const through = this.writeJoins('update');
+    if (!everyRow) this.checkFiltered('update');
     const params = [...this.whereValues()];
     const plain: Record<string, unknown> = {};
     const sets: string[] = [];
@@ -261,9 +272,10 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
     }
 
     if (sets.length === 0) {
-      throw new LakesOrmError("LakesORM: update() needs at least one column to set");
+      throw new LakesError("LakesORM: update() needs at least one column to set");
     }
-    if (this.touchesUpdatedAt && !('updatedAt' in values)) sets.push('updated_at = NOW()');
+    // updated_at is set by the database unless the values set it themselves
+    if (this.touchesUpdatedAt && values.updatedAt === undefined) sets.push('updated_at = NOW()');
 
     const conditions = [...through.conditions, ...[this.whereConditionsSql()].filter(Boolean)];
 
@@ -277,7 +289,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
   /**
    * DELETE the rows this query matches and return how many went:
    * `DB.table('sessions').where('userId', 1).delete()`.
-   * Without where(), every row of the table is deleted.
+   * Without where() it throws, rather than delete every row: `deleteQuery().all()` does that.
    */
   async delete(): Promise<number> {
     const query = this.buildDelete();
@@ -287,8 +299,9 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
   }
 
   /** The SQL and parameters delete() runs. */
-  buildDelete(): BuiltQuery {
+  buildDelete(everyRow: boolean = false): BuiltQuery {
     const through = this.writeJoins('delete');
+    if (!everyRow) this.checkFiltered('delete');
     const conditions = [...through.conditions, ...[this.whereConditionsSql()].filter(Boolean)];
 
     let sql = `DELETE FROM ${this.tableName}`;
@@ -304,11 +317,8 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
 
     // SELECT clause
     let columns = this.selectedColumns.length > 0
-      ? this.selectedColumns.join(', ')
+      ? this.selectedColumns.map((column) => this.sqlName(column)).join(', ')
       : '*';
-
-    // refactor column name in snake-case 
-    columns = this.camelToSnakeCase(columns);
 
     // with a join, pg keeps the last of several columns with the same name (id, created_at, ...):
     // list this table's columns last so its values win over the joined table's
@@ -331,7 +341,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
     if (this.orderByColumns.length > 0) {
       const orderParts = this.orderByColumns.map(
         // refactor column name in snake-case 
-        o => `${this.camelToSnakeCase(o.column)} ${o.direction}`
+        o => `${o.column} ${o.direction}`
       );
       parts.push(` ORDER BY ${orderParts.join(', ')}`);
     }
@@ -359,14 +369,6 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
   async count(): Promise<number> {
     const parts: string[] = [];
 
-    // SELECT clause
-    let columns = this.selectedColumns.length > 0
-      ? this.selectedColumns.join(', ')
-      : '*';
-
-    // refactor column name in snake-case 
-    columns = this.camelToSnakeCase(columns);
-    
     parts.push(`SELECT COUNT(*)`);
 
     // FROM clause
@@ -429,7 +431,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
     const row = await this.first();
 
     if (row == null) {
-      throw new LakesOrmError(`No query results for table [${this.tableName}]`);
+      throw new LakesError(`No query results for table [${this.tableName}]`);
     }
 
     return row;

@@ -1,8 +1,8 @@
 import type { PoolClient } from "pg";
-import { DatabaseConnection, transactionOperations } from "./connection";
-import { lakesLogger } from "../logger";
+import { DatabaseConnection, transactionOperations } from "../tools/connection";
+import { lakesLogger } from "../tools/lakes-logger";
 import type { BuiltQuery } from "../interfaces/structure";
-import { LakesOrmError, toLakesOrmError } from "../errors";
+import { LakesError, toLakesOrmError } from "../tools/lakes-error";
 
 
 /**
@@ -28,9 +28,9 @@ export class TransactionBuilder {
      *  Start the transaction
      */
     async begin(): Promise<void>{
+        // no connection is taken yet: commit() takes one and always gives it back, so code that throws
+        // between begin() and commit() leaves no connection out of the pool
         this.isTransactionActive = true;
-        // a second begin() keeps the client it already holds
-        if (!this.client) await this.getPoolClient();
     }
 
     /**
@@ -50,7 +50,7 @@ export class TransactionBuilder {
      */
     public addOperation(operation: TransactionOperation): this {
         if (!this.isTransactionActive) {
-            throw new LakesOrmError("Transaction must be started before adding operations.");
+            throw new LakesError("Transaction must be started before adding operations.");
         }
         this.steps.push({ operation });
         return this;
@@ -68,7 +68,7 @@ export class TransactionBuilder {
      */
     public savePoint(): this {
         if (!this.isTransactionActive) {
-            throw new LakesOrmError("Transaction must be started before adding a savepoint.");
+            throw new LakesError("Transaction must be started before adding a savepoint.");
         }
         this.steps.push({ savepoint: `lakes_savepoint_${++this.savepoints}` });
         return this;
@@ -111,7 +111,7 @@ export class TransactionBuilder {
             try {
                 await this.runOperation(step.operation, recorder);
             } catch (error) {
-                throw new LakesOrmError(`LakesORM: tx.build(): operation ${operations} threw without a database: ${(error as Error).message}`, { cause: error });
+                throw new LakesError(`LakesORM: tx.build(): operation ${operations} threw without a database: ${(error as Error).message}`, { cause: error });
             }
         }
 
@@ -142,18 +142,18 @@ export class TransactionBuilder {
         // set when ROLLBACK failed: the client may still be inside the transaction
         let broken = false;
 
-        // reuse the client acquired by begin()
+        // one connection for the whole transaction, given back in finally
         this.client = this.client ?? await this.getPoolClient();
         
         // 1. Start the transaction
         try {
-            await this.client.query('BEGIN');
+            await this.command('BEGIN');
             this.isTransactionActive = true;
 
             // 2. Execute all queued operations sequentially
             for (const step of this.steps) {
                 if ('savepoint' in step) {
-                    await this.client.query(`SAVEPOINT ${step.savepoint}`);
+                    await this.command(`SAVEPOINT ${step.savepoint}`);
                     lastSavepoint = step.savepoint;
                 } else {
                     // The operation must handle its own execution and potential error throwing
@@ -163,7 +163,7 @@ export class TransactionBuilder {
 
             // 3. If successful, commit the transaction
             committing = true;
-            await this.client.query('COMMIT');
+            await this.command('COMMIT');
             lakesLogger().info("Transaction successfully committed.");
             return { success: true, message: "Transaction completed." };
 
@@ -177,7 +177,7 @@ export class TransactionBuilder {
 
             if (!kept) {
                 try {
-                    await this.client.query('ROLLBACK');
+                    await this.command('ROLLBACK');
                     lakesLogger().info("Transaction successfully rolled back.");
                 } catch (rollbackError) {
                     // the client may still be inside the transaction: it is closed below, not given back
@@ -200,6 +200,11 @@ export class TransactionBuilder {
             this.steps = [];
             this.savepoints = 0;
         }
+    }
+
+    // BEGIN, COMMIT, SAVEPOINT...: sent like any query, so a failure is a QueryError or a ConnectionError
+    private async command(sql: string): Promise<void> {
+        await this.connection.sendQuery(sql, [], this.client!);
     }
 
     // only the operation's c.query() reaches the transaction: any other ORM query made inside it throws
@@ -227,8 +232,8 @@ export class TransactionBuilder {
     // undo what ran after the savepoint and COMMIT the rest; false when that fails (then ROLLBACK everything)
     private async keepUntil(savepoint: string): Promise<boolean> {
         try {
-            await this.client!.query(`ROLLBACK TO SAVEPOINT ${savepoint}`);
-            await this.client!.query('COMMIT');
+            await this.command(`ROLLBACK TO SAVEPOINT ${savepoint}`);
+            await this.command('COMMIT');
             lakesLogger().info(`Transaction rolled back to ${savepoint}; the operations before it were committed.`);
             return true;
         } catch (keepError) {

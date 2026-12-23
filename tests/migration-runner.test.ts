@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MigrationService } from "../src/database/lakes/migration.service";
 import { ormPaths } from "../src/database/path-registry";
-import { connections } from "../src/database/lakes/builder/connection";
+import { connections } from "../src/database/lakes/tools/connection";
 
 process.env.DB_DRIVER = "pgsql";
 
@@ -271,4 +271,11 @@ test("a migration file without a Migration class, or that fails to load, is name
     .rejects.toThrow("LakesORM: migration 1_no_class.ts must export a class named Migration");
   await expect(loadFrom({ "1_broken.ts": "export class Migration { up( }\n" }))
     .rejects.toThrow("LakesORM: migration 1_broken.ts could not be loaded:");
+});
+
+test("rolling back a migration whose file is missing is refused, not skipped", async () => {
+  const { outcome, log } = await runWith(builderMigration("other"), "down");
+
+  expect(outcome).toContain("migration widgets has run but its file is missing");
+  expect(log.some((line) => /DROP TABLE/.test(line))).toBe(false);
 });

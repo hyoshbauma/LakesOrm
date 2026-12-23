@@ -1,13 +1,13 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import {
-  ConfigurationError, ConnectionError, LakesOrmError, QueryError, describeFailure, toLakesOrmError,
-} from "../src/database/lakes/errors";
+  ConfigurationError, ConnectionError, LakesError, QueryError, describeFailure, toLakesOrmError,
+} from "../src/database/lakes/tools/lakes-error";
 import { DB } from "../src/database/lakes/models/table";
 import { TransactionBuilder } from "../src/database/lakes/builder/query-transaction";
-import { LakesFilesService } from "../src/database/lakes/lakesFiles.service";
-import { CryptoAes256C } from "../src/database/lakes/tools/crypto";
+import { LakesFilesService } from "../src/database/lakes/lakes-files.service";
+import { LakesCrypto } from "../src/database/lakes/tools/lakes-crypto";
 import { Container } from "../container";
-import { connections } from "../src/database/lakes/builder/connection";
+import { connections } from "../src/database/lakes/tools/connection";
 
 process.env.DB_DRIVER = "pgsql";
 spyOn(console, "log").mockImplementation(() => {});
@@ -49,7 +49,7 @@ test("a unique violation becomes a QueryError with the SQL, the code and a reada
   const error = toLakesOrmError(cause, { sql: "INSERT INTO users (email) VALUES ($1)" }) as QueryError;
 
   expect(error).toBeInstanceOf(QueryError);
-  expect(error).toBeInstanceOf(LakesOrmError);
+  expect(error).toBeInstanceOf(LakesError);
   expect(error.name).toBe("QueryError");
   expect(error.message).toBe("LakesORM: query failed: a row with the same value already exists on users (constraint users_email_key): the column must be unique.");
   expect(error.message).not.toContain("john@doe.com");
@@ -69,6 +69,16 @@ test("common PostgreSQL errors get a message that says what to do", () => {
   expect(message("22P02", "invalid input syntax for type integer", { hint: "Use a number." })).toContain("Hint: Use a number.");
 });
 
+test("a value PostgreSQL rejects (SQLSTATE 22...) is not copied into the message: it stays on the cause", () => {
+  const cause = pgError("22P02", 'invalid input syntax for type integer: "4111111111111111x"', { table: "payments" });
+  const error = toLakesOrmError(cause) as QueryError;
+
+  expect(error.message).toBe("LakesORM: query failed: a value has the wrong type for its column on payments.");
+  expect(describeFailure(error)).not.toContain("4111111111111111x");
+  expect(error.cause).toBe(cause);
+  expect((toLakesOrmError(pgError("22003", 'value "99999999999" is out of range for type integer')) as Error).message).not.toContain("99999999999");
+});
+
 test("a connection failure becomes a ConnectionError naming the server, never the password", () => {
   const refused = Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:5432"), { code: "ECONNREFUSED" });
   const error = toLakesOrmError(refused, { connectionString: "postgres://app:s3cret@db.example:5433/shop" }) as ConnectionError;
@@ -85,9 +95,9 @@ test("a connection failure becomes a ConnectionError naming the server, never th
   expect((toLakesOrmError(pgError("3D000", "database does not exist")) as Error).message).toContain("the database does not exist");
 });
 
-test("an application's own error, and a LakesOrmError, are passed through unchanged", () => {
+test("an application's own error, and a LakesError, are passed through unchanged", () => {
   const own = new Error("payment refused");
-  const lakes = new LakesOrmError("already explained");
+  const lakes = new LakesError("already explained");
   expect(toLakesOrmError(own)).toBe(own);
   expect(toLakesOrmError(lakes)).toBe(lakes);
   expect(toLakesOrmError("a string")).toBe("a string");
@@ -170,7 +180,8 @@ test("in a TransactionBuilder, a query PostgreSQL rejects comes back as a QueryE
 test("waiting longer than CONNECTION_WAIT_TIME for a connection is a ConnectionError that says what to raise", async () => {
   const busy = { connect: async () => { throw new Error("timeout exceeded when trying to connect"); } };
   const tx = withPool(busy, () => new TransactionBuilder());
-  const error = await tx.begin().catch((e: unknown) => e);
+  await tx.begin();
+  const error = await tx.commit().catch((e: unknown) => e);
   expect(error).toBeInstanceOf(ConnectionError);
   expect((error as Error).message).toContain("was free within the wait time");
   expect((error as Error).message).toContain("Raise CONNECTION_LIMIT or CONNECTION_WAIT_TIME");
@@ -179,15 +190,16 @@ test("waiting longer than CONNECTION_WAIT_TIME for a connection is a ConnectionE
 test("a failure to take a client from the pool is a ConnectionError", async () => {
   const refused = { connect: async () => { throw Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:5432"), { code: "ECONNREFUSED" }); } };
   const tx = withPool(refused, () => new TransactionBuilder());
-  await expect(tx.begin()).rejects.toBeInstanceOf(ConnectionError);
+  await tx.begin();
+  await expect(tx.commit()).rejects.toBeInstanceOf(ConnectionError);
 });
 
 // --- errors the ORM raises itself -------------------------------------------------------------
 
 test("the ORM's own errors are LakesOrmErrors", async () => {
-  expect(() => DB.table<User>("users").deleteQuery().build()).toThrow(LakesOrmError);
-  expect(() => new CryptoAes256C("key").decrypt("not encrypted")).toThrow(LakesOrmError);
-  await expect(DB.commit()).rejects.toBeInstanceOf(LakesOrmError);
+  expect(() => DB.table<User>("users").deleteQuery().build()).toThrow(LakesError);
+  expect(() => new LakesCrypto(Buffer.alloc(32, 1)).decrypt("not encrypted")).toThrow(LakesError);
+  await expect(DB.commit()).rejects.toBeInstanceOf(LakesError);
 });
 
 test("deleting a table that is not in database.json is an error, not a silent success", async () => {
@@ -210,12 +222,26 @@ test("the CLI prints a LakesORM error as its message, with the SQL and the cause
     'LakesORM: query failed: relation "users" does not exist: create the table first (bun lakes migrate -u).\n  SQL: SELECT * FROM users',
   );
 
-  const wrapped = new LakesOrmError("migration widgets failed and was rolled back: boom", { cause: new Error("boom") });
+  const wrapped = new LakesError("migration widgets failed and was rolled back: boom", { cause: new Error("boom") });
   expect(describeFailure(wrapped)).toBe("LakesORM: migration widgets failed and was rolled back: boom");
 
-  const withCause = new LakesOrmError("could not write file.ts", { cause: new Error("EACCES: permission denied") });
+  const withCause = new LakesError("could not write file.ts", { cause: new Error("EACCES: permission denied") });
   expect(describeFailure(withCause)).toBe("LakesORM: could not write file.ts\n  caused by: EACCES: permission denied");
 
   const unexpected = new TypeError("x is undefined");
   expect(describeFailure(unexpected)).toContain("TypeError: x is undefined");
+});
+
+test("the old name LakesOrmError still works", async () => {
+  const lakes = await import("../index");
+  const error = new lakes.QueryError("query failed");
+
+  // existing `catch (e) { if (e instanceof LakesOrmError) ... }` keeps matching
+  expect(error).toBeInstanceOf(lakes.LakesOrmError);
+  expect(error).toBeInstanceOf(lakes.LakesError);
+  expect(lakes.LakesOrmError).toBe(lakes.LakesError);
+
+  // LakesCtlFacade was removed: getLakesCtlOf() gives a LakesCtlService
+  expect(new lakes.LakesServiceProvider().getLakesCtlOf()).toBeInstanceOf(lakes.LakesCtlService);
+  expect("LakesCtlFacade" in lakes).toBe(false);
 });

@@ -1,24 +1,16 @@
 // row-mapper.ts
-import { ColumnEncryption } from '../tools/column-encryption';
-import { naming, type NamingStrategy } from '../tools/naming';
-
-/** The columns of a table stored encrypted, in snake_case. */
-export interface EncryptedColumns {
-  /** Values encrypted with a random IV: read back, never searched. */
-  values: string[];
-  /** Ids encrypted deterministically: equal ids give equal ciphertexts, so they can still be compared and joined. */
-  ids: string[];
-}
+import { LakesCrypto } from '../tools/lakes-crypto';
+import { naming, type LakesNamingStrategy } from '../tools/lakes-naming';
+import type { EncryptedColumns } from '../interfaces/encryption';
 
 /**
  * Turns a row of the application (camelCase, plain values) into a row of the database
- * (snake_case, encrypted columns encrypted), and back.
+ * (snake_case, encrypted columns encrypted with LakesCrypto and APP_KEY), and back.
  */
 export class RowMapper {
   constructor(
     private readonly encrypted: EncryptedColumns,
-    private readonly encryption: ColumnEncryption,
-    private readonly names: NamingStrategy = naming,
+    private readonly names: LakesNamingStrategy = naming,
   ) {}
 
   /** A row to write: snake_case keys, encrypted columns and ids encrypted. */
@@ -29,9 +21,9 @@ export class RowMapper {
       const column = this.names.toSnake(key);
 
       if (this.encrypted.ids.includes(column)) {
-        result[column] = this.encryption.encryptId(row[key]);
+        result[column] = LakesCrypto.encryptId(row[key]);
       } else if (this.encrypted.values.includes(column)) {
-        result[column] = this.encryption.encrypt(row[key] as string);
+        result[column] = LakesCrypto.encryptColumn(row[key] as string);
       } else {
         result[column] = row[key];
       }
@@ -45,7 +37,8 @@ export class RowMapper {
    * and encrypted columns decrypted. The result has the shape of T with camelCased keys.
    */
   fromDatabase<T>(value: T, nested: boolean = false): T {
-    if (value instanceof Date) return value;
+    // only plain objects are rows or JSON values: a Date, a Buffer (bytea) and the like stay as they are
+    if (value instanceof Date || ArrayBuffer.isView(value)) return value;
 
     if (Array.isArray(value)) {
       return value.map((item) => this.fromDatabase(item, nested)) as T;
@@ -65,9 +58,10 @@ export class RowMapper {
 
   private readColumn(key: string, value: unknown, nested: boolean): unknown {
     // encrypted ids are columns of the row itself, not keys inside a JSON value
-    if (!nested && this.encrypted.ids.includes(key)) return this.encryption.decryptId(value);
+    if (!nested && this.encrypted.ids.includes(key)) return LakesCrypto.decryptId(value);
 
-    if (this.encrypted.values.includes(key)) return this.fromDatabase(this.encryption.decrypt(value));
+    // encrypted columns are columns of the row too: a key with the same name inside a JSON value is not one
+    if (!nested && this.encrypted.values.includes(key)) return this.fromDatabase(LakesCrypto.decryptColumn(value));
 
     return this.fromDatabase(value, true);
   }

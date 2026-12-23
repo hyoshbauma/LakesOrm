@@ -1,6 +1,6 @@
 // query-raw.ts
-import { DatabaseConnection } from "./connection";
-import { Hydrator } from "./hydrator";
+import { DatabaseConnection } from "../tools/connection";
+import { Hydrator } from "../hydrator/hydrator";
 
 /** Runs SQL written by hand, on the same connection pool as the other builders. */
 export class RawQueryBuilder {

@@ -116,7 +116,7 @@ test("a multi-row upsert keeps the columns that only later rows set", () => {
 
 test("a generated migration runs its builders with execute()", async () => {
   const { spyOn } = await import("bun:test");
-  const { MigrationTemplateService } = await import("../src/database/lakes/templates/migration.template");
+  const { MigrationTemplate } = await import("../src/database/lakes/templates/migration.template");
   const { ToolLakesService } = await import("../src/database/lakes/tools/tools.service");
 
   const written: string[] = [];
@@ -127,7 +127,7 @@ test("a generated migration runs its builders with execute()", async () => {
   const log = spyOn(console, "log").mockImplementation(() => {});
 
   try {
-    await new MigrationTemplateService(new ToolLakesService())
+    await new MigrationTemplate(new ToolLakesService())
       .createFile({ name: "user", class: "User", migration: "2026_12_22_100000" });
   } finally {
     write.mockRestore();

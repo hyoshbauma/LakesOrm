@@ -1,7 +1,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { createDecipheriv } from "node:crypto";
-import { Database } from "../src/database/lakes/builder/database";
-import { CryptoAes256C } from "../src/database/lakes/tools/crypto";
+import { Database } from "../src/database/lakes/tools/database";
+import { LakesCrypto } from "../src/database/lakes/tools/lakes-crypto";
 
 process.env.DB_DRIVER = "pgsql";
 
@@ -32,7 +32,7 @@ class Probe extends Database {
   toDb(row: Record<string, any>) { return this.convertKeysToSnakeCase(row); }
   fromDb<T>(row: T) { return this.camelizeKeys(row); }
   key() { return this.cipher(); }
-  encryptOld(value: string) { return this.dbEcncryption(value); }
+  encrypt(value: string) { return this.dbEncryption(value); }
   decrypt(value: string) { return this.decryptValue(value); }
 }
 
@@ -46,10 +46,10 @@ test("a multi-word encrypted column is not stored in plaintext and round-trips",
   expect(probe.fromDb(stored)).toEqual({ firstName: "John", lastName: "Kwena" });
 });
 
-test("the misspelled dbEcncryption() still works, as an alias of dbEncryption()", () => {
+test("dbEncryption() encrypts a value that decryptValue() reads back", () => {
   process.env.APP_KEY = KEY;
   const probe = new Probe([]);
-  expect(probe.decrypt(probe.encryptOld("John"))).toBe("John");
+  expect(probe.decrypt(probe.encrypt("John"))).toBe("John");
 });
 
 test("null and the empty string pass through an encrypted column", () => {
@@ -66,7 +66,7 @@ test("APP_KEY is used as the key bytes, with or without a base64: prefix", () =>
     process.env.APP_KEY = appKey;
     const stored = new Probe(["telephone"]).toDb({ telephone: "123" });
 
-    expect(new CryptoAes256C(Buffer.from(KEY, "base64")).decrypt(stored.telephone)).toBe("123");
+    expect(new LakesCrypto(Buffer.from(KEY, "base64")).decrypt(stored.telephone)).toBe("123");
   }
 });
 
@@ -112,7 +112,7 @@ test("the cipher is derived once and used by every conversion", () => {
 
   // count the calls that reach the cached cipher
   let calls = 0;
-  const { encrypt, decrypt } = CryptoAes256C.prototype;
+  const { encrypt, decrypt } = LakesCrypto.prototype;
   cipher.encrypt = (value: string) => { calls++; return encrypt.call(cipher, value); };
   cipher.decrypt = (value: string) => { calls++; return decrypt.call(cipher, value); };
   try {
@@ -137,18 +137,19 @@ const changed = (stored: string) => {
 };
 
 test("every change to a value gives the same error, whether its padding breaks or not", () => {
-  const cipher = new CryptoAes256C(Buffer.from(KEY, "base64"));
+  const cipher = new LakesCrypto(Buffer.from(KEY, "base64"));
 
   for (const value of changed(cipher.encrypt("4111 1111 1111 1111"))) {
     expect(() => cipher.decrypt(value)).toThrow("MAC doesn't match the original value");
   }
 });
 
-test("a value with the old MAC is still read, and every change to it gives the same error too", () => {
+test("a value in the format before encrypt-then-MAC is refused like any other unreadable value", () => {
+  // that format was only ever written with the built-in key, which was removed: no APP_KEY can read it
   process.env.APP_KEY = KEY;
-  expect(new Probe(["telephone"]).fromDb({ telephone: OLD_MAC })).toEqual({ telephone: "column value" });
+  expect(() => new Probe(["telephone"]).fromDb({ telephone: OLD_MAC })).toThrow("MAC doesn't match the original value");
 
-  const cipher = new CryptoAes256C(Buffer.from(KEY, "base64"));
+  const cipher = new LakesCrypto(Buffer.from(KEY, "base64"));
   for (const value of changed(OLD_MAC)) {
     expect(() => cipher.decrypt(value)).toThrow("MAC doesn't match the original value");
   }
@@ -156,12 +157,12 @@ test("a value with the old MAC is still read, and every change to it gives the s
 
 test("the format is pinned: a known value decrypts", () => {
   // changing the derived keys or what the MAC covers would make every stored value unreadable
-  expect(new CryptoAes256C(Buffer.from(KEY, "base64")).decrypt(PINNED)).toBe("column value");
+  expect(new LakesCrypto(Buffer.from(KEY, "base64")).decrypt(PINNED)).toBe("column value");
 });
 
 test("new values are encrypted with a key derived from APP_KEY, not with APP_KEY itself", () => {
-  // values with the old MAC are decrypted with APP_KEY before they are checked: they must not help decrypt new values
-  const value = JSON.parse(Buffer.from(new CryptoAes256C(Buffer.from(KEY, "base64")).encrypt("column value"), "base64").toString());
+  // the cipher key is derived from APP_KEY (HKDF): APP_KEY itself must not decrypt a value
+  const value = JSON.parse(Buffer.from(new LakesCrypto(Buffer.from(KEY, "base64")).encrypt("column value"), "base64").toString());
   const decipher = createDecipheriv("aes-256-cbc", Buffer.from(KEY, "base64"), Buffer.from(value.iv, "hex"));
   decipher.setAutoPadding(false);
 

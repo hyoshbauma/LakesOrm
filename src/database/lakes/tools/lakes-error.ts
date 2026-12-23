@@ -1,6 +1,7 @@
-// errors.ts
+import type { DriverError } from '../interfaces/errors';
+// lakes-error.ts
 //
-// Every error LakesORM throws is a LakesOrmError, so an application can tell them apart:
+// Every error LakesORM throws is a LakesError, so an application can tell them apart:
 //
 //   try { await userTable.create({ ... }); }
 //   catch (error) {
@@ -8,18 +9,23 @@
 //   }
 
 /** Base class of every error LakesORM throws. `cause` keeps the original error, when there is one. */
-export class LakesOrmError extends Error {
+export class LakesError extends Error {
   constructor(message: string, options?: { cause?: unknown }) {
     super(message.startsWith('LakesORM: ') ? message : `LakesORM: ${message}`, options);
     this.name = new.target.name;
   }
 }
 
+/** @deprecated renamed LakesError; this name stays for existing code (`instanceof LakesOrmError` still works). */
+export const LakesOrmError = LakesError;
+/** @deprecated renamed LakesError. */
+export type LakesOrmError = LakesError;
+
 /** The environment or the setup is wrong: DATABASE_URL, DB_DRIVER, APP_KEY, the project files. */
-export class ConfigurationError extends LakesOrmError {}
+export class ConfigurationError extends LakesError {}
 
 /** PostgreSQL could not be reached, or refused the connection. */
-export class ConnectionError extends LakesOrmError {
+export class ConnectionError extends LakesError {
   /** The driver's error code, such as ECONNREFUSED or 28P01. */
   readonly code?: string;
 
@@ -30,7 +36,7 @@ export class ConnectionError extends LakesOrmError {
 }
 
 /** PostgreSQL rejected a query. The parameters are left out of the message: they can hold personal data. */
-export class QueryError extends LakesOrmError {
+export class QueryError extends LakesError {
   /** The SQL that failed, with $1, $2... placeholders. */
   readonly sql?: string;
   /** The PostgreSQL error code (SQLSTATE), such as 23505 for a unique violation. */
@@ -52,21 +58,6 @@ export class QueryError extends LakesOrmError {
     this.column = fields.column;
     this.constraint = fields.constraint;
   }
-}
-
-// what the pg driver and Node's network layer put on their errors
-interface DriverError {
-  message: string;
-  code?: string;
-  severity?: string;
-  detail?: string;
-  hint?: string;
-  table?: string;
-  column?: string;
-  constraint?: string;
-  address?: string;
-  port?: number;
-  hostname?: string;
 }
 
 const NETWORK_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'ENOTFOUND', 'ETIMEDOUT', 'EHOSTUNREACH', 'EAI_AGAIN', 'EPIPE']);
@@ -105,23 +96,34 @@ function queryMessage(error: DriverError): string {
     case '23503': return `the row points to a row that does not exist, or is still pointed to by another row${where}${constraint}`;
     case '23502': return `${error.column ? `column ${error.column}` : 'a column'} cannot be null${where}: give it a value or a default`;
     case '23514': return `a value breaks a CHECK rule${where}${constraint}`;
-    case '22P02': return `a value has the wrong type for its column: ${error.message}`;
-    case '22001': return `a value is too long for its column: ${error.message}`;
+    // class 22 (data exceptions): pg's text quotes the rejected value, which must not reach a message;
+    // it stays on the error's cause
+    case '22P02': return `a value has the wrong type for its column${where}`;
+    case '22001': return `a value is too long for its column${where}`;
+    case '22003': return `a number is out of range for its column${where}`;
+    case '22007':
+    case '22008': return `a date or time value is not valid${where}`;
     case '42P01': return `${error.message}: create the table first (bun lakes migrate -u)`;
     case '42703': return `${error.message}: the model's interface and the table's columns differ (run the pending migrations?)`;
     case '42601': return `the SQL is not valid: ${error.message}`;
     case '40P01': return `deadlock: the query was cancelled to let another transaction finish; it can be run again`;
     case '57014': return `the query was cancelled (statement timeout?): ${error.message}`;
-    default: return error.message;
+    default: return error.code?.startsWith('22') ? `a value is not valid for its column${where} (SQLSTATE ${error.code})` : error.message;
   }
+}
+
+// the driver's text of a data exception quotes the rejected value
+function quotesValue(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && code.startsWith('22');
 }
 
 /**
  * The error to throw for a failure of the driver: a ConnectionError, a QueryError, or the error
- * itself when it is already a LakesOrmError or is not the driver's (an application's own error).
+ * itself when it is already a LakesError or is not the driver's (an application's own error).
  */
 export function toLakesOrmError(error: unknown, context: { sql?: string; connectionString?: string } = {}): unknown {
-  if (error instanceof LakesOrmError || !(error instanceof Error)) return error;
+  if (error instanceof LakesError || !(error instanceof Error)) return error;
   const driverError = error as unknown as DriverError;
 
   if (isConnectionError(driverError)) {
@@ -162,9 +164,9 @@ export function toLakesOrmError(error: unknown, context: { sql?: string; connect
 // what the CLI prints for a failure: the message of an error LakesORM explains, with what caused it;
 // the whole error, stack included, for anything unexpected
 export function describeFailure(error: unknown): string {
-  if (!(error instanceof LakesOrmError)) return error instanceof Error ? (error.stack ?? error.message) : String(error);
+  if (!(error instanceof LakesError)) return error instanceof Error ? (error.stack ?? error.message) : String(error);
 
-  const cause = error.cause instanceof Error && !error.message.includes(error.cause.message) ? `\n  caused by: ${error.cause.message}` : '';
+  const cause = error.cause instanceof Error && !quotesValue(error.cause) && !error.message.includes(error.cause.message) ? `\n  caused by: ${error.cause.message}` : '';
   const sql = 'sql' in error && typeof error.sql === 'string' ? `\n  SQL: ${error.sql.replace(/\s+/g, ' ').trim()}` : '';
   return `${error.message}${sql}${cause}`;
 }

@@ -29,3 +29,9 @@ export type Relation<Source extends object = any, Target extends object = any> =
 
 /** A relationship the table with interface `T` can load: declared on it, or pointing at it. */
 export type RelationOf<T extends object> = Relation<T, any> | Relation<any, T>;
+
+// the model on the other side of a relation: it loads its own rows
+export interface RelatedQueryModel {
+  tableName: string;
+  selectQuery(): { whereIn(column: string, values: unknown[]): { execute(): Promise<Record<string, unknown>[]> } };
+}

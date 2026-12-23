@@ -1,6 +1,6 @@
 import 'reflect-metadata'
-import { LakesOrmError } from './src/database/lakes/errors';
-import { lakesLogger } from './src/database/lakes/logger';
+import { LakesError } from './src/database/lakes/tools/lakes-error';
+import { lakesLogger } from './src/database/lakes/tools/lakes-logger';
 
 // Decorator factory with configuration options transient
 export function Injectable() {
@@ -36,6 +36,9 @@ export function Singleton<T extends { new (...args: any[]): {} }>(constructor: T
 // any[] is what TypeScript requires for a constructor that any class can satisfy
 type Constructor<T = object> = new (...args: any[]) => T;
 
+// constructor parameter types with no class to build: interfaces and unions come out as Object
+const NOT_INJECTABLE = new Set<unknown>([Object, String, Number, Boolean, Symbol, BigInt, Array, Function, Promise]);
+
 export class Container {
 
   // instances by class name (@Singleton keeps the original name for this reason)
@@ -59,7 +62,14 @@ export class Container {
     // the types of the constructor's parameters
     const paramTypes: Constructor[] = Reflect.getMetadata('design:paramtypes', target) ?? [];
 
-    const children = paramTypes.map((paramType) => this.resolve(paramType) ?? this.instantiate(paramType));
+    const children = paramTypes.map((paramType, index) => {
+      // a parameter typed with an interface, a union or a primitive has no class to build: an empty
+      // object would be injected without a word
+      if (paramType === undefined || NOT_INJECTABLE.has(paramType)) {
+        throw new LakesError(`${target.name}: constructor parameter ${index + 1} has no class the container can build (an interface or a primitive type?); type it with an @Injectable() class`);
+      }
+      return this.resolve(paramType) ?? this.instantiate(paramType);
+    });
 
     return this.instantiate(target, children);
   }
@@ -73,7 +83,7 @@ export class Container {
   public get<T extends Constructor>(serviceClass: T): InstanceType<T> {
     const instance = this.dependencies.get(serviceClass.name);
     if (!instance) {
-      throw new LakesOrmError(`${serviceClass.name} is not registered in the container: add it to register([...]) and mark it @Injectable()`);
+      throw new LakesError(`${serviceClass.name} is not registered in the container: add it to register([...]) and mark it @Injectable()`);
     }
     return instance as InstanceType<T>;
   }

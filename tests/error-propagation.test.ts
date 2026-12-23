@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Database } from "../src/database/lakes/builder/database";
+import { Database } from "../src/database/lakes/tools/database";
 import type { BuiltQuery } from "../src/database/lakes/interfaces/structure";
 
 process.env.DB_DRIVER = "pgsql";

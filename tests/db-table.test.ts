@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { DB, Table, type TableOptions } from "../src/database/lakes/models/table";
+import { DB, Table } from "../src/database/lakes/models/table";
+import type { TableOptions } from "../src/database/lakes/interfaces/model";
 import { BaseModel } from "../src/database/lakes/models/model";
 import { column } from "../src/database/lakes/builder/column-ref";
 

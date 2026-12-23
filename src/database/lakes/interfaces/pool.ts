@@ -1,0 +1,36 @@
+/** How long a query waits for a connection, in seconds, or without a limit. */
+export type LakesPoolWaitTime = number | 'infinite';
+
+/** How a LakesPool runs its connections. */
+export interface LakesPoolSettings {
+  /** DATABASE_URL. */
+  connectionString: string;
+  /** How many connections are kept open at most: CONNECTION_LIMIT, 10 when it is not set. */
+  size: number;
+  /**
+   * How long a query waits for a connection (one of the `size` to be free, or the server to accept
+   * a new one) before it fails with a ConnectionError, in seconds: CONNECTION_WAIT_TIME for pgsql
+   * ('infinite' when it is not set); 10 seconds for mysql.
+   */
+  waitTime: LakesPoolWaitTime;
+  /** Idle connections stay open for the next query instead of being closed after a while. */
+  stayOpen: boolean;
+  /** TCP keep-alive on every connection, so the network does not drop an idle one on the way. */
+  keepAlive: boolean;
+  /** The open connections do not keep a script running once its work is done. */
+  exitWhenIdle: boolean;
+}
+
+/** What a pool is doing now. */
+export interface LakesPoolStats {
+  /** How many connections it keeps open at most. */
+  size: number;
+  /** How long a query waits for a connection. */
+  waitTime: LakesPoolWaitTime;
+  /** Connections open now, busy or idle. */
+  open: number;
+  /** Open connections waiting for a query. */
+  idle: number;
+  /** Queries waiting for a connection because all of them are busy. */
+  waiting: number;
+}

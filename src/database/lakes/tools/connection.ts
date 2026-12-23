@@ -4,22 +4,9 @@ import { LakesPool, type PgPool } from './lakes-pool';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BuiltQuery } from '../interfaces/structure';
 import type { LakesOrm } from '../interfaces/driver';
-import { ConfigurationError, LakesOrmError, toLakesOrmError } from '../errors';
-import { warnOnce } from '../logger';
-
-/** The open transaction of the code running now (DB.transaction() or DB.beginTransaction()): its client, while it is open. */
-export interface TransactionContext {
-  client: PoolClient;
-  open: boolean;
-  // savepoints made so far (nested transactions, DB.savePoint()), to name the next one
-  savepoints: number;
-  // opened by DB.beginTransaction(): DB.commit() / DB.rollBack() end it, and queries go back to the pool after
-  manual?: boolean;
-  // savepoints of the nested DB.beginTransaction() calls still open, innermost last
-  levels?: number[];
-  // savepoints made by DB.savePoint(), that DB.rollBack(point) can return to
-  points?: number[];
-}
+import { ConfigurationError, LakesError, toLakesOrmError } from './lakes-error';
+import { warnOnce } from './lakes-logger';
+import type { TransactionContext } from '../interfaces/transaction';
 
 /**
  * The open transaction of the code running now (a DB.transaction() callback, or the code after
@@ -92,7 +79,7 @@ export const connections = new ConnectionRegistry();
 
 /**
  * Where the queries of one builder or service run: the client of the open transaction, or the pool
- * of DATABASE_URL. Every query goes through sendQuery(), so a failure comes back as a LakesOrmError.
+ * of DATABASE_URL. Every query goes through sendQuery(), so a failure comes back as a LakesError.
  */
 export class DatabaseConnection {
   /** DB_DRIVER from .env ('' when it is not set); only pgsql is supported. */
@@ -125,7 +112,7 @@ export class DatabaseConnection {
   /** Where a query runs now: the client of the open DB.transaction() around it, or the pool. */
   queryConnection(): LakesPool | PoolClient {
     if (transactionOperations.getStore()) {
-      throw new LakesOrmError(
+      throw new LakesError(
         "LakesORM: inside tx.addOperation() only c.query() runs in the transaction; a model query, execute(), "
         + "DB.rawQuery() or DB.transaction() would run outside it. Build the query and send it: "
         + "const q = userTable.createQuery().values({ ... }).build(); await c.query(q.sql, q.params)"
@@ -138,7 +125,7 @@ export class DatabaseConnection {
     if (!transaction.open) {
       // after DB.commit() / DB.rollBack(), the code that follows is back on the pool
       if (transaction.manual) return this.registry.pool(this.connectionString, this.driver);
-      throw new LakesOrmError("LakesORM: a query ran after its DB.transaction() ended; await every query inside the callback");
+      throw new LakesError("LakesORM: a query ran after its DB.transaction() ended; await every query inside the callback");
     }
 
     return transaction.client;

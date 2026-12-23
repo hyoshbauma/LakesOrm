@@ -2,12 +2,12 @@ import * as crypto from 'crypto';
 import * as path from 'path';
 import { readdir } from "node:fs/promises";
 import type { Migration, MigrationContext, MigrationRecord, MigrationResult } from './interfaces/migration';
-import { DatabaseConnection, transactions, type TransactionContext } from './builder/connection';
-import { lakesTableMigrationPath } from './tools/location';
+import { DatabaseConnection, transactions } from './tools/connection';
+import type { TransactionContext } from './interfaces/transaction';
 import { Injectable } from '../../../container';
 import { ormPaths, type OrmPath } from '../path-registry';
-import { lakesLogger } from './logger';
-import { ConfigurationError, LakesOrmError, toLakesOrmError } from "./errors";
+import { lakesLogger } from './tools/lakes-logger';
+import { ConfigurationError, LakesError, toLakesOrmError } from "./tools/lakes-error";
 import type { PoolClient, QueryResult } from 'pg';
 
 @Injectable()
@@ -63,9 +63,8 @@ export class MigrationService {
 
       // get the paths
       const migrationPath = this.migrationsPaths[index]!.path;
-      const referencesPath = this.migrationsPaths[index]!.referencesPath;
       // get the migration from the folder
-      const migrations: Migration[] =  await this.loadMigrationsPath(migrationPath+'/migration', referencesPath+'/migration');
+      const migrations: Migration[] =  await this.loadMigrationsPath(migrationPath+'/migration');
       // inset all the data
       migrationsAll.push(...migrations);
       
@@ -76,7 +75,7 @@ export class MigrationService {
 
     for (const migration of migrationsAll) {
       if (names.has(migration.name)) {
-        throw new LakesOrmError(`Duplicate migration name: ${migration.name}`);
+        throw new LakesError(`Duplicate migration name: ${migration.name}`);
       }
       names.add(migration.name);
     }
@@ -85,9 +84,9 @@ export class MigrationService {
   }
 
   // Load all migration files
-  private async loadMigrationsPath(migrationsPath: string, referencesPath: string): Promise<Migration[]> {
+  private async loadMigrationsPath(migrationsPath: string): Promise<Migration[]> {
 
-    migrationsPath = referencesPath = path.resolve(process.cwd(), migrationsPath);
+    migrationsPath = path.resolve(process.cwd(), migrationsPath);
 
     // no migration folder yet means no migrations
     const files = await readdir(migrationsPath).catch((error: NodeJS.ErrnoException) => {
@@ -102,27 +101,25 @@ export class MigrationService {
 
 
     for (const file of migrationFiles) { 
-      // get the file path
-      let filePath =  path.join(referencesPath, file);
-      // check if the file is in ORM's default folder
-      filePath =  migrationsPath.includes(lakesTableMigrationPath) ?  '.'+filePath : filePath;
+      // an absolute path: import() finds it from any working directory
+      const filePath = path.join(migrationsPath, file);
       // import the file: a syntax error or a missing import is reported with the file's name
       let module: { Migration?: new () => Migration };
       try {
         module = await import(filePath);
       } catch (error) {
-        throw new LakesOrmError(`migration ${file} could not be loaded: ${(error as Error).message}`, { cause: error });
+        throw new LakesError(`migration ${file} could not be loaded: ${(error as Error).message}`, { cause: error });
       }
 
       if (typeof module.Migration !== 'function') {
-        throw new LakesOrmError(`migration ${file} must export a class named Migration (export class Migration implements AbstractMigration)`);
+        throw new LakesError(`migration ${file} must export a class named Migration (export class Migration implements AbstractMigration)`);
       }
 
       // get the class and create an instance of the class
       const moduleClass = new module.Migration();
 
       if (typeof moduleClass.up !== 'function' || typeof moduleClass.down !== 'function') {
-        throw new LakesOrmError(`Migration ${file} must define up() and down()`);
+        throw new LakesError(`Migration ${file} must define up() and down()`);
       }
 
       // bound to the instance so that up() and down() can use this; toString() keeps
@@ -148,7 +145,8 @@ export class MigrationService {
 
   // Get executed migrations from database
   async getExecutedMigrations(): Promise<MigrationRecord[]> {
-    const result = await this.connection.sendQuery(`SELECT * FROM ${this.tableName} ORDER BY timestamp ASC`) as QueryResult;
+    // in the order they ran (id), so that down() undoes the last one run first
+    const result = await this.connection.sendQuery(`SELECT * FROM ${this.tableName} ORDER BY id ASC`) as QueryResult;
     return result.rows;
   }
 
@@ -204,7 +202,7 @@ export class MigrationService {
       // Acquire lock
       locked = await this.acquireLock();
       if (!locked) {
-        throw new LakesOrmError(`could not acquire the migration lock: another migration may be running. A lock left by a crashed run expires after 10 minutes (table ${this.tableName}_lock)`);
+        throw new LakesError(`could not acquire the migration lock: another migration may be running. A lock left by a crashed run expires after 10 minutes (table ${this.tableName}_lock)`);
       }
 
       const migrations = await this.loadMigrations();
@@ -286,7 +284,7 @@ export class MigrationService {
     try {
       locked = await this.acquireLock();
       if (!locked) {
-        throw new LakesOrmError(`could not acquire the migration lock: another migration may be running. A lock left by a crashed run expires after 10 minutes (table ${this.tableName}_lock)`);
+        throw new LakesError(`could not acquire the migration lock: another migration may be running. A lock left by a crashed run expires after 10 minutes (table ${this.tableName}_lock)`);
       }
 
       const migrations = await this.loadMigrations();
@@ -301,9 +299,12 @@ export class MigrationService {
       for (const record of toRollback) {
         const migration = migrations.find((m) => m.name === record.name);
 
+        // skipping it would leave its row as the latest one: every later down() would stop on it again
         if (!migration) {
-          lakesLogger().warn(`LakesORM: migration file not found for ${record.name}; skipped`);
-          continue;
+          throw new LakesError(
+            `migration ${record.name} has run but its file is missing, so it can't be rolled back: restore the file `
+            + `(from version control) and run the command again, or, if its changes are already undone, delete its row from ${this.tableName}`
+          );
         }
 
         const startTime = Date.now();
@@ -381,7 +382,7 @@ export class MigrationService {
     const reason = lakesError instanceof Error ? lakesError.message.replace(/^LakesORM: /, '') : String(error);
     const action = direction === 'up' ? 'failed and was rolled back' : 'could not be rolled back; its changes were kept';
 
-    return new LakesOrmError(`migration ${name} ${action}: ${reason}`, { cause: lakesError });
+    return new LakesError(`migration ${name} ${action}: ${reason}`, { cause: lakesError });
   }
 
   // Get migration status

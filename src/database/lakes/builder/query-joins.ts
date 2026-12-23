@@ -3,7 +3,7 @@ import type { DatabaseSchema } from "../interfaces/schema";
 import type { ColumnNames, ColumnType, CompatibleColumnNames, JoinedTables, Nullable, QualifiedColumn, QualifiedType } from "../types/type-db";
 import { QueryBuilder } from "./query-builder";
 import type { UpdateValues } from "./column-ref";
-import { LakesOrmError } from "../errors";
+import { LakesError } from "../tools/lakes-error";
 
 /** The operators a join condition can use. */
 export type JoinOperator = '=' | '!=' | '<' | '>' | '<=' | '>=';
@@ -98,15 +98,16 @@ export class JoinableQueryBuilder<T extends object, S extends object = DatabaseS
 
   // a schema key names the table without its s: 'user' -> users
   private joinSchemaKey(kind: string, table: string, leftColumn: string, rightColumn: string): this {
-    const joined = `${this.camelToSnakeCase(table)}s`;
-    this.addJoin(kind, joined, `${this.tableName}.${this.camelToSnakeCase(leftColumn)} = ${joined}.${this.camelToSnakeCase(rightColumn)}`);
+    const joined = `${this.sqlName(table, 'table')}s`;
+    this.addJoin(kind, joined, `${this.tableName}.${this.sqlName(leftColumn)} = ${joined}.${this.sqlName(rightColumn)}`);
 
     return this;
   }
 
   private joinModel(kind: string, related: JoinTarget<any>, first: string, rest: string[]): this {
     // join(model, first, second) means join(model, first, '=', second)
-    const [operator, second] = rest.length === 1 ? ['=', rest[0]!] : [rest[0]!, rest[1]!];
+    const [requested, second] = rest.length === 1 ? ['=', rest[0]!] : [rest[0]!, rest[1]!];
+    const operator = this.sqlOperator(requested);
     const joined = this.joinedTable(related);
 
     this.addJoin(kind, joined, `${this.qualify(first, this.tableName)} ${operator} ${this.qualify(second, joined)}`);
@@ -117,7 +118,7 @@ export class JoinableQueryBuilder<T extends object, S extends object = DatabaseS
   private joinedTable(related: JoinTarget<any>): string {
     const model = (typeof related === 'function' ? new related() : related) as unknown as { tableName: string };
 
-    return this.camelToSnakeCase(model.tableName);
+    return this.sqlName(model.tableName, 'table');
   }
 
   private addJoin(kind: string, table: string, on?: string): void {
@@ -133,7 +134,7 @@ export class JoinableQueryBuilder<T extends object, S extends object = DatabaseS
   protected override writeJoins(statement: 'update' | 'delete'): { tables: string[]; conditions: string[] } {
     const outer = this.joinParts.find(join => join.kind !== 'INNER JOIN' && join.kind !== 'CROSS JOIN');
     if (outer) {
-      throw new LakesOrmError(`LakesORM: ${statement}() cannot go through a ${outer.kind} (${outer.table}); PostgreSQL ${statement}s through join() and crossJoin() only`);
+      throw new LakesError(`LakesORM: ${statement}() cannot go through a ${outer.kind} (${outer.table}); PostgreSQL ${statement}s through join() and crossJoin() only`);
     }
 
     return {

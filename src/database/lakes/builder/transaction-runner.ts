@@ -1,8 +1,9 @@
 // transaction-runner.ts
 import type { PoolClient } from "pg";
-import { DatabaseConnection, transactions, type TransactionContext } from "./connection";
-import { lakesLogger } from "../logger";
-import { LakesOrmError } from "../errors";
+import { DatabaseConnection, transactions } from "../tools/connection";
+import type { TransactionContext } from "../interfaces/transaction";
+import { lakesLogger } from "../tools/lakes-logger";
+import { LakesError } from "../tools/lakes-error";
 
 const savepointName = (n: number) => `lakes_savepoint_${n}`;
 
@@ -23,13 +24,13 @@ export class TransactionRunner {
     let broken = false;
 
     try {
-      await client.query('BEGIN');
+      await this.command(client, 'BEGIN');
       const result = await transactions.run(context, work);
-      await client.query('COMMIT');
+      await this.command(client, 'COMMIT');
       return result;
     } catch (error) {
       try {
-        await client.query('ROLLBACK');
+        await this.command(client, 'ROLLBACK');
       } catch {
         // the client may still be inside the transaction: it is closed below, not given back
         broken = true;
@@ -61,11 +62,12 @@ export class TransactionRunner {
   /** DB.commit(): COMMIT the transaction, or RELEASE the savepoint of the innermost nested level. */
   async commit(): Promise<void> {
     const context = this.current("commit");
+    this.insideCallback(context, "commit");
     const level = context.levels?.pop();
 
     if (level !== undefined) {
       this.forgetAfter(context, level - 1);
-      await context.client.query(`RELEASE SAVEPOINT ${savepointName(level)}`);
+      await this.command(context.client, `RELEASE SAVEPOINT ${savepointName(level)}`);
       return;
     }
     this.ownedByBegin(context, "commit");
@@ -73,7 +75,7 @@ export class TransactionRunner {
     // whether COMMIT succeeds or fails, the transaction is over
     context.open = false;
     try {
-      await context.client.query('COMMIT');
+      await this.command(context.client, 'COMMIT');
     } catch (error) {
       // the client may still be inside the transaction: closed, not given back
       this.connection.release(context.client, true);
@@ -92,26 +94,27 @@ export class TransactionRunner {
     if (point !== undefined) {
       const n = context.points?.find((saved) => savepointName(saved) === point);
       if (n === undefined) {
-        throw new LakesOrmError(`LakesORM: DB.rollBack('${point}'): no such savepoint in the open transaction`);
+        throw new LakesError(`LakesORM: DB.rollBack('${point}'): no such savepoint in the open transaction`);
       }
       // later savepoints are gone after ROLLBACK TO; the savepoint itself stays, to return to again
       this.forgetAfter(context, n);
-      await context.client.query(`ROLLBACK TO SAVEPOINT ${point}`);
+      await this.command(context.client, `ROLLBACK TO SAVEPOINT ${point}`);
       return;
     }
 
+    this.insideCallback(context, "rollBack");
     const level = context.levels?.pop();
     if (level !== undefined) {
       this.forgetAfter(context, level - 1);
-      await context.client.query(`ROLLBACK TO SAVEPOINT ${savepointName(level)}`);
-      await context.client.query(`RELEASE SAVEPOINT ${savepointName(level)}`);
+      await this.command(context.client, `ROLLBACK TO SAVEPOINT ${savepointName(level)}`);
+      await this.command(context.client, `RELEASE SAVEPOINT ${savepointName(level)}`);
       return;
     }
     this.ownedByBegin(context, "rollBack");
 
     context.open = false;
     try {
-      await context.client.query('ROLLBACK');
+      await this.command(context.client, 'ROLLBACK');
     } catch (error) {
       // the client may still be inside the transaction: closed, not given back
       this.connection.release(context.client, true);
@@ -124,9 +127,14 @@ export class TransactionRunner {
   async savePoint(): Promise<string> {
     const context = this.current("savePoint");
     const n = ++context.savepoints;
-    await context.client.query(`SAVEPOINT ${savepointName(n)}`);
+    await this.command(context.client, `SAVEPOINT ${savepointName(n)}`);
     (context.points ??= []).push(n);
     return savepointName(n);
+  }
+
+  // BEGIN, COMMIT, SAVEPOINT...: sent like any query, so a failure is a QueryError or a ConnectionError
+  private async command(client: PoolClient, sql: string): Promise<void> {
+    await this.connection.sendQuery(sql, [], client);
   }
 
   // the pool itself, even when called from code that ran in a transaction that has ended
@@ -137,7 +145,7 @@ export class TransactionRunner {
   private async open(context: TransactionContext): Promise<void> {
     const client = await this.connect();
     try {
-      await client.query('BEGIN');
+      await this.command(client, 'BEGIN');
     } catch (error) {
       this.connection.release(client, true);
       throw error;
@@ -148,21 +156,36 @@ export class TransactionRunner {
 
   private async beginLevel(context: TransactionContext): Promise<void> {
     const n = ++context.savepoints;
-    await context.client.query(`SAVEPOINT ${savepointName(n)}`);
+    await this.command(context.client, `SAVEPOINT ${savepointName(n)}`);
     (context.levels ??= []).push(n);
   }
 
   private current(method: string): TransactionContext {
     const context = transactions.getStore();
     if (!context?.open) {
-      throw new LakesOrmError(`LakesORM: DB.${method}() without an open transaction; call DB.beginTransaction() first`);
+      throw new LakesError(`LakesORM: DB.${method}() without an open transaction; call DB.beginTransaction() first`);
     }
     return context;
   }
 
+  // inside a DB.transaction() callback, DB.commit() / DB.rollBack() may end only the DB.beginTransaction()
+  // levels opened in that callback: the callback's own savepoint (and what encloses it) ends with the callback
+  private insideCallback(context: TransactionContext, method: string): void {
+    const floor = context.scopes?.at(-1);
+    if (floor !== undefined && (context.levels?.length ?? 0) <= floor) {
+      throw new LakesError(`LakesORM: DB.${method}() inside a DB.transaction() callback can only end a DB.beginTransaction() made in that callback; the callback commits when it returns and rolls back when it throws`);
+    }
+  }
+
   private ownedByBegin(context: TransactionContext, method: string): void {
     if (!context.manual) {
-      throw new LakesOrmError(`LakesORM: DB.${method}() cannot end a DB.transaction(): it commits when its callback returns and rolls back when it throws`);
+      throw new LakesError(`LakesORM: DB.${method}() cannot end a DB.transaction(): it commits when its callback returns and rolls back when it throws`);
+    }
+  }
+
+  private stillOpen(context: TransactionContext): void {
+    if (!context.open) {
+      throw new LakesError("LakesORM: the transaction ended inside a DB.transaction() callback; its work is not committed");
     }
   }
 
@@ -176,21 +199,28 @@ export class TransactionRunner {
   private async savepoint<R>(context: TransactionContext, work: () => Promise<R>): Promise<R> {
     const n = ++context.savepoints;
     const name = savepointName(n);
-    await context.client.query(`SAVEPOINT ${name}`);
+    await this.command(context.client, `SAVEPOINT ${name}`);
+
+    // the DB.beginTransaction() levels open when the callback starts: it can't end them
+    (context.scopes ??= []).push(context.levels?.length ?? 0);
 
     try {
       const result = await work();
-      await context.client.query(`RELEASE SAVEPOINT ${name}`);
+      this.stillOpen(context);
+      await this.command(context.client, `RELEASE SAVEPOINT ${name}`);
       return result;
     } catch (error) {
+      // the transaction already ended: its client is back in the pool and must not be used
+      if (!context.open) throw error;
       try {
-        await context.client.query(`ROLLBACK TO SAVEPOINT ${name}`);
+        await this.command(context.client, `ROLLBACK TO SAVEPOINT ${name}`);
       } catch (rollbackError) {
         // the callback's error is the one to report; the outer transaction can't commit after this anyway
         lakesLogger().error(`LakesORM: ROLLBACK TO SAVEPOINT ${name} failed`, rollbackError);
       }
       throw error;
     } finally {
+      context.scopes?.pop();
       // DB.savePoint() points and levels opened inside the callback ended with its savepoint
       this.forgetAfter(context, n - 1);
     }
