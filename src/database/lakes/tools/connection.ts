@@ -5,7 +5,6 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BuiltQuery } from '../interfaces/structure';
 import type { LakesOrm } from '../interfaces/driver';
 import { ConfigurationError, LakesError, toLakesOrmError } from './lakes-error';
-import { warnOnce } from './lakes-logger';
 import type { TransactionContext } from '../interfaces/transaction';
 
 /**
@@ -33,12 +32,7 @@ export class ConnectionRegistry {
 
     if (!pool || pool.ending) {
       // without DATABASE_URL, pg would quietly try localhost:5432
-      if (!connectionString) {
-        throw new ConfigurationError(
-          "LakesORM: DATABASE_URL is not set. Add it to the project's .env, for example "
-          + "DATABASE_URL=postgres://user:password@localhost:5432/my_database"
-        );
-      }
+      if (!connectionString) throw new ConfigurationError(LakesPool.MISSING_URL);
       pool = LakesPool.open(connectionString, driver);
       this.pools.set(connectionString, pool);
     }
@@ -95,18 +89,9 @@ export class DatabaseConnection {
     this.lakesOrm = this.connectionFor(this.driver);
   }
 
-  // DB_DRIVER from .env; DB_CONNECTION, its name up to 0.2.10, is still read, with a warning to rename it
+  // DB_DRIVER from .env (or DB_CONNECTION, its name up to 0.2.10)
   private static driverSetting(): string {
-    const driver = process.env.DB_DRIVER;
-    if (driver) return driver;
-
-    const legacy = process.env.DB_CONNECTION;
-    if (legacy) {
-      warnOnce("LakesORM: DB_CONNECTION is now called DB_DRIVER: rename it in the project's .env (DB_DRIVER=pgsql)");
-      return legacy;
-    }
-
-    return '';
+    return LakesPool.driver();
   }
 
   /** Where a query runs now: the client of the open DB.transaction() around it, or the pool. */
@@ -201,7 +186,7 @@ export class DatabaseConnection {
       return {
         driver,
         get db(): never {
-          throw new ConfigurationError("LakesORM: DB_DRIVER is not set. Add it to the project's .env: DB_DRIVER=pgsql");
+          throw new ConfigurationError(LakesPool.MISSING_DRIVER);
         },
       };
     }

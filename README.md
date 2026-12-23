@@ -151,9 +151,24 @@ Connections are managed by `LakesPool`, one per `DATABASE_URL`, which wraps the 
 | Giving back | A transaction's connection goes back open when it commits or rolls back; one whose ROLLBACK or COMMIT failed is closed, since it may still be inside the transaction |
 
 ```ts
-DB.pool().settings;   // { connectionString, size: 10, waitTime: 'infinite', stayOpen: true, keepAlive: true, exitWhenIdle: true }
+DB.pool().settings;   // { connectionString, driver: 'pgsql', size: 10, waitTime: 'infinite', stayOpen: true, keepAlive: true, exitWhenIdle: true }
 DB.pool().stats();    // { size: 10, waitTime: 'infinite', open: 3, idle: 2, waiting: 0 }
 ```
+
+The same from the `LakesPool` class, for every driver. They read `DATABASE_URL` and `DB_DRIVER` from `.env` and never open a pool: before the first query, or with a driver that has no pool open, they give the settings the pool will get and 0 connections.
+
+```ts
+import { LakesPool } from '@blm/lakesorm';
+
+LakesPool.settings();   // the same as DB.pool().settings
+LakesPool.stats();      // the same as DB.pool().stats()
+
+// DB_DRIVER=mysql
+LakesPool.settings();   // { connectionString, driver: 'mysql', size: 10, waitTime: 10, ... }
+LakesPool.stats();      // { size: 10, waitTime: 10, open: 0, idle: 0, waiting: 0 }
+```
+
+Without `DATABASE_URL` or `DB_DRIVER`, both throw a `ConfigurationError`.
 
 - All queries share the pool of `DATABASE_URL`, opened by the first query. Models and builders are never given a pool.
 - `DATABASE_URL` is read each time a query is built, so it only has to be set before the first query, not before the models are created.
