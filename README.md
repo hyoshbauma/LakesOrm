@@ -5,9 +5,9 @@ LakesORM is a modern Object-Relational Mapper (ORM) built specifically for TypeS
 **Contents**
 
 - [Getting started](#getting-started): install, configure, the CLI, table models and migrations
-- [DB queries](#db-queries): [`DB.table()`](#queries-without-a-model-dbtable), [`DB.rawQuery()`](#raw-sql-dbrawquery), [`DB.transaction()`](#transactions-dbtransaction), [`DB.beginTransaction()`](#transactions-by-hand-dbbegintransaction)
-- [Builder queries](#builder-queries): [`build()` and `execute()`](#query-builders-build-and-execute), [`TransactionBuilder`](#the-older-transactionbuilder)
 - [Model queries](#model-queries): [models](#models), [update() and delete()](#update-and-delete-on-model-queries)
+- [Builder queries](#builder-queries): [`build()` and `execute()`](#query-builders-build-and-execute), [`TransactionBuilder`](#transactionbuilder)
+- [DB queries](#db-queries): [`DB.table()`](#queries-without-a-model-dbtable), [`DB.rawQuery()`](#raw-sql-dbrawquery), [`DB.transaction()`](#transactions-dbtransaction), [`DB.beginTransaction()`](#transactions-by-hand-dbbegintransaction)
 - [Tools](#tools): [encrypted columns](#encrypted-columns), [encrypted ids](#encrypted-ids), [UUIDv4 and UUIDv7](#generating-ids-uuidv4-and-uuidv7)
 
 A PDF with examples for every part is in [docs/lakesorm-examples.pdf](docs/lakesorm-examples.pdf).
@@ -301,6 +301,19 @@ Pending migrations:
 
 ## Some Migration codes (Don't copy this code)
 
+```mermaid
+flowchart LR
+  A["<b>Migration</b><br/><code>up() / down()</code>"]
+  B["<b>Schema builder</b><br/><code>createTable(), alterTable()</code>"]
+  C["<b>SQL</b><br/><code>CREATE TABLE ...</code>"]
+  D["<b>Database</b><br/><code>PostgreSQL</code>"]
+  A --> B --> C --> D
+  style A fill:#e8f0ff,stroke:#3b6fd4,color:#1f3d7a
+  style B fill:#f1ebfb,stroke:#7b4fc4,color:#4b2a85
+  style C fill:#fff5dc,stroke:#c98a12,color:#7a5208
+  style D fill:#e4f5ec,stroke:#2f9e66,color:#1d6142
+```
+
 Some code are auto-generatated for you in the migration file, you have to add only the column like :  
 
 Please remember that Tables' Interfaces needed to be configured/set first before working on the migration files
@@ -485,7 +498,7 @@ console.log(upserted);
 ```
 
 
-Example of ORM Transactions with the older `TransactionBuilder` (for new code, see [DB.transaction()](#transactions-dbtransaction)):
+Example of ORM Transactions with `TransactionBuilder` (to call models directly in a transaction, see [DB.transaction()](#transactions-dbtransaction)):
 
 ```typescript 
 
@@ -708,401 +721,25 @@ const inserted = await orderTable.insertUsing(
 // -> [ { id: 4, quanty: 2, price: 1900, total: 3800, createdAt: ..., updatedAt: ..., userId: 1 } ]
 ```
 
-# DB queries
-
-Queries that start from `DB`: tables without a model (`DB.table()`), SQL written by hand (`DB.rawQuery()`) and transactions (`DB.transaction()`, `DB.beginTransaction()`).
-
-## Queries without a model: DB.table()
-
-`DB.table()` queries a table without writing a model class. It has the same queries as a model (`find`, `where`, `join`, `create`, `insert`, `insertUsing`, `paginate`, ...). Pass the row's interface to type the columns and values; without one, any column name is accepted and rows are `Record<string, any>`.
-
-```typescript
-import { DB } from '@blm/lakesorm';
-import type { User } from './src/database/lakes/tables/user';
-
-const users = DB.table<User>('users');
-
-const does = await users.where('lastName', 'Doe').orderBy('firstName').execute();
-// SELECT * FROM users WHERE last_name = $1 ORDER BY first_name ASC
-// params: ['Doe']
-
-const john = await users.find(1);                        // by primary key, or null
-await users.create({ firstName: 'John', lastName: 'Doe', email: 'john@doe.com' });
-
-// update or delete the rows a query matches
-const renamed = await users.whereNull('deletedAt').where('email', 'john@doe.com').update({ lastName: 'Smith' });
-// UPDATE users SET last_name = $2 WHERE deleted_at IS NULL AND email = $1 RETURNING users.*
-// params: ['john@doe.com', 'Smith']   -> the updated rows
-
-const removed = await DB.table('sessions').where('expiresAt', '<', new Date()).delete();
-// DELETE FROM sessions WHERE expires_at < $1   -> the number of rows deleted
-
-// without an interface: any column, rows are Record<string, any>
-const errors = await DB.table('logs').where('level', 'error').latest().take(50).execute();
-
-// a model can join a table it has no model for
-await orderTable.join(DB.table<User>('users'), 'userId', 'id').select('orders.id', 'users.email').execute();
-
-users.where('nickname', 'x');           // compile error: not a column of User
-users.where('id', 1).update({ id: 2 }); // compile error: id is readonly
-```
-
-Options, for what a model class would declare:
-
-| Option | Default | What it does |
-|---|---|---|
-| `primaryKey` | `'id'` | The column `find()`, `update(id, ...)` and `destroy()` use. |
-| `encryptedColumns` | `[]` | Columns stored encrypted, as on a model. |
-| `encryptedIds` | `[]` | Id columns stored encrypted (needs `APP_KEY`). |
-| `timestamps` | `false` | Whether updates set `updated_at = NOW()`. Off by default, since the table may have no such column; models always set it. |
-
-```typescript
-const accounts = DB.table<Account>('accounts', { primaryKey: 'email', timestamps: true });
-await accounts.where('id', 1).update({ lastName: 'Smith' });
-// UPDATE accounts SET last_name = $2, updated_at = NOW() WHERE id = $1 RETURNING accounts.*
-```
-
-## Raw SQL: DB.rawQuery()
-
-SQL written by hand runs with `DB.rawQuery(sql, params?)`, on the same connection as every other query. Use it for what the query builders don't cover: aggregates, window functions, CTEs, views. It returns the rows, with camelCase keys:
-
-```typescript
-const totals = await DB.rawQuery<{ userId: number; spent: string }>(
-  'SELECT user_id, SUM(price) AS spent FROM orders WHERE status = $1 GROUP BY user_id',
-  ['paid'],
-);
-// -> [{ userId: 1, spent: '300' }, ...]
-
-await DB.rawQuery('REFRESH MATERIALIZED VIEW monthly_totals');   // no rows: []
-```
-
-- Put values in `params` and refer to them as `$1`, `$2`, ... in the SQL. Never build the SQL string from values (`` `... WHERE email = '${email}'` ``): a value written into the SQL can change what it does (SQL injection), a parameter cannot.
-- The type argument (`<{ userId: number; spent: string }>`) is not checked against the SQL; it only types the result. PostgreSQL returns `SUM`, `COUNT` and `numeric` columns as strings.
-- A statement without `RETURNING` (`UPDATE`, `DELETE`, `CREATE ...`) gives `[]`. Encrypted columns come back as stored, since no model says which are encrypted.
-
-## Transactions: DB.transaction()
-
-`DB.transaction(async () => { ... })` runs its callback in one transaction and returns what the callback returns. Every query made inside it, by models, `DB.table()` or `DB.rawQuery()`, however deep the calls go, runs on the transaction's connection. When the callback finishes, the transaction is committed; when it throws, everything is rolled back and the error is thrown again.
-
-```typescript
-import { DB } from '@blm/lakesorm';
-
-// a user and their first order: both are saved, or neither
-const order = await DB.transaction(async () => {
-  const user = await userTable.create({ firstName: 'John', lastName: 'Doe', email: 'john@doe.com' });
-  return await orderTable.create({ userId: user!.id!, quantity: 2, price: 200, status: 'pending' });
-});
-// BEGIN
-// INSERT INTO users (first_name, last_name, email) VALUES ($1, $2, $3) RETURNING *
-// INSERT INTO orders (user_id, quantity, price, status) VALUES ($1, $2, $3, $4) RETURNING *
-// COMMIT
-
-// an error undoes everything the callback did
-try {
-  await DB.transaction(async () => {
-    await orderTable.where('status', 'pending').update({ status: 'paid' });
-    await DB.rawQuery('UPDATE stats SET paid = paid + 1');
-    throw new Error('payment refused');
-  });
-} catch (error) {
-  // ROLLBACK ran: no order is paid and stats are unchanged
-}
-
-// a transaction inside another is a savepoint: if it throws, only its own queries are undone
-await DB.transaction(async () => {
-  await userTable.create({ firstName: 'Jane', lastName: 'Doe', email: 'jane@doe.com' });
-
-  await DB.transaction(async () => {
-    await DB.rawQuery('INSERT INTO audit (event) VALUES ($1)', ['signup']);
-  }).catch(() => {});   // the audit row is undone, the user is still saved
-});
-// BEGIN, INSERT users, SAVEPOINT lakes_savepoint_1, INSERT audit,
-// ROLLBACK TO SAVEPOINT lakes_savepoint_1, COMMIT
-```
-
-- Await every query inside the callback. A query started there but still running after the callback ends throws (`a query ran after its DB.transaction() ended`) instead of running outside the transaction.
-- `Promise.all` inside the callback works: the queries share the transaction's connection and run one after another. Run nested `DB.transaction()` calls one at a time.
-- A transaction holds one connection from the pool until it ends, so keep slow work (HTTP calls, file uploads) outside the callback.
-- The older `TransactionBuilder` still works; see below.
-
-## Transactions by hand: DB.beginTransaction()
-
-When a callback doesn't fit, start and end the transaction yourself:
-
-```typescript
-import { DB } from '@blm/lakesorm';
-
-await DB.beginTransaction();
-try {
-  const user = await userTable.create({ firstName: 'John', lastName: 'Doe', email: 'john@doe.com' });
-  await orderTable.create({ userId: user!.id!, quantity: 2, price: 200, status: 'pending' });
-  await DB.commit();
-} catch (error) {
-  await DB.rollBack();
-  throw error;
-}
-// BEGIN, INSERT users, INSERT orders, COMMIT (or ROLLBACK)
-```
-
-| Call | SQL |
-|---|---|
-| `DB.beginTransaction()` | BEGIN; inside an open transaction, SAVEPOINT (a nested level) |
-| `DB.commit()` | COMMIT, or RELEASE the savepoint of the innermost level |
-| `DB.rollBack()` | ROLLBACK, or undo only the innermost level |
-| `DB.savePoint()` | SAVEPOINT; returns its name, e.g. 'lakes_savepoint_1' |
-| `DB.rollBack(point)` | ROLLBACK TO that savepoint; the transaction stays open |
-
-```typescript
-// a savepoint: undo part of the work and keep the rest
-await DB.beginTransaction();
-await userTable.create({ firstName: 'Jane', lastName: 'Doe', email: 'jane@doe.com' });
-
-const point = await DB.savePoint();               // SAVEPOINT lakes_savepoint_1
-try {
-  await DB.rawQuery('INSERT INTO audit (event) VALUES ($1)', ['signup']);
-} catch {
-  await DB.rollBack(point);                       // ROLLBACK TO SAVEPOINT lakes_savepoint_1
-}
-await DB.commit();                                // the user is saved either way
-
-// nested: a second beginTransaction() opens a level that the next commit() / rollBack() ends
-await DB.beginTransaction();                      // BEGIN
-await DB.beginTransaction();                      // SAVEPOINT lakes_savepoint_1
-await DB.rawQuery('DELETE FROM sessions');
-await DB.rollBack();                              // ROLLBACK TO SAVEPOINT ...: only the delete is undone
-await DB.commit();                                // COMMIT
-```
-
-- Every query made after `DB.beginTransaction()` by the code that called it (models, `DB.table()`, `DB.rawQuery()`, however deep the calls go) runs in the transaction. Other requests served at the same time are not affected.
-- The connection stays out of the pool until the transaction ends: make sure every path reaches `DB.commit()` or `DB.rollBack()` (use `try`/`catch` as above). When that is hard, prefer `DB.transaction()`, which always ends it.
-- `DB.commit()`, `DB.rollBack()` and `DB.savePoint()` throw when no transaction is open.
-- Inside a `DB.transaction()` callback, `DB.beginTransaction()` opens a level and `DB.savePoint()` works, but `DB.commit()` cannot end the callback's own transaction (it throws): the callback commits when it returns. A `DB.transaction()` after `DB.beginTransaction()` is a savepoint of it.
-
-# Builder queries
-
-Builders hold a query until you run it: `build()` returns its SQL and params, `execute()` runs it. `TransactionBuilder` queues operations and runs them with `commit()`.
-
-## Query builders: build() and execute()
-
-Every builder has the same two methods: `build()` returns the SQL and its params without running anything (for logs, tests, or `c.query()` in a `TransactionBuilder`), and `execute()` runs it. That covers the write builders below, the schema builders (`createTable()`, `alterTable()`, `dropTable()`), and every query: on a SELECT, `execute()` returns the rows (camelCase, decrypted) and `first()` returns the first one, or null. Values go through encryption like any other write.
-
-`execute()` is typed by the model's interface: `userTable.createQuery()...execute()` is a `Promise<User | null>`, `orderTable.updateQuery()...execute()` a `Promise<Order[]>`. It takes no type argument.
-
-`execute()` belongs to builders only. A `TransactionBuilder` is not one: it runs its operations with `commit()`.
-
-`save()` was removed: use `execute()`. Migrations written before 0.2.0 call `.save()` and must be changed to `.execute()` (a search and replace in `src/database/lakes/migration/`).
-
-### Insert
-
-```typescript
-const insert = userTable.createQuery()
-  .values({ firstName: 'John', lastName: 'Doe', email: 'john@doe.com' })
-  .build();
-// insert.sql:    INSERT INTO users (first_name, last_name, email) VALUES ($1, $2, $3) RETURNING *
-// insert.params: ['John', 'Doe', 'john@doe.com']
-
-const john = await userTable.createQuery()
-  .values({ firstName: 'John', lastName: 'Doe' })
-  .set('email', 'john@doe.com')            // one column at a time works too
-  .execute();                              // User | null
-
-const orders = await orderTable.insertQuery()
-  .values([
-    { userId: 1, quantity: 2, price: 10, status: 'pending' },
-    { userId: 2, quantity: 1, price: 25, status: 'pending' },
-  ])
-  .execute();                              // Order[]
-// INSERT INTO orders (user_id, quantity, price, status) VALUES ($1, $2, $3, $4), ($5, $6, $7, $8) RETURNING *
-```
-
-### Update and delete
-
-`updateQuery()` and `deleteQuery()` take the same conditions as a SELECT: `where(column, value)`, `where(column, operator, value)`, `whereIn()`, `whereNull()` and `whereNotNull()`. `set()` takes one column and its value, or an object of columns.
-
-```typescript
-await orderTable.updateQuery().set('status', 'paid').where('id', 3).execute();
-// UPDATE orders SET status = $2, updated_at = NOW() WHERE id = $1 RETURNING orders.*
-
-await orderTable.updateQuery()
-  .set({ status: 'shipped', price: 12 })
-  .where('status', 'paid')
-  .whereIn('userId', [1, 2])
-  .execute();                              // Order[], the updated rows
-// UPDATE orders SET status = $4, price = $5, updated_at = NOW()
-//   WHERE status = $1 AND user_id IN ($2, $3) RETURNING orders.*
-
-await orderTable.deleteQuery().where('status', 'cancelled').execute();   // the number deleted
-// DELETE FROM orders WHERE status = $1
-await orderTable.deleteQuery().where('price', '<', 1).whereNull('userId').execute();
-// DELETE FROM orders WHERE price < $1 AND user_id IS NULL
-```
-
-An update or a delete without a condition would change every row of the table, so `build()` and `execute()` throw instead. Call `all()` when that is what you mean:
-
-```typescript
-await sessionTable.deleteQuery().execute();
-// Error: LakesORM: deleteQuery() without where() would change every row of sessions; call all() if that is meant
-
-await sessionTable.deleteQuery().all().execute();
-// DELETE FROM sessions
-```
-
-An empty `whereIn('id', [])` counts as a condition: it matches no row (`WHERE FALSE`).
-
-### Upsert
-
-```typescript
-// insert, or update the row that has the same email (needs a UNIQUE constraint on email)
-const users = await userTable.upsertQuery()
-  .values([{ firstName: 'John', lastName: 'Doe', email: 'john@doe.com' }])
-  .conflictOn('email')
-  .doUpdateSet('firstName', 'lastName')
-  .execute();                              // User[]
-// INSERT INTO users (first_name, last_name, email) VALUES ($1, $2, $3)
-//   ON CONFLICT (email) DO UPDATE SET first_name = EXCLUDED.first_name,
-//   last_name = EXCLUDED.last_name, updated_at = NOW() RETURNING *
-```
-
-Without `doUpdateSet()`, every inserted column but `id` is updated.
-
-### Insert the rows of another query
-
-`insertUsingQuery()` is the builder `insertUsing()` runs: `columns()` lists the columns the selected values go into, in order, `from()` takes the query, and `values()` sets the same constants on every row.
-
-```typescript
-const created = await orderTable.insertUsingQuery()
-  .columns(['userId', 'price'])
-  .from(userTable.select('id', 'credit').where('role', 'vip'))
-  .values({ status: 'pending' })
-  .execute();                              // Order[]
-// INSERT INTO orders (user_id, price, status)
-//   SELECT source.*, $2 FROM (SELECT id, credit FROM users WHERE role = $1) AS source RETURNING *
-```
-
-`insertUsing(columns, query, values)` also checks at compile time that the selected columns have the types of the columns they go into; prefer it in application code.
-
-### Any query
-
-```typescript
-// the SELECT, or the UPDATE / DELETE it would send
-userTable.where('email', 'john@doe.com').select('id', 'email').build();
-// SELECT id, email FROM users WHERE email = $1
-await userTable.where('email', 'john@doe.com').select('id', 'email').execute();   // the rows
-orderTable.where('status', 'pending').buildUpdate({ status: 'paid' });
-// UPDATE orders SET status = $2, updated_at = NOW() WHERE status = $1 RETURNING orders.*
-orderTable.where('status', 'cancelled').buildDelete();
-// DELETE FROM orders WHERE status = $1
-```
-
-| Builder | `execute()` returns |
-|---|---|
-| `createQuery()` | the new row, or null |
-| `insertQuery()`, `updateQuery()`, `upsertQuery()`, `insertUsingQuery()` | the rows written |
-| `deleteQuery()` | the number of rows deleted |
-| `createTable()`, `alterTable()`, `dropTable()` | null |
-| any SELECT query (`where()`, `query()`, `selectQuery()`, `selectWithQuery()`, `join()`...) | the rows, with `execute()` or `get()` (the same); `first()` gives the first one, or null |
-
-- `insertQuery()` and `upsertQuery()` write every column any row sets; a row that leaves one out gets the column's `DEFAULT`. An attribute set to `undefined` is left out.
-- In an upsert, give every row the same columns: on conflict, a column a row left out is updated to its default.
-- `updateQuery()` and `deleteQuery()` refuse to run without a condition; `all()` allows it.
-- `createQuery()` with no values sends `INSERT INTO table DEFAULT VALUES`.
-
-### Changes in 0.2.3
-
-| Before | Now |
-|---|---|
-| `upsetQuery()` | `upsertQuery()` |
-| `insertUsingQuery().execute(columns, query, values)` | `insertUsingQuery().columns(columns).from(query).values(values).execute()` |
-| `execute<User>()` on a write builder | `execute()`, typed by the model |
-| `updateQuery().where('id', '=', 3)` | still works; `where('id', 3)` too, plus `whereIn()`, `whereNull()`, `whereNotNull()` |
-| `updateQuery()` / `deleteQuery()` without `where()` changed every row | throws; add `all()` |
-| `insertSelectQuery()`, `updateSelectQuery()` | removed: `insertUsing()`, `join(...).update()` |
-| `TransactionBuilder.execute()` | `commit()`: only query builders have `execute()` |
-| `IN ( $1 , $2 )`, `... ;` at the end, `ON CONFLICT ("email")` | `IN ($1, $2)`, no `;`, `ON CONFLICT (email)` |
-| `UPDATE ... SET a = $1 WHERE id = $2 RETURNING *` | `UPDATE ... SET a = $2 WHERE id = $1 RETURNING orders.*` (same result) |
-
-## The older TransactionBuilder
-
-Operations are queued with `addOperation()` and run in one transaction by `commit()`. Each operation receives the transaction's connection `c`; build each query with `.build()` and send it with `c.query(sql, params)`. A full example is in [Some Migration codes](#some-migration-codes-dont-copy-this-code).
-
-```typescript
-import { TransactionBuilder } from '@blm/lakesorm';
-
-const tx = new TransactionBuilder();
-await tx.begin();
-
-tx.addOperation(async (c) => {
-  const q = userTable.createQuery().values({ firstName: 'John', lastName: 'Doe', email: 'john@doe.com' }).build();
-  await c.query(q.sql, q.params);
-});
-
-const result = await tx.commit();   // BEGIN, the operations in order, COMMIT
-// { success: true, message: 'Transaction completed.' }
-
-// savePoint(): if an operation after it fails, the work before it is still committed
-const tx2 = new TransactionBuilder();
-await tx2.begin();
-tx2.addOperation(async (c) => {
-    await c.query('INSERT INTO users (email) VALUES ($1)', ['jane@doe.com']);
-  })
-  .savePoint()
-  .addOperation(async (c) => {
-    await c.query('INSERT INTO audit (event) VALUES ($1)', ['signup']);
-  });
-
-// build(): prints the SQL commit() would send, line by line, without running anything
-await tx2.build();
-// BEGIN
-// INSERT INTO users (email) VALUES ($1) -- params: ["jane@doe.com"]
-// SAVEPOINT lakes_savepoint_1
-// INSERT INTO audit (event) VALUES ($1) -- params: ["signup"]
-// COMMIT
-
-try {
-  await tx2.commit();
-} catch (error) {
-  // the audit insert failed: ROLLBACK TO SAVEPOINT lakes_savepoint_1, then COMMIT
-  // Jane is saved, the error is still thrown
-}
-```
-
-Inside `addOperation()`, every query goes through `c.query(sql, params)`: the SQL of a query builder's `build()`, or SQL written by hand. Any other query (a model call such as `userTable.create()`, a builder's `execute()` or `get()`, `DB.rawQuery()`, `DB.transaction()`, `DB.beginTransaction()`) would run outside the transaction, so it throws, and `commit()` rolls back.
-
-```typescript
-tx.addOperation(async (c) => {
-  // allowed: a query builder's SQL from build(), or SQL written by hand, sent with c.query()
-  const q = userTable.createQuery()
-    .values({ firstName: 'John', lastName: 'Doe', email: 'john@doe.com' })
-    .build();
-  await c.query(q.sql, q.params);
-  await c.query('INSERT INTO audit (event) VALUES ($1)', ['signup']);
-
-  // refused: these would run outside the transaction, so they throw and commit() rolls back
-  await userTable.create({ firstName: 'Jane', lastName: 'Doe', email: 'jane@doe.com' });
-  await orderTable.where('status', 'pending').get();
-  await DB.rawQuery('SELECT 1');
-});
-```
-
-| Method | What it does |
-|---|---|
-| `begin()` | Starts the transaction and takes a connection from the pool. Call it before `addOperation()`, which throws otherwise. |
-| `addOperation(fn)` | Queues `async (c) => { ... }`. Returns the builder, so calls can be chained. |
-| `savePoint()` | Marks a point between the queued operations (a SAVEPOINT). If an operation after it fails, only what ran after the last point reached is undone; what ran before it is committed. Returns the builder. |
-| `build()` | Prints the statements `commit()` would send, one per line from BEGIN to COMMIT, with each statement's params after `-- params:`, without running anything. Returns the same lines as one string. Await it. |
-| `commit()` | Sends BEGIN, runs the operations one after another, then COMMIT. If one throws: ROLLBACK (or, after a `savePoint()`, ROLLBACK TO the last point reached and COMMIT), the error is thrown again, and the connection goes back to the pool. |
-
-- Nothing is sent before `commit()`, so one operation cannot use a value returned by another: choose ids up front (`uuidv7()`, see [Generating ids](#generating-ids-uuidv4-and-uuidv7)) when a later row needs them.
-- `build()` runs each operation against a stand-in connection that records its queries and returns no rows, so nothing reaches the database and the queue stays ready for `commit()`. An operation that uses a returned row (`rows[0].id`) sees no row there; if it throws, `build()` throws and names the operation.
-- After a failure, `commit()` throws even when the work before a savepoint was committed: catch the error to go on with what was saved.
-- Rows returned by `c.query()` are raw: snake_case keys, and encrypted columns and ids are not decrypted.
-- Only `c.query()` reaches the transaction: other ORM queries inside an operation throw (see above). To use models directly, use `DB.transaction()`.
-
 # Model queries
 
 Queries that start from a model such as `userTable`: reading, joining, paginating, writing and loading relationships.
 
 ## Models
+
+```mermaid
+flowchart LR
+  A["<b>Model</b><br/><code>userTable.where(...)</code>"]
+  B["<b>Query builder</b><br/><code>QueryBuilder</code>"]
+  C["<b>SQL & params</b><br/><code>WHERE email = $1</code>"]
+  D["<b>Database</b><br/><code>pg pool</code>"]
+  A --> B --> C --> D
+  D -.->|"rows: camelCase keys, decrypted"| A
+  style A fill:#e8f0ff,stroke:#3b6fd4,color:#1f3d7a
+  style B fill:#f1ebfb,stroke:#7b4fc4,color:#4b2a85
+  style C fill:#fff5dc,stroke:#c98a12,color:#7a5208
+  style D fill:#e4f5ec,stroke:#2f9e66,color:#1d6142
+```
 
 A table model extends `BaseModel`, typed by the table's interface. Models are singletons, so every call goes through the one model instance: `userTable.find(1)`.
 
@@ -1316,7 +953,6 @@ await orderTable.insertUsing(['userId'], userTable.where('role', 'vip'));       
 - `updated_at` is set to `NOW()` unless `updatedAt` is given, as `update()` does.
 - Both return the written rows of the model's table, like `create()` and `update()`; use `.length` for the count.
 - A column copied with `column()` or `insertUsing()` is copied as stored: an encrypted value stays encrypted, so copy it only into a column that is encrypted too.
-- `insertSelectQuery()` and `updateSelectQuery()` were removed in 0.2.3: use these.
 
 Eager loading relationships: pass a model's relationship method to `with()` or `withOnly()`. The relation can come from either side of the link:
 
@@ -1367,9 +1003,21 @@ Good to know:
 - `hidden` is not applied to results yet.
 - A column as a value is written `column('users.credit')`: it takes a typed column name, never SQL.
 
-The earlier methods still work: `find('email', value)`, `selectQuery()`, `selectWithQuery().withOnly(...)` and the other query builders. `fromQuery()` and `fromWithBuilder()` are now `selectQuery()` and `selectWithQuery()`, and a query runs with `get()` or `execute()` (the query's `find()` was removed; use `first()` for one row). `insertSelectQuery()` and `updateSelectQuery()` were removed: use `insertUsing()` and `update()` on a join. `upsetQuery()` is now `upsertQuery()`. `findWhere(column, value)` and `getAll()` were removed in 0.2.6: use `where(column, value).get()` and `all()`.
-
 ## update() and delete() on model queries
+
+```mermaid
+flowchart LR
+  A["<b>Model</b><br/><code>orderTable.where(...).update()</code>"]
+  B["<b>Query builder</b><br/><code>UpdateBuilder</code>"]
+  C["<b>SQL & params</b><br/><code>UPDATE ... RETURNING</code>"]
+  D["<b>Database</b><br/><code>pg pool</code>"]
+  A --> B --> C --> D
+  D -.->|"the updated rows, or the number deleted"| A
+  style A fill:#e8f0ff,stroke:#3b6fd4,color:#1f3d7a
+  style B fill:#f1ebfb,stroke:#7b4fc4,color:#4b2a85
+  style C fill:#fff5dc,stroke:#c98a12,color:#7a5208
+  style D fill:#e4f5ec,stroke:#2f9e66,color:#1d6142
+```
 
 `update()` and `delete()` work on model queries too, after `where()` or a `join()`:
 
@@ -1388,11 +1036,497 @@ await orderTable.join(userTable, 'userId', 'id').whereNotNull('users.deletedAt')
 - Without `where()`, they update or delete every row of the table, as the SQL would.
 - Through a join they work after `join()` and `crossJoin()`, and throw after `leftJoin()` / `rightJoin()`.
 
+# Builder queries
+
+Builders hold a query until you run it: `build()` returns its SQL and params, `execute()` runs it. `TransactionBuilder` queues operations and runs them with `commit()`.
+
+## Query builders: build() and execute()
+
+```mermaid
+flowchart LR
+  A["<b>Query builder</b><br/><code>userTable.createQuery()...</code>"]
+  B["<b>SQL & params</b><br/><code>build()</code>"]
+  C["<b>Database</b><br/><code>execute()</code>"]
+  A --> B --> C
+  C -.->|"rows typed by the model"| A
+  style A fill:#f1ebfb,stroke:#7b4fc4,color:#4b2a85
+  style B fill:#fff5dc,stroke:#c98a12,color:#7a5208
+  style C fill:#e4f5ec,stroke:#2f9e66,color:#1d6142
+```
+
+Every builder has the same two methods: `build()` returns the SQL and its params without running anything (for logs, tests, or `c.query()` in a `TransactionBuilder`), and `execute()` runs it. That covers the write builders below, the schema builders (`createTable()`, `alterTable()`, `dropTable()`), and every query: on a SELECT, `execute()` returns the rows (camelCase, decrypted) and `first()` returns the first one, or null. Values go through encryption like any other write.
+
+`execute()` is typed by the model's interface: `userTable.createQuery()...execute()` is a `Promise<User | null>`, `orderTable.updateQuery()...execute()` a `Promise<Order[]>`. It takes no type argument.
+
+`execute()` belongs to builders only. A `TransactionBuilder` is not one: it runs its operations with `commit()`.
+
+### Select: selectQuery(), selectWithQuery(), selectJoinQuery()
+
+The three SELECT builders of a model: a plain SELECT, one that also loads relations, and one with joins. `execute()` (or `get()`) runs them; `build()` shows the SQL.
+
+```typescript
+// selectQuery(): a SELECT on the model's table
+const does = await userTable.selectQuery()
+  .select('id', 'email')
+  .where('lastName', 'Doe')
+  .orderBy('createdAt', 'DESC')
+  .limit(10)
+  .execute();                                   // User[]
+// SELECT id, email FROM users WHERE last_name = $1 ORDER BY created_at DESC LIMIT 10
+// params: ['Doe']
+
+// selectWithQuery(): a SELECT that also loads a relation, in a second query
+const johnWithOrders = await userTable.selectWithQuery()
+  .withOnly(userTable.orders())
+  .selectAll()
+  .where('id', 1)
+  .execute();                                   // [{ ...john, orders: Order[] }]
+// SELECT * FROM users WHERE id = $1
+// SELECT * FROM orders WHERE user_id IN ($1)
+
+// selectJoinQuery(): a SELECT with joins
+const paid = await orderTable.selectJoinQuery()
+  .join(userTable, 'orders.userId', 'users.id')
+  .select('orders.id', 'orders.status', 'users.email')
+  .where('orders.status', 'paid')
+  .execute();
+// SELECT orders.id, orders.status, users.email FROM orders
+//   INNER JOIN users ON orders.user_id = users.id WHERE orders.status = $1
+```
+
+### Insert
+
+```typescript
+const insert = userTable.createQuery()
+  .values({ firstName: 'John', lastName: 'Doe', email: 'john@doe.com' })
+  .build();
+// insert.sql:    INSERT INTO users (first_name, last_name, email) VALUES ($1, $2, $3) RETURNING *
+// insert.params: ['John', 'Doe', 'john@doe.com']
+
+const john = await userTable.createQuery()
+  .values({ firstName: 'John', lastName: 'Doe' })
+  .set('email', 'john@doe.com')            // one column at a time works too
+  .execute();                              // User | null
+
+const orders = await orderTable.insertQuery()
+  .values([
+    { userId: 1, quantity: 2, price: 10, status: 'pending' },
+    { userId: 2, quantity: 1, price: 25, status: 'pending' },
+  ])
+  .execute();                              // Order[]
+// INSERT INTO orders (user_id, quantity, price, status) VALUES ($1, $2, $3, $4), ($5, $6, $7, $8) RETURNING *
+```
+
+### Update and delete
+
+`updateQuery()` and `deleteQuery()` take the same conditions as a SELECT: `where(column, value)`, `where(column, operator, value)`, `whereIn()`, `whereNull()` and `whereNotNull()`. `set()` takes one column and its value, or an object of columns.
+
+```typescript
+await orderTable.updateQuery().set('status', 'paid').where('id', 3).execute();
+// UPDATE orders SET status = $2, updated_at = NOW() WHERE id = $1 RETURNING orders.*
+
+await orderTable.updateQuery()
+  .set({ status: 'shipped', price: 12 })
+  .where('status', 'paid')
+  .whereIn('userId', [1, 2])
+  .execute();                              // Order[], the updated rows
+// UPDATE orders SET status = $4, price = $5, updated_at = NOW()
+//   WHERE status = $1 AND user_id IN ($2, $3) RETURNING orders.*
+
+await orderTable.deleteQuery().where('status', 'cancelled').execute();   // the number deleted
+// DELETE FROM orders WHERE status = $1
+await orderTable.deleteQuery().where('price', '<', 1).whereNull('userId').execute();
+// DELETE FROM orders WHERE price < $1 AND user_id IS NULL
+```
+
+An update or a delete without a condition would change every row of the table, so `build()` and `execute()` throw instead. Call `all()` when that is what you mean:
+
+```typescript
+await sessionTable.deleteQuery().execute();
+// Error: LakesORM: deleteQuery() without where() would change every row of sessions; call all() if that is meant
+
+await sessionTable.deleteQuery().all().execute();
+// DELETE FROM sessions
+```
+
+An empty `whereIn('id', [])` counts as a condition: it matches no row (`WHERE FALSE`).
+
+### Upsert: upsertQuery()
+
+```typescript
+// insert, or update the row that has the same email (needs a UNIQUE constraint on email)
+const users = await userTable.upsertQuery()
+  .values([{ firstName: 'John', lastName: 'Doe', email: 'john@doe.com' }])
+  .conflictOn('email')
+  .doUpdateSet('firstName', 'lastName')
+  .execute();                              // User[]
+// INSERT INTO users (first_name, last_name, email) VALUES ($1, $2, $3)
+//   ON CONFLICT (email) DO UPDATE SET first_name = EXCLUDED.first_name,
+//   last_name = EXCLUDED.last_name, updated_at = NOW() RETURNING *
+```
+
+Without `doUpdateSet()`, every inserted column but `id` is updated.
+
+### Insert the rows of another query: insertUsingQuery()
+
+`insertUsingQuery()` is the builder `insertUsing()` runs: `columns()` lists the columns the selected values go into, in order, `from()` takes the query, and `values()` sets the same constants on every row.
+
+```typescript
+const created = await orderTable.insertUsingQuery()
+  .columns(['userId', 'price'])
+  .from(userTable.select('id', 'credit').where('role', 'vip'))
+  .values({ status: 'pending' })
+  .execute();                              // Order[]
+// INSERT INTO orders (user_id, price, status)
+//   SELECT source.*, $2 FROM (SELECT id, credit FROM users WHERE role = $1) AS source RETURNING *
+```
+
+`insertUsing(columns, query, values)` also checks at compile time that the selected columns have the types of the columns they go into; prefer it in application code.
+
+### Any query
+
+```typescript
+// the SELECT, or the UPDATE / DELETE it would send
+userTable.where('email', 'john@doe.com').select('id', 'email').build();
+// SELECT id, email FROM users WHERE email = $1
+await userTable.where('email', 'john@doe.com').select('id', 'email').execute();   // the rows
+orderTable.where('status', 'pending').buildUpdate({ status: 'paid' });
+// UPDATE orders SET status = $2, updated_at = NOW() WHERE status = $1 RETURNING orders.*
+orderTable.where('status', 'cancelled').buildDelete();
+// DELETE FROM orders WHERE status = $1
+```
+
+| Builder | `execute()` returns |
+|---|---|
+| `createQuery()` | the new row, or null |
+| `insertQuery()`, `updateQuery()`, `upsertQuery()`, `insertUsingQuery()` | the rows written |
+| `deleteQuery()` | the number of rows deleted |
+| `createTable()`, `alterTable()`, `dropTable()` | null |
+| any SELECT query (`where()`, `query()`, `selectQuery()`, `selectWithQuery()`, `selectJoinQuery()`, `join()`...) | the rows, with `execute()` or `get()` (the same); `first()` gives the first one, or null |
+
+- `insertQuery()` and `upsertQuery()` write every column any row sets; a row that leaves one out gets the column's `DEFAULT`. An attribute set to `undefined` is left out.
+- In an upsert, give every row the same columns: on conflict, a column a row left out is updated to its default.
+- `updateQuery()` and `deleteQuery()` refuse to run without a condition; `all()` allows it.
+- `createQuery()` with no values sends `INSERT INTO table DEFAULT VALUES`.
+
+## TransactionBuilder
+
+```mermaid
+flowchart LR
+  A["<b>Query builder</b><br/><code>createQuery()...build()</code>"]
+  B["<b>SQL & params</b><br/><code>c.query(sql, params)</code>"]
+  C["<b>TransactionBuilder</b><br/><code>BEGIN ... COMMIT</code>"]
+  D["<b>Database</b><br/><code>one connection</code>"]
+  A --> B --> C --> D
+  D -.->|"success, or the error after ROLLBACK"| A
+  style A fill:#f1ebfb,stroke:#7b4fc4,color:#4b2a85
+  style B fill:#fff5dc,stroke:#c98a12,color:#7a5208
+  style C fill:#eef1f5,stroke:#5b6b7c,color:#36434f
+  style D fill:#e4f5ec,stroke:#2f9e66,color:#1d6142
+```
+
+Operations are queued with `addOperation()` and run in one transaction by `commit()`. Each operation receives the transaction's connection `c`; build each query with `.build()` and send it with `c.query(sql, params)`. A full example is in [Some Migration codes](#some-migration-codes-dont-copy-this-code).
+
+```typescript
+import { TransactionBuilder } from '@blm/lakesorm';
+
+const tx = new TransactionBuilder();
+await tx.begin();
+
+tx.addOperation(async (c) => {
+  const q = userTable.createQuery().values({ firstName: 'John', lastName: 'Doe', email: 'john@doe.com' }).build();
+  await c.query(q.sql, q.params);
+});
+
+const result = await tx.commit();   // BEGIN, the operations in order, COMMIT
+// { success: true, message: 'Transaction completed.' }
+
+// savePoint(): if an operation after it fails, the work before it is still committed
+const tx2 = new TransactionBuilder();
+await tx2.begin();
+tx2.addOperation(async (c) => {
+    await c.query('INSERT INTO users (email) VALUES ($1)', ['jane@doe.com']);
+  })
+  .savePoint()
+  .addOperation(async (c) => {
+    await c.query('INSERT INTO audit (event) VALUES ($1)', ['signup']);
+  });
+
+// build(): prints the SQL commit() would send, line by line, without running anything
+await tx2.build();
+// BEGIN
+// INSERT INTO users (email) VALUES ($1) -- params: ["jane@doe.com"]
+// SAVEPOINT lakes_savepoint_1
+// INSERT INTO audit (event) VALUES ($1) -- params: ["signup"]
+// COMMIT
+
+try {
+  await tx2.commit();
+} catch (error) {
+  // the audit insert failed: ROLLBACK TO SAVEPOINT lakes_savepoint_1, then COMMIT
+  // Jane is saved, the error is still thrown
+}
+```
+
+Inside `addOperation()`, every query goes through `c.query(sql, params)`: the SQL of a query builder's `build()`, or SQL written by hand. Any other query (a model call such as `userTable.create()`, a builder's `execute()` or `get()`, `DB.rawQuery()`, `DB.transaction()`, `DB.beginTransaction()`) would run outside the transaction, so it throws, and `commit()` rolls back.
+
+```typescript
+tx.addOperation(async (c) => {
+  // allowed: a query builder's SQL from build(), or SQL written by hand, sent with c.query()
+  const q = userTable.createQuery()
+    .values({ firstName: 'John', lastName: 'Doe', email: 'john@doe.com' })
+    .build();
+  await c.query(q.sql, q.params);
+  await c.query('INSERT INTO audit (event) VALUES ($1)', ['signup']);
+
+  // refused: these would run outside the transaction, so they throw and commit() rolls back
+  await userTable.create({ firstName: 'Jane', lastName: 'Doe', email: 'jane@doe.com' });
+  await orderTable.where('status', 'pending').get();
+  await DB.rawQuery('SELECT 1');
+});
+```
+
+| Method | What it does |
+|---|---|
+| `begin()` | Starts the transaction and takes a connection from the pool. Call it before `addOperation()`, which throws otherwise. |
+| `addOperation(fn)` | Queues `async (c) => { ... }`. Returns the builder, so calls can be chained. |
+| `savePoint()` | Marks a point between the queued operations (a SAVEPOINT). If an operation after it fails, only what ran after the last point reached is undone; what ran before it is committed. Returns the builder. |
+| `build()` | Prints the statements `commit()` would send, one per line from BEGIN to COMMIT, with each statement's params after `-- params:`, without running anything. Returns the same lines as one string. Await it. |
+| `commit()` | Sends BEGIN, runs the operations one after another, then COMMIT. If one throws: ROLLBACK (or, after a `savePoint()`, ROLLBACK TO the last point reached and COMMIT), the error is thrown again, and the connection goes back to the pool. |
+
+- Nothing is sent before `commit()`, so one operation cannot use a value returned by another: choose ids up front (`uuidv7()`, see [Generating ids](#generating-ids-uuidv4-and-uuidv7)) when a later row needs them.
+- `build()` runs each operation against a stand-in connection that records its queries and returns no rows, so nothing reaches the database and the queue stays ready for `commit()`. An operation that uses a returned row (`rows[0].id`) sees no row there; if it throws, `build()` throws and names the operation.
+- After a failure, `commit()` throws even when the work before a savepoint was committed: catch the error to go on with what was saved.
+- Rows returned by `c.query()` are raw: snake_case keys, and encrypted columns and ids are not decrypted.
+- Only `c.query()` reaches the transaction: other ORM queries inside an operation throw (see above). To use models directly, use `DB.transaction()`.
+
+# DB queries
+
+Queries that start from `DB`: tables without a model (`DB.table()`), SQL written by hand (`DB.rawQuery()`) and transactions (`DB.transaction()`, `DB.beginTransaction()`).
+
+## Queries without a model: DB.table()
+
+```mermaid
+flowchart LR
+  A["<b>DB.table()</b><br/><code>DB.table('users')</code>"]
+  B["<b>Query builder</b><br/><code>QueryBuilder</code>"]
+  C["<b>SQL & params</b><br/><code>WHERE ... = $1</code>"]
+  D["<b>Database</b><br/><code>pg pool</code>"]
+  A --> B --> C --> D
+  D -.->|"rows: camelCase keys"| A
+  style A fill:#e8f0ff,stroke:#3b6fd4,color:#1f3d7a
+  style B fill:#f1ebfb,stroke:#7b4fc4,color:#4b2a85
+  style C fill:#fff5dc,stroke:#c98a12,color:#7a5208
+  style D fill:#e4f5ec,stroke:#2f9e66,color:#1d6142
+```
+
+`DB.table()` queries a table without writing a model class. It has the same queries as a model (`find`, `where`, `join`, `create`, `insert`, `insertUsing`, `paginate`, ...). Pass the row's interface to type the columns and values; without one, any column name is accepted and rows are `Record<string, any>`.
+
+```typescript
+import { DB } from '@blm/lakesorm';
+import type { User } from './src/database/lakes/tables/user';
+
+const users = DB.table<User>('users');
+
+const does = await users.where('lastName', 'Doe').orderBy('firstName').execute();
+// SELECT * FROM users WHERE last_name = $1 ORDER BY first_name ASC
+// params: ['Doe']
+
+const john = await users.find(1);                        // by primary key, or null
+await users.create({ firstName: 'John', lastName: 'Doe', email: 'john@doe.com' });
+
+// update or delete the rows a query matches
+const renamed = await users.whereNull('deletedAt').where('email', 'john@doe.com').update({ lastName: 'Smith' });
+// UPDATE users SET last_name = $2 WHERE deleted_at IS NULL AND email = $1 RETURNING users.*
+// params: ['john@doe.com', 'Smith']   -> the updated rows
+
+const removed = await DB.table('sessions').where('expiresAt', '<', new Date()).delete();
+// DELETE FROM sessions WHERE expires_at < $1   -> the number of rows deleted
+
+// without an interface: any column, rows are Record<string, any>
+const errors = await DB.table('logs').where('level', 'error').latest().take(50).execute();
+
+// a model can join a table it has no model for
+await orderTable.join(DB.table<User>('users'), 'userId', 'id').select('orders.id', 'users.email').execute();
+
+users.where('nickname', 'x');           // compile error: not a column of User
+users.where('id', 1).update({ id: 2 }); // compile error: id is readonly
+```
+
+Options, for what a model class would declare:
+
+| Option | Default | What it does |
+|---|---|---|
+| `primaryKey` | `'id'` | The column `find()`, `update(id, ...)` and `destroy()` use. |
+| `encryptedColumns` | `[]` | Columns stored encrypted, as on a model. |
+| `encryptedIds` | `[]` | Id columns stored encrypted (needs `APP_KEY`). |
+| `timestamps` | `false` | Whether updates set `updated_at = NOW()`. Off by default, since the table may have no such column; models always set it. |
+
+```typescript
+const accounts = DB.table<Account>('accounts', { primaryKey: 'email', timestamps: true });
+await accounts.where('id', 1).update({ lastName: 'Smith' });
+// UPDATE accounts SET last_name = $2, updated_at = NOW() WHERE id = $1 RETURNING accounts.*
+```
+
+## Raw SQL: DB.rawQuery()
+
+```mermaid
+flowchart LR
+  A["<b>SQL & params</b><br/><code>DB.rawQuery(sql, params)</code>"]
+  B["<b>Database</b><br/><code>pg pool</code>"]
+  A --> B
+  B -.->|"rows: camelCase keys, not decrypted"| A
+  style A fill:#fff5dc,stroke:#c98a12,color:#7a5208
+  style B fill:#e4f5ec,stroke:#2f9e66,color:#1d6142
+```
+
+SQL written by hand runs with `DB.rawQuery(sql, params?)`, on the same connection as every other query. Use it for what the query builders don't cover: aggregates, window functions, CTEs, views. It returns the rows, with camelCase keys:
+
+```typescript
+const totals = await DB.rawQuery<{ userId: number; spent: string }>(
+  'SELECT user_id, SUM(price) AS spent FROM orders WHERE status = $1 GROUP BY user_id',
+  ['paid'],
+);
+// -> [{ userId: 1, spent: '300' }, ...]
+
+await DB.rawQuery('REFRESH MATERIALIZED VIEW monthly_totals');   // no rows: []
+```
+
+- Put values in `params` and refer to them as `$1`, `$2`, ... in the SQL. Never build the SQL string from values (`` `... WHERE email = '${email}'` ``): a value written into the SQL can change what it does (SQL injection), a parameter cannot.
+- The type argument (`<{ userId: number; spent: string }>`) is not checked against the SQL; it only types the result. PostgreSQL returns `SUM`, `COUNT` and `numeric` columns as strings.
+- A statement without `RETURNING` (`UPDATE`, `DELETE`, `CREATE ...`) gives `[]`. Encrypted columns come back as stored, since no model says which are encrypted.
+
+## Transactions: DB.transaction()
+
+```mermaid
+flowchart LR
+  A["<b>Your queries</b><br/><code>models, DB.table(), DB.rawQuery()</code>"]
+  B["<b>SQL & params</b><br/><code>every query of the callback</code>"]
+  C["<b>Transaction</b><br/><code>BEGIN ... COMMIT / ROLLBACK</code>"]
+  D["<b>Database</b><br/><code>one connection</code>"]
+  A --> B --> C --> D
+  D -.->|"what the callback returns"| A
+  style A fill:#e8f0ff,stroke:#3b6fd4,color:#1f3d7a
+  style B fill:#fff5dc,stroke:#c98a12,color:#7a5208
+  style C fill:#eef1f5,stroke:#5b6b7c,color:#36434f
+  style D fill:#e4f5ec,stroke:#2f9e66,color:#1d6142
+```
+
+`DB.transaction(async () => { ... })` runs its callback in one transaction and returns what the callback returns. Every query made inside it, by models, `DB.table()` or `DB.rawQuery()`, however deep the calls go, runs on the transaction's connection. When the callback finishes, the transaction is committed; when it throws, everything is rolled back and the error is thrown again.
+
+```typescript
+import { DB } from '@blm/lakesorm';
+
+// a user and their first order: both are saved, or neither
+const order = await DB.transaction(async () => {
+  const user = await userTable.create({ firstName: 'John', lastName: 'Doe', email: 'john@doe.com' });
+  return await orderTable.create({ userId: user!.id!, quantity: 2, price: 200, status: 'pending' });
+});
+// BEGIN
+// INSERT INTO users (first_name, last_name, email) VALUES ($1, $2, $3) RETURNING *
+// INSERT INTO orders (user_id, quantity, price, status) VALUES ($1, $2, $3, $4) RETURNING *
+// COMMIT
+
+// an error undoes everything the callback did
+try {
+  await DB.transaction(async () => {
+    await orderTable.where('status', 'pending').update({ status: 'paid' });
+    await DB.rawQuery('UPDATE stats SET paid = paid + 1');
+    throw new Error('payment refused');
+  });
+} catch (error) {
+  // ROLLBACK ran: no order is paid and stats are unchanged
+}
+
+// a transaction inside another is a savepoint: if it throws, only its own queries are undone
+await DB.transaction(async () => {
+  await userTable.create({ firstName: 'Jane', lastName: 'Doe', email: 'jane@doe.com' });
+
+  await DB.transaction(async () => {
+    await DB.rawQuery('INSERT INTO audit (event) VALUES ($1)', ['signup']);
+  }).catch(() => {});   // the audit row is undone, the user is still saved
+});
+// BEGIN, INSERT users, SAVEPOINT lakes_savepoint_1, INSERT audit,
+// ROLLBACK TO SAVEPOINT lakes_savepoint_1, COMMIT
+```
+
+- Await every query inside the callback. A query started there but still running after the callback ends throws (`a query ran after its DB.transaction() ended`) instead of running outside the transaction.
+- `Promise.all` inside the callback works: the queries share the transaction's connection and run one after another. Run nested `DB.transaction()` calls one at a time.
+- A transaction holds one connection from the pool until it ends, so keep slow work (HTTP calls, file uploads) outside the callback.
+- To queue built queries and run them at once, see [TransactionBuilder](#transactionbuilder).
+
+## Transactions by hand: DB.beginTransaction()
+
+When a callback doesn't fit, start and end the transaction yourself:
+
+```typescript
+import { DB } from '@blm/lakesorm';
+
+await DB.beginTransaction();
+try {
+  const user = await userTable.create({ firstName: 'John', lastName: 'Doe', email: 'john@doe.com' });
+  await orderTable.create({ userId: user!.id!, quantity: 2, price: 200, status: 'pending' });
+  await DB.commit();
+} catch (error) {
+  await DB.rollBack();
+  throw error;
+}
+// BEGIN, INSERT users, INSERT orders, COMMIT (or ROLLBACK)
+```
+
+| Call | SQL |
+|---|---|
+| `DB.beginTransaction()` | BEGIN; inside an open transaction, SAVEPOINT (a nested level) |
+| `DB.commit()` | COMMIT, or RELEASE the savepoint of the innermost level |
+| `DB.rollBack()` | ROLLBACK, or undo only the innermost level |
+| `DB.savePoint()` | SAVEPOINT; returns its name, e.g. 'lakes_savepoint_1' |
+| `DB.rollBack(point)` | ROLLBACK TO that savepoint; the transaction stays open |
+
+```typescript
+// a savepoint: undo part of the work and keep the rest
+await DB.beginTransaction();
+await userTable.create({ firstName: 'Jane', lastName: 'Doe', email: 'jane@doe.com' });
+
+const point = await DB.savePoint();               // SAVEPOINT lakes_savepoint_1
+try {
+  await DB.rawQuery('INSERT INTO audit (event) VALUES ($1)', ['signup']);
+} catch {
+  await DB.rollBack(point);                       // ROLLBACK TO SAVEPOINT lakes_savepoint_1
+}
+await DB.commit();                                // the user is saved either way
+
+// nested: a second beginTransaction() opens a level that the next commit() / rollBack() ends
+await DB.beginTransaction();                      // BEGIN
+await DB.beginTransaction();                      // SAVEPOINT lakes_savepoint_1
+await DB.rawQuery('DELETE FROM sessions');
+await DB.rollBack();                              // ROLLBACK TO SAVEPOINT ...: only the delete is undone
+await DB.commit();                                // COMMIT
+```
+
+- Every query made after `DB.beginTransaction()` by the code that called it (models, `DB.table()`, `DB.rawQuery()`, however deep the calls go) runs in the transaction. Other requests served at the same time are not affected.
+- The connection stays out of the pool until the transaction ends: make sure every path reaches `DB.commit()` or `DB.rollBack()` (use `try`/`catch` as above). When that is hard, prefer `DB.transaction()`, which always ends it.
+- `DB.commit()`, `DB.rollBack()` and `DB.savePoint()` throw when no transaction is open.
+- Inside a `DB.transaction()` callback, `DB.beginTransaction()` opens a level and `DB.savePoint()` works, but `DB.commit()` cannot end the callback's own transaction (it throws): the callback commits when it returns. A `DB.transaction()` after `DB.beginTransaction()` is a savepoint of it.
+
 # Tools
 
 Encryption of columns and ids, and the UUID generators.
 
 ## Encrypted columns
+
+```mermaid
+flowchart LR
+  A["<b>Model</b><br/><code>create({ telephone })</code>"]
+  B["<b>Encrypt</b><br/><code>AES-256 with APP_KEY</code>"]
+  C["<b>SQL & params</b><br/><code>encrypted values</code>"]
+  D["<b>Database</b><br/><code>stored encrypted</code>"]
+  A --> B --> C --> D
+  D -.->|"decrypted when read through the model"| A
+  style A fill:#e8f0ff,stroke:#3b6fd4,color:#1f3d7a
+  style B fill:#fde8ef,stroke:#c43d6b,color:#7d1f42
+  style C fill:#fff5dc,stroke:#c98a12,color:#7a5208
+  style D fill:#e4f5ec,stroke:#2f9e66,color:#1d6142
+```
 
 Columns listed in a model's `encryptedColumns` are stored encrypted. Your code reads and writes plain values: the ORM encrypts on insert and update, and decrypts the rows it returns. Set `APP_KEY` first (see [Key Environment Variables](#key-environment-variables)).
 
