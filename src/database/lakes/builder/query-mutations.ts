@@ -5,9 +5,10 @@
 import type { BuiltQuery } from "../interfaces/structure";
 import type { ColumnNames, ValueOperator, Writable, WritableKeys } from "../types/type-db";
 import type { UpdateValues } from "./column-ref";
-import { Database } from "./database";
+import { Database } from "../tools/database";
 import { QueryBuilder } from "./query-builder";
-import { LakesOrmError } from "../errors";
+import { LakesError } from "../tools/lakes-error";
+import type { SelectSource } from '../interfaces/structure';
 
 
 // the attributes of a row that are set: undefined ones are left out, so the column keeps its DEFAULT
@@ -40,7 +41,7 @@ export class CreateBuilder<T extends object> extends Database {
 
   constructor(table: string, encryptedColumns: string[]) {
     super();
-    this.tableName = table;
+    this.tableName = this.sqlName(table, 'table');
     this.encryptedColumns = encryptedColumns.map(column => this.camelToSnakeCase(column));
   }
 
@@ -92,7 +93,7 @@ export class InsertBuilder<T extends object> extends Database {
 
   constructor(table: string, encryptedColumns: string[]) {
     super();
-    this.tableName = table;
+    this.tableName = this.sqlName(table, 'table');
     this.encryptedColumns = encryptedColumns.map(column => this.camelToSnakeCase(column));
   }
 
@@ -104,7 +105,7 @@ export class InsertBuilder<T extends object> extends Database {
 
   build(): BuiltQuery {
     if (this.rows.length === 0) {
-      throw new LakesOrmError("LakesORM: insertQuery() needs at least one row in values()");
+      throw new LakesError("LakesORM: insertQuery() needs at least one row in values()");
     }
 
     // encrypted ids are generated once, so build() is repeatable
@@ -141,7 +142,7 @@ export class UpsertQueryBuilder<T extends object> extends Database {
 
   constructor(table: string, encryptedColumns: string[]) {
     super();
-    this.tableName = table;
+    this.tableName = this.sqlName(table, 'table');
     this.encryptedColumns = encryptedColumns.map(column => this.camelToSnakeCase(column));
   }
 
@@ -153,22 +154,22 @@ export class UpsertQueryBuilder<T extends object> extends Database {
 
   /** The columns of the unique constraint a conflict is detected on. */
   conflictOn(...columns: ColumnNames<T>[]): this {
-    this.conflictColumns = columns.map(column => this.camelToSnakeCase(column));
+    this.conflictColumns = columns.map(column => this.sqlName(column));
     return this;
   }
 
   /** The columns a conflicting row takes from the new one. */
   doUpdateSet(...columns: ColumnNames<T>[]): this {
-    this.updateColumns = columns.map(column => this.camelToSnakeCase(column));
+    this.updateColumns = columns.map(column => this.sqlName(column));
     return this;
   }
 
   build(): BuiltQuery {
     if (this.rows.length === 0) {
-      throw new LakesOrmError("LakesORM: upsertQuery() needs at least one row in values()");
+      throw new LakesError("LakesORM: upsertQuery() needs at least one row in values()");
     }
     if (this.conflictColumns.length === 0) {
-      throw new LakesOrmError("LakesORM: upsertQuery() needs the conflictOn() columns");
+      throw new LakesError("LakesORM: upsertQuery() needs the conflictOn() columns");
     }
 
     this.rows = this.withIds(this.rows);
@@ -182,9 +183,12 @@ export class UpsertQueryBuilder<T extends object> extends Database {
       .map(column => `${column} = EXCLUDED.${column}`);
     if (this.touchesUpdatedAt) updated.push('updated_at = NOW()');
 
+    // nothing to update (every inserted column is the id): a conflicting row is kept as it is
+    const onConflict = updated.length > 0 ? `DO UPDATE SET ${updated.join(', ')}` : 'DO NOTHING';
+
     return {
       sql: `INSERT INTO ${this.tableName} (${columns.join(', ')}) VALUES ${values}`
-        + ` ON CONFLICT (${this.conflictColumns.join(', ')}) DO UPDATE SET ${updated.join(', ')} RETURNING *`,
+        + ` ON CONFLICT (${this.conflictColumns.join(', ')}) ${onConflict} RETURNING *`,
       params,
     };
   }
@@ -212,7 +216,7 @@ abstract class FilteredWrite<T extends object> extends Database {
 
   constructor(table: string, encryptedColumns: string[], private readonly statement: 'updateQuery' | 'deleteQuery') {
     super();
-    this.tableName = table;
+    this.tableName = this.sqlName(table, 'table');
     this.encryptedColumns = encryptedColumns.map(column => this.camelToSnakeCase(column));
     this.query = new QueryBuilder<T>(table, encryptedColumns);
   }
@@ -264,7 +268,7 @@ abstract class FilteredWrite<T extends object> extends Database {
 
   protected checkFiltered(): void {
     if (!this.filtered && !this.everyRow) {
-      throw new LakesOrmError(`LakesORM: ${this.statement}() without where() would change every row of ${this.tableName}; call all() if that is meant`);
+      throw new LakesError(`LakesORM: ${this.statement}() without where() would change every row of ${this.tableName}; call all() if that is meant`);
     }
   }
 }
@@ -289,7 +293,7 @@ export class UpdateBuilder<T extends object> extends FilteredWrite<T> {
 
   build(): BuiltQuery {
     this.checkFiltered();
-    return this.query.buildUpdate(this.updates);
+    return this.query.buildUpdate(this.updates, true);
   }
 
   /** Runs the UPDATE: the updated rows. */
@@ -310,7 +314,7 @@ export class DeleteQueryBuilder<T extends object> extends FilteredWrite<T> {
 
   build(): BuiltQuery {
     this.checkFiltered();
-    return this.query.buildDelete();
+    return this.query.buildDelete(true);
   }
 
   /** Runs the DELETE: the number of rows deleted. */
@@ -322,11 +326,6 @@ export class DeleteQueryBuilder<T extends object> extends FilteredWrite<T> {
   }
 }
 
-
-/** A query whose SELECT feeds insertUsingQuery(): any builder with build(). */
-export interface SelectSource {
-  build(): BuiltQuery;
-}
 
 /**
  * INSERT INTO table (columns) SELECT ...: the rows another query selects.
@@ -350,7 +349,7 @@ export class InsertUsingBuilder<T extends object> extends Database {
 
   constructor(table: string, encryptedColumns: string[]) {
     super();
-    this.tableName = this.camelToSnakeCase(table);
+    this.tableName = this.sqlName(table, 'table');
     this.encryptedColumns = encryptedColumns.map(column => this.camelToSnakeCase(column));
   }
 
@@ -374,10 +373,10 @@ export class InsertUsingBuilder<T extends object> extends Database {
 
   build(): BuiltQuery {
     if (this.targetColumns.length === 0) {
-      throw new LakesOrmError("LakesORM: insertUsingQuery() needs at least one column in columns()");
+      throw new LakesError("LakesORM: insertUsingQuery() needs at least one column in columns()");
     }
     if (!this.source) {
-      throw new LakesOrmError("LakesORM: insertUsingQuery() needs the query to insert from(...)");
+      throw new LakesError("LakesORM: insertUsingQuery() needs the query to insert from(...)");
     }
 
     const source = this.source.build();
@@ -385,7 +384,7 @@ export class InsertUsingBuilder<T extends object> extends Database {
 
     // constants are encrypted as in any other write; undefined ones are left out
     const constants = Object.entries(this.convertKeysToSnakeCase(definedOnly(this.constants)));
-    const target = [...this.targetColumns.map(column => this.camelToSnakeCase(column)), ...constants.map(([column]) => column)];
+    const target = [...this.targetColumns.map(column => this.sqlName(column)), ...constants.map(([column]) => column)];
 
     // the source query keeps its own placeholders ($1..); the constants come after them
     let select = source.sql;

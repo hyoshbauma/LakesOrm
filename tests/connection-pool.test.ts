@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { Database } from "../src/database/lakes/builder/database";
-import { setLakesLogger, ConsoleLogger, forgetWarnings } from "../src/database/lakes/logger";
+import { Database } from "../src/database/lakes/tools/database";
+import { setLakesLogger, ConsoleLogger, forgetWarnings } from "../src/database/lakes/tools/lakes-logger";
 
 class Probe extends Database {
   get pool() { return this.lakesOrm.db; }

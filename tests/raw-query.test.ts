@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { DB } from "../src/database/lakes/models/table";
-import { connections } from "../src/database/lakes/builder/connection";
+import { connections } from "../src/database/lakes/tools/connection";
 
 process.env.DB_DRIVER = "pgsql";
 

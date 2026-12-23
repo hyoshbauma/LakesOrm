@@ -1,11 +1,11 @@
 //
 import { Injectable } from "../../../container";
-import { TableTemplateService } from "./templates/table.template";
+import { TableTemplate } from "./templates/table.template";
 import { ToolLakesService } from "./tools/tools.service";
-import { MigrationTemplateService } from "./templates/migration.template";
-import { databaseDataPath, schemaPath } from "./tools/location";
+import { MigrationTemplate } from "./templates/migration.template";
+import { databaseDataPath, schemaPath } from "./tools/files-location";
 import type {  DatabaseJson, DateTimeLakes, TableSchema } from "./interfaces/structure";
-import { LakesOrmError } from "./errors";
+import { LakesError } from "./tools/lakes-error";
 
 const structure = databaseDataPath + '/database.json';
 
@@ -16,8 +16,8 @@ export class LakesFilesService
     // Accepts dependencies through constructor injection
     constructor(
         private toolService: ToolLakesService,
-        private tableTemplateService: TableTemplateService,  
-        private migrationTemplateService : MigrationTemplateService) {}
+        private tableTemplate: TableTemplate,  
+        private migrationTemplate : MigrationTemplate) {}
 
     
     // set the name
@@ -65,7 +65,7 @@ export class LakesFilesService
         try {
             return await Bun.file(path).json();
         } catch (error) {
-            throw new LakesOrmError(`${path} is not valid JSON: ${(error as Error).message}. Fix the file, or restore it from version control`, { cause: error });
+            throw new LakesError(`${path} is not valid JSON: ${(error as Error).message}. Fix the file, or restore it from version control`, { cause: error });
         }
     }
 
@@ -187,7 +187,7 @@ export interface belongsTo<T extends object = DatabaseSchema> {
         const database: DatabaseJson = await this.getDbJsonSchema();
 
         // check if the table exist
-        if(this.ifTableExist(tableSchema.name, database)) throw new LakesOrmError(`table ${tableSchema.name} already exists in database.json; choose another name, or delete it first (bun lakes table -d ${tableSchema.name})`);
+        if(this.ifTableExist(tableSchema.name, database)) throw new LakesError(`table ${tableSchema.name} already exists in database.json; choose another name, or delete it first (bun lakes table -d ${tableSchema.name})`);
 
         // push new table
         database.tables.push(tableSchema);
@@ -223,17 +223,30 @@ export interface belongsTo<T extends object = DatabaseSchema> {
     public async createTableFiles(tableName : string): Promise<void>
     {
         
+        // the name becomes an interface, a class, file names and a table: letters, digits and _ only
+        if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(tableName)) {
+            throw new LakesError(`"${tableName}" is not a valid table name: start with a letter, then use letters, digits or _ (orderItem, order_item)`);
+        }
+
         // factory of the table name
-        const tableSchema: TableSchema = this.tableNamesFactory(tableName);
+        let tableSchema: TableSchema = this.tableNamesFactory(tableName);
+
+        // migrations run in the order of their times: two tables made in the same second would run in the
+        // order of their names, so the second one waits for the next second
+        const used = new Set((await this.databaseTables()).map((table) => table.migration));
+        while (used.has(tableSchema.migration)) {
+            await Bun.sleep(200);
+            tableSchema = this.tableNamesFactory(tableName);
+        }
 
         // add the table to the JSON Database
         await this.addTableJson(tableSchema);
 
         // create a table Class file
-        await this.tableTemplateService.createFile(tableSchema);
+        await this.tableTemplate.createFile(tableSchema);
 
         // create a table Migration file
-        await this.migrationTemplateService.createFile(tableSchema);
+        await this.migrationTemplate.createFile(tableSchema);
 
     }
 
@@ -250,15 +263,15 @@ export interface belongsTo<T extends object = DatabaseSchema> {
         const tableSchema : TableSchema  | null =   await this.getDatabaseTable(tableName);
 
         if (!tableSchema) {
-            throw new LakesOrmError(`no table named ${tableName} in database.json; the tables created with "table -c" are listed there`);
+            throw new LakesError(`no table named ${tableName} in database.json; the tables created with "table -c" are listed there`);
         }
 
         // remove the table from database.json
         await this.deleteTableJson(tableName);
         // delete a table class file
-        await this.tableTemplateService.deleteFile(tableSchema);
+        await this.tableTemplate.deleteFile(tableSchema);
         // delete a table Migration file
-        await this.migrationTemplateService.deleteFile(tableSchema);
+        await this.migrationTemplate.deleteFile(tableSchema);
     }
 
     

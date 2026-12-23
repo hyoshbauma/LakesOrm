@@ -211,18 +211,20 @@ To initialize the command layer, you need to configure the Lakecopy the code bel
 ```typescript
 // ctl.ts
 
-import { LakesCtlFacade, LakesServiceProvider, lakesOrmCtl } from '@blm/lakesorm';
+import { LakesCtlService, LakesServiceProvider, lakesOrmCtl } from '@blm/lakesorm';
 
 // Instantiate the ORM Provider
 const lakesProvider = new LakesServiceProvider();
 
-// Get the LakeCtlFacade
-const lakesCtl: LakesCtlFacade = lakesProvider.getLakesCtlOf();
+// Get the LakesCtlService
+const lakesCtl: LakesCtlService = lakesProvider.getLakesCtlOf();
 
 // Import the ORM commands
 const OrmCtl = lakesOrmCtl(lakesCtl);
 
 ```
+
+> **Upgrading from 0.2.12 or earlier:** `LakesCtlFacade` is now `LakesCtlService`, and the old name was removed. In your `src/database/lakes/ctl.ts`, replace `LakesCtlFacade` with `LakesCtlService` (in the import and in the type), or the CLI won't start. `LakesError` was called `LakesOrmError`; that old name still works but is deprecated.
 
 ## Key Commands
 
@@ -332,8 +334,8 @@ Pending migrations:
 - Every `.ts` file in `src/database/lakes/migration/` is a migration. It exports a class named `Migration` with `up()` and `down()`, a `name` and a `timestamp`. Migrations run in `timestamp` order.
 - What ran is recorded by `name` in the `schema_migrations` table, so every migration needs its own name: two with the same name stop the run (`Duplicate migration name`).
 - `migrate -i` creates the tracking tables; the other `migrate` commands create them too when they are missing.
-- `migrate -d` rolls back one migration, the last one that ran. Run it again to go further back.
-- One run at a time: a lock in `schema_migrations_lock` makes a second run fail with `Could not acquire migration lock`. A lock left by a crashed run expires after 10 minutes.
+- `migrate -d` rolls back one migration, the last one that ran. Run it again to go further back. If that migration's file is gone, the rollback is refused (restore the file first) instead of being skipped.
+- One run at a time: a lock in `schema_migrations_lock` makes a second run fail with `could not acquire the migration lock: another migration may be running`. A lock left by a crashed run expires after 10 minutes.
 - Each migration runs in its own transaction: everything its `up()` or `down()` does (`createTable().execute()`, `alterTable()`, `DB.rawQuery()`, model calls) runs inside it. A failing migration is rolled back whole and not recorded, and the run stops there; the ones before it stay applied. Fix the file and run `migrate -u` again.
 - Statements PostgreSQL refuses inside a transaction, such as `CREATE INDEX CONCURRENTLY`, cannot be used in a migration.
 
@@ -855,6 +857,13 @@ await userTable.query().orderBy('id').limit(10).offset(20).get();
 // SELECT * FROM users ORDER BY id ASC LIMIT 10 OFFSET 20
 ```
 
+What `where()` accepts:
+
+- Operators: `=`, `!=`, `<>`, `<`, `>`, `<=`, `>=`, `LIKE`, `ILIKE`, `@>`, `IS NULL`, `IS NOT NULL`. Any other operator throws; for `IN` use `whereIn()`, for JSON keys `whereJsonEquals()`.
+- `where('deletedAt', null)` is `deleted_at IS NULL`, and `where('deletedAt', '!=', null)` is `IS NOT NULL`; `null` with another operator throws.
+- `undefined` throws (`where('email') was given undefined`): a filter whose value is missing never turns into "no filter".
+- Column and table names must be plain identifiers (`email`, `users.email`); `orderBy()` takes `ASC`/`DESC`, and `limit()`/`offset()` whole numbers of 0 or more.
+
 By the content of a JSON column: `whereJsonContains()` and `whereJsonEquals()` start a query from the model, like `where()`. Here `settings` is a `JSONB` column (`settings?: Record<string, unknown> | null` in the `User` interface) holding `{ theme: 'dark', notifications: { email: 'weekly' } }`:
 
 ```typescript
@@ -1203,7 +1212,7 @@ const users = await userTable.upsertQuery()
 //   last_name = EXCLUDED.last_name, updated_at = NOW() RETURNING *
 ```
 
-Without `doUpdateSet()`, every inserted column but `id` is updated.
+Without `doUpdateSet()`, every inserted column but `id` is updated. When nothing is left to update, the statement is `ON CONFLICT (...) DO NOTHING`.
 
 ### Insert the rows of another query: insertUsingQuery()
 
@@ -1326,7 +1335,7 @@ tx.addOperation(async (c) => {
 
 | Method | What it does |
 |---|---|
-| `begin()` | Starts the transaction and takes a connection from the pool. Call it before `addOperation()`, which throws otherwise. |
+| `begin()` | Starts the transaction. Call it before `addOperation()`, which throws otherwise. The connection is taken from the pool by `commit()`, so a builder that is only `build()` never holds one. |
 | `addOperation(fn)` | Queues `async (c) => { ... }`. Returns the builder, so calls can be chained. |
 | `savePoint()` | Marks a point between the queued operations (a SAVEPOINT). If an operation after it fails, only what ran after the last point reached is undone; what ran before it is committed. Returns the builder. |
 | `build()` | Prints the statements `commit()` would send, one per line from BEGIN to COMMIT, with each statement's params after `-- params:`, without running anything. Returns the same lines as one string. Await it. |
@@ -1552,6 +1561,7 @@ await DB.commit();                                // COMMIT
 ```
 
 - Every query made after `DB.beginTransaction()` by the code that called it (models, `DB.table()`, `DB.rawQuery()`, however deep the calls go) runs in the transaction. Other requests served at the same time are not affected.
+- The context is set on the code that called `DB.beginTransaction()`: promises started from there afterwards, such as the other branches of a `Promise.all`, share it. Call `DB.beginTransaction()` in the code path that owns the transaction, not inside one branch of a `Promise.all`; for concurrent work prefer `DB.transaction()`.
 - The connection stays out of the pool until the transaction ends: make sure every path reaches `DB.commit()` or `DB.rollBack()` (use `try`/`catch` as above). When that is hard, prefer `DB.transaction()`, which always ends it.
 - `DB.commit()`, `DB.rollBack()` and `DB.savePoint()` throw when no transaction is open.
 - Inside a `DB.transaction()` callback, `DB.beginTransaction()` opens a level and `DB.savePoint()` works, but `DB.commit()` cannot end the callback's own transaction (it throws): the callback commits when it returns. A `DB.transaction()` after `DB.beginTransaction()` is a savepoint of it.
@@ -1607,7 +1617,8 @@ const john = await userTable.where('id', 1).first();   // john.telephone is decr
 What to know:
 
 - Each value is encrypted with AES-256-CBC and a random IV, then signed with HMAC-SHA256, so a value changed in the database is detected instead of read.
-- The same value gives a different ciphertext every time, so an encrypted column cannot be searched or ordered: `where('telephone', '+243...')` finds nothing. Find rows by another column.
+- The same value gives a different ciphertext every time, so an encrypted column cannot be searched or ordered: `where('telephone', '+243...')` throws (`... is an encrypted column (random IV): a query can't search or compare it`). Find rows by another column.
+- An encrypted column takes a string: a number, a `Date` or an object throws. Convert it first (`String(n)`, `JSON.stringify(v)`).
 - `null` and empty strings are stored as they are.
 - `DB.table()` takes the same list as an option: `DB.table('contacts', { encryptedColumns: ['phone'] })`.
 - `getRows()`, `DB.rawQuery()`, and rows returned by `c.query()` in a `TransactionBuilder` are not decrypted.
@@ -1720,10 +1731,10 @@ uuidv7Date(id);   // Date the id was made (to the millisecond); throws if id is 
 
 ## Errors
 
-Every error LakesORM throws is a `LakesOrmError`. Its message starts with `LakesORM: ` and says what to fix. The original error (from `pg`, the network or the file system) is kept in `error.cause`.
+Every error LakesORM throws is a `LakesError`. Its message starts with `LakesORM: ` and says what to fix. The original error (from `pg`, the network or the file system) is kept in `error.cause`.
 
 ```ts
-import { LakesOrmError, QueryError, ConnectionError, ConfigurationError } from '@blm/lakesorm';
+import { LakesError, QueryError, ConnectionError, ConfigurationError } from '@blm/lakesorm';
 
 try {
   await userTable.create({ email: 'jane@doe.com', firstName: 'Jane', lastName: 'Doe' });
@@ -1742,7 +1753,7 @@ try {
 
 | Class | Thrown when | Extra fields |
 |---|---|---|
-| `LakesOrmError` | base class; also misuse of the API (an update without `where()`, a query outside `tx.addOperation()`, a bad encrypted value...) | `cause` |
+| `LakesError` | base class; also misuse of the API (an update without `where()`, a query outside `tx.addOperation()`, a bad encrypted value...) | `cause` |
 | `ConfigurationError` | `DATABASE_URL` or `DB_DRIVER` is not set in `.env`, `DB_DRIVER` is not `pgsql`, `APP_KEY` is missing for encrypted columns or ids, or is not 32 bytes, `CONNECTION_LIMIT` is not a whole number of 1 or more, `CONNECTION_WAIT_TIME` is not `infinite` or a number of seconds above 0 | `cause` |
 | `ConnectionError` | PostgreSQL cannot be reached, the user or password is wrong, the database does not exist, no connection came within `CONNECTION_WAIT_TIME` | `code` (`ECONNREFUSED`, `28P01`, `3D000`...) |
 | `QueryError` | PostgreSQL rejected a query | `sql`, `code` (SQLSTATE), `detail`, `table`, `column`, `constraint` |

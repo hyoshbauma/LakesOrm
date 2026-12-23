@@ -1,7 +1,7 @@
 import { beforeEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { BaseModel } from "../src/database/lakes/models/model";
-import { CryptoAes256C } from "../src/database/lakes/tools/crypto";
+import { LakesCrypto } from "../src/database/lakes/tools/lakes-crypto";
 import type { ColumnNames } from "../src/database/lakes/types/type-db";
 
 process.env.DB_DRIVER = "pgsql";
@@ -31,7 +31,7 @@ class PlainTable extends BaseModel<Plain> {
   constructor() { super("plains"); }
 }
 
-const cipher = new CryptoAes256C(KEY_BYTES);
+const cipher = new LakesCrypto(KEY_BYTES);
 const enc = (value: string) => cipher.encryptDeterministic(value);
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -57,7 +57,7 @@ function fake<B>(builder: B, respond: (text: string, params: unknown[]) => unkno
 // ---------- the cipher ----------
 
 test("deterministic encryption: equal values give equal ciphertexts, different values differ", () => {
-  const cipher = new CryptoAes256C(KEY_BYTES);
+  const cipher = new LakesCrypto(KEY_BYTES);
   const id = "0b5e3f0e-6f0c-4d7b-9f39-0d3a5a1e2c11";
 
   expect(cipher.encryptDeterministic(id)).toBe(cipher.encryptDeterministic(id));
@@ -66,8 +66,8 @@ test("deterministic encryption: equal values give equal ciphertexts, different v
 });
 
 test("deterministic encryption round-trips and depends on the key", () => {
-  const cipher = new CryptoAes256C(KEY_BYTES);
-  const other = new CryptoAes256C("another-key");
+  const cipher = new LakesCrypto(KEY_BYTES);
+  const other = new LakesCrypto(Buffer.alloc(32, 7));
   const stored = cipher.encryptDeterministic("42");
 
   expect(cipher.decryptDeterministic(stored)).toBe("42");
@@ -76,7 +76,7 @@ test("deterministic encryption round-trips and depends on the key", () => {
 });
 
 test("a tampered value, or one that was never encrypted, is rejected", () => {
-  const cipher = new CryptoAes256C(KEY_BYTES);
+  const cipher = new LakesCrypto(KEY_BYTES);
   const bytes = Buffer.from(cipher.encryptDeterministic("42"), "base64url");
   bytes[bytes.length - 1]! ^= 1;
 
@@ -89,7 +89,7 @@ test("a tampered value, or one that was never encrypted, is rejected", () => {
 });
 
 test("the randomised cipher still works next to it", () => {
-  const cipher = new CryptoAes256C(KEY_BYTES);
+  const cipher = new LakesCrypto(KEY_BYTES);
 
   expect(cipher.decrypt(cipher.encrypt("secret"))).toBe("secret");
   expect(cipher.encrypt("secret")).not.toBe(cipher.encrypt("secret"));
@@ -270,7 +270,7 @@ test("a known id encrypts to a known value, through APP_KEY and the model", () =
   // changing the key handling or the cipher would make every stored id unreadable
   const known = "u-xn5Fix58TCTFuJds1JiE_r";
 
-  expect(new CryptoAes256C(KEY_BYTES).encryptDeterministic("42")).toBe(known);
+  expect(new LakesCrypto(KEY_BYTES).encryptDeterministic("42")).toBe(known);
   expect(new UserTable().selectQuery().where("id", "=", "42").build().params).toEqual([known]);
 });
 

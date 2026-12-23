@@ -1,10 +1,5 @@
-import { lakesTableMigrationPath } from "./lakes/tools/location";
-
-interface MigrationPath { 
-    path : string,
-    referencesPath: string
-    
-}
+import { lakesTableMigrationPath } from "./lakes/tools/files-location";
+import type { MigrationPath } from "./lakes/interfaces/migration";
 
 // set ORM table and Migration Paths
 export type OrmPath = MigrationPath[];

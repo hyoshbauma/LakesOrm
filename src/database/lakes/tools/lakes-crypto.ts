@@ -1,15 +1,97 @@
+// lakes-crypto.ts
+//
+// Everything about encryption and APP_KEY:
+// - LakesCrypto: the cipher (AES-256, encrypt-then-MAC; deterministic SIV for ids), one per APP_KEY
+//   (LakesCrypto.forKey(), derived once per process), and the encryption of column values and ids
+//   with the APP_KEY of .env (LakesCrypto.fromEnv(), encryptColumn(), decryptColumn(), encryptId(), decryptId());
+// LakesKey (lakes-key.ts) makes an APP_KEY and writes it in .env.
 import * as crypto from 'crypto';
-import { LakesOrmError } from "../errors";
+import { ConfigurationError, LakesError } from "./lakes-error";
+import type { EncryptionResult } from '../interfaces/encryption';
 
-interface EncryptionResult {
-  iv: string;
-  encryptedData: string;
-  mac: string;
-  tag?: string;
-}
+// AES-256 (CBC with encrypt-then-MAC for values, CTR as SIV for ids)
+export class LakesCrypto {
 
-// OpenSslAes256Cbc
-export class CryptoAes256C {
+  // ---- APP_KEY and the column encryption: one cipher per key, shared by every builder ----
+
+  private static readonly MISSING_APP_KEY = "LakesORM: encrypted columns and ids need APP_KEY: add it to the project's .env "
+    + "(APP_KEY=<32 random bytes, base64-encoded>, generate one with: openssl rand -base64 32)";
+
+  /** The cipher of each APP_KEY value used so far: deriving a key is slow, so it is done once per process. */
+  private static readonly ciphers = new Map<string, LakesCrypto>();
+
+  /** The cipher of an APP_KEY value, derived once and kept. */
+  static forKey(appKey: string): LakesCrypto {
+    let cipher = LakesCrypto.ciphers.get(appKey);
+    if (!cipher) {
+      cipher = new LakesCrypto(LakesCrypto.appKeyBytes(appKey));
+      LakesCrypto.ciphers.set(appKey, cipher);
+    }
+
+    return cipher;
+  }
+
+  /**
+   * The cipher of the APP_KEY of the environment, read on every use (so a key set after the models
+   * were made is still used). APP_KEY is optional: a project without encrypted columns or ids does
+   * not need it; without it, a ConfigurationError that says to set it.
+   */
+  static fromEnv(): LakesCrypto {
+    const appKey = process.env.APP_KEY;
+    if (!appKey) throw new ConfigurationError(LakesCrypto.MISSING_APP_KEY);
+
+    return LakesCrypto.forKey(appKey);
+  }
+
+  /** A column value, encrypted with APP_KEY (a random IV: read back, never searched). */
+  static encryptColumn(value: string): string {
+    if (value == null) return value;
+    if (typeof value !== 'string') {
+      throw new LakesError(`LakesORM: an encrypted column takes a string, not a ${(value as unknown) instanceof Date ? 'Date' : typeof value}: convert the value first (String(value), JSON.stringify(value))`);
+    }
+
+    return LakesCrypto.fromEnv().encrypt(value);
+  }
+
+  /** A column value read from the database, decrypted with APP_KEY. */
+  static decryptColumn(value: unknown): unknown {
+    if (value == null || value === '') return value;
+
+    return LakesCrypto.fromEnv().decrypt(value as string);
+  }
+
+  /** An id, encrypted with APP_KEY: equal ids give equal ciphertexts, so it can still be compared and joined. */
+  static encryptId(value: unknown): unknown {
+    return value == null ? value : LakesCrypto.fromEnv().encryptDeterministic(String(value));
+  }
+
+  /**
+   * An id read from the database, decrypted with APP_KEY. A ciphertext is always a string: anything else,
+   * such as the plain numeric id of a joined table that took the id column's place in a SELECT *, is left as it is.
+   */
+  static decryptId(value: unknown): unknown {
+    if (typeof value !== 'string' || LakesCrypto.PLAIN_UUID.test(value)) return value;
+
+    return LakesCrypto.fromEnv().decryptDeterministic(value);
+  }
+
+  // an encrypted id is base64url, never a uuid: one comes from a joined table whose id is not encrypted
+  private static readonly PLAIN_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+  // APP_KEY: 32 random bytes, base64-encoded (openssl rand -base64 32), with or without a base64: prefix
+  private static appKeyBytes(appKey: string): Buffer {
+    const encoded = appKey.replace(/^base64:/, '');
+    const bytes = Buffer.from(encoded, 'base64');
+
+    // Buffer.from() skips characters that are not base64, so the encoding is checked by re-encoding
+    if (bytes.length !== 32 || bytes.toString('base64') !== encoded) {
+      throw new ConfigurationError("LakesORM: APP_KEY must be 32 random bytes, base64-encoded (openssl rand -base64 32)");
+    }
+
+    return bytes;
+  }
+
+  // ---- one cipher: the key it was made with ----
 
   private readonly algorithm = 'aes-256-cbc';
   private readonly key: Buffer;
@@ -21,23 +103,13 @@ export class CryptoAes256C {
   private readonly deterministicMacKey: Buffer;
 
   /**
-   * @param secretKey Must be exactly 32 bytes (256 bits)
+   * @param secretKey The 32 bytes (256 bits) of the key: LakesCrypto.forKey() decodes them from APP_KEY.
    */
-  constructor(secretKey: string | Buffer) {
+  constructor(secretKey: Buffer) {
+    this.key = secretKey;
 
-
-    if (typeof secretKey === 'string') {
-      // Ensure the key length matches requirements
-
-      secretKey = this.base64Decode(secretKey);
-      this.key = crypto.scryptSync(secretKey, 'salt', 32);
-
-    } else {
-      this.key = secretKey;
-    }
-
-    if (this.key.length !== 32) {
-      throw new LakesOrmError('the encryption key must be exactly 32 bytes (AES-256): check APP_KEY (openssl rand -base64 32)');
+    if (!Buffer.isBuffer(this.key) || this.key.length !== 32) {
+      throw new LakesError('the encryption key must be exactly 32 bytes (AES-256): check APP_KEY (openssl rand -base64 32)');
     }
 
     this.encryptionKey = Buffer.from(crypto.hkdfSync('sha256', this.key, Buffer.alloc(0), 'lakes-orm/randomized/key', 32));
@@ -64,42 +136,6 @@ export class CryptoAes256C {
     return Buffer.from(base64String, 'base64').toString('utf-8');
   }
 
-
-  /**
-   * Generates a Hash-based Message Authentication Code (HMAC) using SHA-256.
-   * Only values written before encrypt-then-MAC carry this MAC, of the plaintext: decryptLegacy() checks it.
-   * @param message - The plain text data to authenticate.
-   * @param secretKey - The shared secret key known only to sender and receiver.
-   * @returns The hex-encoded MAC string.
-   */
-  protected generateMAC(message: string, ivHex : string ): string {
-    return crypto.createHmac('sha256', this.key.toString('hex'))
-      .update(message+ivHex)
-      .digest('hex');
-  }
-
-  /**
-   * Safely verifies if a provided MAC matches the expected MAC for a given message.
-   * Uses timingSafeEqual to protect against timing attacks.
-   * @param message - The received plain text data.
-   * @param secretKey - The shared secret key.
-   * @param receivedMac - The MAC tag provided with the message.
-   */
-  protected verifyMAC(message: string, ivHex : string , receivedMac: string): boolean {
-    //
-    const expectedMac = this.generateMAC(message, ivHex);
-    
-    // Convert strings to Buffers for secure timing-safe comparison
-    const expectedBuffer = Buffer.from(expectedMac, 'hex');
-    const receivedBuffer = Buffer.from(receivedMac, 'hex');
-
-    // Verify buffers match and have identical lengths
-    if (expectedBuffer.length !== receivedBuffer.length) {
-      return false;
-    }
-    
-    return crypto.timingSafeEqual(expectedBuffer, receivedBuffer);
-  }
 
   /**
    * The MAC of a value: an HMAC-SHA256 of its IV and its ciphertext (encrypt-then-MAC),
@@ -156,7 +192,7 @@ export class CryptoAes256C {
     const expectedMac = this.ciphertextMAC(iv, ciphertext);
 
     if (mac.length !== expectedMac.length || !crypto.timingSafeEqual(mac, expectedMac)) {
-      return this.decryptLegacy(encrypted);
+      throw new LakesError("an encrypted value could not be decrypted: MAC doesn't match the original value. It was encrypted with another APP_KEY, or changed in the database");
     }
 
     const decipher = crypto.createDecipheriv(this.algorithm, this.encryptionKey, iv);
@@ -165,7 +201,7 @@ export class CryptoAes256C {
 
   /**
    * Reads the base64 JSON envelope ({ iv, encryptedData, mac }) of an encrypted value.
-   * Plain text, or data encrypted by something else, gives a LakesOrmError instead of a JSON SyntaxError.
+   * Plain text, or data encrypted by something else, gives a LakesError instead of a JSON SyntaxError.
    */
   private parseEncrypted(encrypted64: string): EncryptionResult {
     let encrypted: unknown;
@@ -177,31 +213,9 @@ export class CryptoAes256C {
 
     const envelope = encrypted as Partial<EncryptionResult> | undefined;
     if (!envelope || typeof envelope !== 'object' || typeof envelope.iv !== 'string' || typeof envelope.encryptedData !== 'string') {
-      throw new LakesOrmError("this is not a valid encrypted value: the column holds plain data, or data encrypted by something else");
+      throw new LakesError("this is not a valid encrypted value: the column holds plain data, or data encrypted by something else");
     }
     return envelope as EncryptionResult;
-  }
-
-  /**
-   * Decrypts a value written before encrypt-then-MAC: it was encrypted with the key itself, and its MAC covers the plaintext.
-   * That MAC can only be checked after decrypting, so every failure gives the same error:
-   * a bad padding must not be told apart from a bad MAC.
-   */
-  private decryptLegacy(encrypted: EncryptionResult): string {
-    try {
-      const decipher = crypto.createDecipheriv(this.algorithm, this.key, Buffer.from(encrypted.iv, 'hex'));
-
-      let decrypted = decipher.update(encrypted.encryptedData, 'hex', 'utf8');
-      decrypted += decipher.final('utf8');
-
-      if (this.verifyMAC(decrypted, encrypted.iv, encrypted.mac)) {
-        return decrypted;
-      }
-    } catch {
-      // reported below, as a MAC that does not match
-    }
-
-    throw new LakesOrmError("an encrypted value could not be decrypted: MAC doesn't match the original value. It was encrypted with another APP_KEY, or changed in the database");
   }
 
   /**
@@ -227,7 +241,7 @@ export class CryptoAes256C {
 
     // 16 bytes of MAC come before the ciphertext
     if (data.length < 16) {
-      throw new LakesOrmError("this is not a valid encrypted value: the column holds plain data, or data encrypted by something else");
+      throw new LakesError("this is not a valid encrypted value: the column holds plain data, or data encrypted by something else");
     }
 
     const mac = data.subarray(0, 16);
@@ -235,7 +249,7 @@ export class CryptoAes256C {
     const decrypted = Buffer.concat([decipher.update(data.subarray(16)), decipher.final()]);
 
     if (!crypto.timingSafeEqual(mac, this.deterministicMAC(decrypted))) {
-      throw new LakesOrmError("an encrypted id could not be decrypted: MAC doesn't match the original value. It was encrypted with another APP_KEY, or changed in the database");
+      throw new LakesError("an encrypted id could not be decrypted: MAC doesn't match the original value. It was encrypted with another APP_KEY, or changed in the database");
     }
 
     return decrypted.toString('utf8');

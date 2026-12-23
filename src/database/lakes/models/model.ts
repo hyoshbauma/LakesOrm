@@ -1,4 +1,5 @@
-import { CreateBuilder, DeleteQueryBuilder, InsertBuilder, InsertUsingBuilder, UpdateBuilder, UpsertQueryBuilder, type SelectSource } from "../builder/query-mutations";
+import { CreateBuilder, DeleteQueryBuilder, InsertBuilder, InsertUsingBuilder, UpdateBuilder, UpsertQueryBuilder } from "../builder/query-mutations";
+import type { SelectSource } from "../interfaces/structure";
 import { QueryBuilder } from "../builder/query-builder";
 import type { UpdateValues } from "../builder/column-ref";
 import { JoinableQueryBuilder, type JoinColumn, type JoinOperator, type JoinTarget } from "../builder/query-joins";
@@ -7,7 +8,8 @@ import { AlterTableBuilder, CreateTableBuilder, DeleteTableBuilder } from "../bu
 import type { Relation, RelationOf } from "../interfaces/belongto";
 import type { DatabaseSchema } from "../interfaces/schema";
 import type { ColumnNames, ColumnType, JoinedTables, JSONValue, Nullable, QualifiedColumn, QualifiedType, Selected, SelectedTypes, ValueOperator, Writable, WritableKeys } from "../types/type-db";
-import { LakesOrmError } from "../errors";
+import { LakesError } from "../tools/lakes-error";
+import type { Paginated } from '../interfaces/model';
 /** A primary key value. */
 export type ModelKey = string | number;
 
@@ -31,15 +33,6 @@ export type ReadonlyKeys<T> = Exclude<keyof T, WritableKeys<T>>;
  */
 type ModelLike<R extends object> = { selectQuery(): QueryBuilder<R> };
 export type RelatedModel<R extends object> = ModelLike<R> | (new () => ModelLike<R>);
-
-/** One page of rows, as returned by paginate(). */
-export interface Paginated<T> {
-  data: T[];
-  total: number;
-  perPage: number;
-  currentPage: number;
-  lastPage: number;
-}
 
 
 /**
@@ -307,7 +300,7 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
     const row = await this.find(id, columns);
 
     if (row == null) {
-      throw new LakesOrmError(`No query results for table [${this.tableName}] ${id}`);
+      throw new LakesError(`No query results for table [${this.tableName}] ${id}`);
     }
 
     return row;
@@ -552,7 +545,7 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
       };
     }
 
-    throw new LakesOrmError(`LakesORM: the relation between ${source.tableName} and ${target.tableName} does not involve ${this.tableName}`);
+    throw new LakesError(`LakesORM: the relation between ${source.tableName} and ${target.tableName} does not involve ${this.tableName}`);
   }
 
   /** Where loaded rows go: one row under the model's name (UserTable -> user), several under its table name (order_items -> orderItems). */

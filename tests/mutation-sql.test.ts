@@ -1,6 +1,6 @@
 import { beforeEach, expect, test } from "bun:test";
 import { CreateBuilder, DeleteQueryBuilder, UpdateBuilder, UpsertQueryBuilder } from "../src/database/lakes/builder/query-mutations";
-import { CryptoAes256C } from "../src/database/lakes/tools/crypto";
+import { LakesCrypto } from "../src/database/lakes/tools/lakes-crypto";
 
 process.env.DB_DRIVER = "pgsql";
 
@@ -83,7 +83,7 @@ test("CreateBuilder.set() converts and encrypts like values()", () => {
 
   expect(sql(built.sql)).toBe("INSERT INTO users (telephone) VALUES ($1) RETURNING *");
   expect(built.params[0]).not.toBe("123");
-  expect(new CryptoAes256C(Buffer.from(KEY, "base64")).decrypt(built.params[0] as string)).toBe("123");
+  expect(new LakesCrypto(Buffer.from(KEY, "base64")).decrypt(built.params[0] as string)).toBe("123");
 });
 
 // ---------- the rewritten write builders ----------

@@ -1,11 +1,11 @@
 import { Container, Injectable } from "../../../container";
 import { ToolLakesService } from "./tools/tools.service";
 import { MigrationService } from "./migration.service";
-import { MigrationTemplateService } from "./templates/migration.template";
-import { TableTemplateService } from "./templates/table.template";
-import { LakesFilesService } from "./lakesFiles.service";
-import { LakesCtlFacade } from "./lake.command";
-import { AppKeyService } from "./tools/app-key.service";
+import { MigrationTemplate } from "./templates/migration.template";
+import { TableTemplate } from "./templates/table.template";
+import { LakesFilesService } from "./lakes-files.service";
+import { LakesCtlService } from "./lakes-ctl.service";
+import { LakesKey } from "./tools/lakes-key";
 
 // 
 @Injectable()
@@ -19,12 +19,12 @@ export class LakesServiceProvider extends Container
     // Register an on-demand generation factory function
     this.register([
       ToolLakesService, 
-      TableTemplateService, 
-      MigrationTemplateService,
+      TableTemplate, 
+      MigrationTemplate,
       MigrationService,
       LakesFilesService,
-      AppKeyService,
-      LakesCtlFacade
+      LakesKey,
+      LakesCtlService
     ]);
     
   }
@@ -37,7 +37,7 @@ export class LakesServiceProvider extends Container
   }
 
   getLakesCtlOf(){
-    return this.get(LakesCtlFacade);
+    return this.get(LakesCtlService);
   }
 
 

@@ -66,3 +66,7 @@ export interface DateTimeLakes {
     seconds: string;
 }
 
+/** A query whose SELECT feeds insertUsingQuery(): any builder with build(). */
+export interface SelectSource {
+  build(): BuiltQuery;
+}

@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { lakesOrmCtl } from "../src/database/ctl";
-import { LakesFilesService } from "../src/database/lakes/lakesFiles.service";
+import { LakesFilesService } from "../src/database/lakes/lakes-files.service";
 
 process.env.DB_DRIVER = "pgsql";
 
@@ -64,4 +64,15 @@ test("lakes key -g / -g --force / -s reach generateAppKey, and a refused key exi
 
   const refusing = { generateAppKey: async () => { throw new Error("APP_KEY is already set"); } };
   expect(await exitCodeOf(["key", "-g"], refusing)).toBe(1);
+});
+
+test("a table name that is not a plain identifier is refused before any file is written", async () => {
+  const files: any = Object.create(LakesFilesService.prototype);
+  let wrote = false;
+  files.addTableJson = async () => { wrote = true; };
+
+  for (const name of ["../users", "user table", "1users", ""]) {
+    await expect(files.createTableFiles(name)).rejects.toThrow("LakesORM:");
+  }
+  expect(wrote).toBe(false);
 });

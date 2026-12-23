@@ -2,18 +2,13 @@
 import type { BuiltQuery, WhereCondition } from "../interfaces/structure";
 import type { DatabaseSchema } from "../interfaces/schema";
 import type { ColumnNames, ColumnType, JSONValue, Operator, ValueOperator } from "../types/type-db";
-import { Database } from "./database";
+import { Database } from "../tools/database";
 import { belongsTo } from "../interfaces/belongto";
-import { LakesOrmError } from "../errors";
+import { LakesError } from "../tools/lakes-error";
+import type { RelatedQueryModel } from '../interfaces/belongto';
 
 // a row as loaded, before the relations are attached
 type Row = Record<string, unknown>;
-
-// the model on the other side of a relation: it loads its own rows
-interface RelatedModel {
-  tableName: string;
-  selectQuery(): { whereIn(column: string, values: unknown[]): { execute(): Promise<Row[]> } };
-}
 
 // The main query builder class
 // T is the current table type, S is the full schema
@@ -27,22 +22,22 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
   private params: unknown[] = [];
   private conditions: string[] = [];
   private whereParams: number[] = [];
-  private queries: BuiltQuery[] = [];
   private tablesRelations: string[] = [];
   private relationshipType: string[] = [];
   private foreignKeys: string[] = [];
   private tableKeys: string[] = [];
-  private targets: RelatedModel[] = [];
+  private targets: RelatedQueryModel[] = [];
 
   constructor(table: string, encryptedColumns: string[]  = []) {
     super()
-    this.tableName = this.camelToSnakeCase(table);
+    this.tableName = this.sqlName(table, 'table');
     this.encryptedColumns = encryptedColumns.map( columnKey => this.camelToSnakeCase(columnKey));
   }
 
   // Select specific columns with full type safety
   // Only allows columns that exist on the table type T
   select<K extends ColumnNames<T>>(...columns: K[]): this {
+    columns.forEach((column) => this.sqlName(column));
     this.selectedColumns.push(...columns);
     return this;
   }
@@ -56,12 +51,12 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
   // selete also  only this table
   withOnly(table: belongsTo):this{
 
-    const tableTwoRepository = table.targetModel as RelatedModel;
+    const tableTwoRepository = table.targetModel as RelatedQueryModel;
 
     // related rows are attached under the relation's name, or else the table name: a second relation under the same key would replace the first
     const key: string = table.name ?? tableTwoRepository.tableName;
     if (this.tablesRelations.includes(key)) {
-      throw new LakesOrmError(`withOnly() already loads ${key}: one relation per key`);
+      throw new LakesError(`withOnly() already loads ${key}: one relation per key`);
     }
 
     // push the key the related rows are attached under
@@ -77,16 +72,6 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
     this.targets.push(tableTwoRepository);
     // push the relationship type (one , one to may)
     this.relationshipType.push(table.type);
-
-     
-    // sql BuiltQuery for this 
-    let sql : BuiltQuery = 
-    { 
-        sql: `SELECT * FROM ${tableTwoRepository.tableName} WHERE ${this.camelToSnakeCase(table.foreignKey)} IN  `,
-        params: []
-    };
-
-    this.queries.push(sql);
 
     return this;
   }
@@ -106,15 +91,16 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
     ...rest: unknown[]
   ): this {
     const isNullCheck = operatorOrValue === 'IS NULL' || operatorOrValue === 'IS NOT NULL';
-    const operator = (rest.length === 0 && !isNullCheck ? '=' : operatorOrValue) as Operator;
-    const value = (rest.length === 0 ? (isNullCheck ? undefined : operatorOrValue) : rest[0]) as ColumnType<T, K>;
+    const requested = (rest.length === 0 && !isNullCheck ? '=' : operatorOrValue) as string;
+    const value = rest.length === 0 ? (isNullCheck ? undefined : operatorOrValue) : rest[0];
+
+    // checked: the column name and the operator go into the SQL, the value goes in params
+    const condition = this.whereCondition(column, requested, value);
 
     // the placeholder this condition will use
     this.whereParams.push(this.params.length + 1);
-    this.whereConditions.push({ column, operator, value });
-    if (operator !== 'IS NULL' && operator !== 'IS NOT NULL') {
-      this.params.push(this.idParam(column, value, operator));
-    }
+    this.whereConditions.push({ column: condition.column, operator: condition.operator as Operator, value });
+    if (condition.hasParam) this.params.push(condition.param);
     return this;
   }
 
@@ -125,12 +111,12 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
       return this;
     }
 
-    // IN ($1, $2, ...), numbered after the parameters already given
-    const placeholders = values.map((_, index) => `$${this.params.length + index + 1}`);
-    this.conditions.push(`${this.camelToSnakeCase(column)} IN (${placeholders.join(', ')})`);
+    const params = this.whereInParams(column, values);
 
-     // global params
-    this.params.push(...values.map((value) => this.idParam(column, value)));
+    // IN ($1, $2, ...), numbered after the parameters already given
+    const placeholders = params.map((_, index) => `$${this.params.length + index + 1}`);
+    this.conditions.push(`${this.sqlName(column)} IN (${placeholders.join(', ')})`);
+    this.params.push(...params);
 
     return this;
   }
@@ -140,7 +126,7 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
     const paramKey = `$${this.params.length+1}`;
     // Converts path like "metadata" and checks containment
     this.conditions.push(
-      `${this.camelToSnakeCase(path)} @> ${paramKey}::jsonb`
+      `${this.sqlName(path)} @> ${paramKey}::jsonb`
     );
     this.params.push(JSON.stringify(value));
     return this;
@@ -153,7 +139,7 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
       const op = idx === jsonPath.length - 1 ? '->>' : '->';
       this.params.push(key);
       return `${acc} ${op} $${this.params.length}::text`;
-    }, this.camelToSnakeCase(column));
+    }, this.sqlName(column));
 
     this.params.push(value);
     this.conditions.push(`${accessor} = $${this.params.length}`);
@@ -173,19 +159,19 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
     column: K,
     direction: 'ASC' | 'DESC' = 'ASC'
   ): this {
-    this.orderByColumns.push({ column, direction });
+    this.orderByColumns.push({ column: this.sqlName(column), direction: this.sqlDirection(direction) });
     return this;
   }
 
   // Limit results
   limit(count: number): this {
-    this.limitValue = count;
+    this.limitValue = this.sqlCount(count, 'limit');
     return this;
   }
 
   // Offset for pagination
   offset(count: number): this {
-    this.offsetValue = count;
+    this.offsetValue = this.sqlCount(count, 'offset');
     return this;
   }
 
@@ -194,12 +180,9 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
     const parts: string[] = [];
 
     // SELECT clause
-    let columns = this.selectedColumns.length > 0
-      ? this.selectedColumns.join(', ')
+    const columns = this.selectedColumns.length > 0
+      ? this.selectedColumns.map((column) => this.sqlName(column)).join(', ')
       : '*';
-
-    // refactor column name in snake-case 
-    columns = this.camelToSnakeCase(columns);
 
     parts.push(`SELECT ${columns}`);
 
@@ -212,7 +195,7 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
       // check condition
       const conditions = this.whereConditions.map((c, i) => {
 
-        // refactor column name in snake-case 
+        // refactor column name in snake-case
         c.column = this.camelToSnakeCase(c.column);
 
         if (c.operator === 'IS NULL' || c.operator === 'IS NOT NULL') {
@@ -238,8 +221,8 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
     // ORDER BY clause
     if (this.orderByColumns.length > 0) {
       const orderParts = this.orderByColumns.map(
-        // refactor column name in snake-case 
-        o => `${this.camelToSnakeCase(o.column)} ${o.direction}`
+        // refactor column name in snake-case
+        o => `${o.column} ${o.direction}`
       );
       parts.push(` ORDER BY ${orderParts.join(', ')}`);
     }
@@ -254,18 +237,11 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
       parts.push(` OFFSET ${this.offsetValue}`);
     }
 
-    const tablesSqls : BuiltQuery[]  =  [{
-      sql: parts.join(''),
-      params: this.params.filter(p => p !== undefined)
-    }];
-
-    tablesSqls.push(...this.queries);
-
-
-    return tablesSqls;
+    // the related rows are loaded by execute(), each by its own model, once the parent rows are known
+    return [{ sql: parts.join(''), params: [...this.params] }];
   }
 
-  
+
 
   // the first row with its relations, or null
   async first(): Promise<any>
@@ -305,7 +281,7 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
       const keysList: unknown[] = responseOne.map(item => item[tableKey]);
 
       if (keysList.some(key => key === undefined)) {
-        throw new LakesOrmError(`withOnly() needs the ${tableKey} column of the parent table to be selected`);
+        throw new LakesError(`withOnly() needs the ${tableKey} column of the parent table to be selected`);
       }
 
       // the related model loads its own rows, with its own column casing and decryption

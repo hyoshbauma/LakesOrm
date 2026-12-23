@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { TransactionBuilder } from "../src/database/lakes/builder/query-transaction";
 import { DB } from "../src/database/lakes/models/table";
-import { connections } from "../src/database/lakes/builder/connection";
+import { connections } from "../src/database/lakes/tools/connection";
 
 process.env.DB_DRIVER = "pgsql";
 
@@ -66,6 +66,15 @@ test("a builder can run a second transaction on a new client", async () => {
 
   expect(state.connects).toBe(2);
   expect(state.releases).toBe(2);
+});
+
+test("begin() takes no connection: code that throws before commit() leaves none out of the pool", async () => {
+  const { state, pool } = fakePool();
+  const tx = new Tx(pool);
+  await tx.begin();
+  tx.addOperation(async (client) => { await client.query("INSERT 1"); });
+
+  expect(state.connects).toBe(0);
 });
 
 test("calling begin() twice keeps one client", async () => {

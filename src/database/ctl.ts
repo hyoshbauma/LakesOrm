@@ -1,10 +1,10 @@
 import { Command } from 'commander';
-import { LakesCtlFacade } from './lakes/lake.command';
-import { describeFailure } from './lakes/errors';
-import { lakesLogger } from './lakes/logger';
+import { LakesCtlService } from './lakes/lakes-ctl.service';
+import { describeFailure } from './lakes/tools/lakes-error';
+import { lakesLogger } from './lakes/tools/lakes-logger';
 
 
-export function lakesOrmCtl (lakesCtl : LakesCtlFacade){
+export function lakesOrmCtl (lakesCtl : LakesCtlService){
 
 const program = new Command();
 
@@ -19,8 +19,10 @@ program
   .description('Create or delete table files')
   .option('-c, --create <name>', 'Create Table Files (TableClass & Migration)')
   .option('-d, --delete <name>', 'Delete Table Files (TableClass & Migration)')
-  .action(async (options) => {
-    
+  .action(async (options, command: Command) => {
+    // nothing asked: say what can be asked, and fail
+    if (!options.create && !options.delete) command.help({ error: true });
+
     if(options.create) await lakesCtl.createTableFiles(options.create) ;
 
     if(options.delete) await lakesCtl.deleteTableFiles(options.delete);
@@ -34,8 +36,9 @@ program
   .option('-s, --status', 'Show migration status')
   .option('-u, --up', 'Migrations to run')
   .option('-d, --down', 'Migrations to rollback')
-  .action(async (options) => {
-    
+  .action(async (options, command: Command) => {
+    if (!options.init && !options.status && !options.up && !options.down) command.help({ error: true });
+
     if(options.init) await lakesCtl.migrationInit() ;
 
     if(options.status) await lakesCtl.migrationStatus();
@@ -53,7 +56,9 @@ program
   .option('-g, --generate', 'Generate an APP_KEY and write it in .env')
   .option('-f, --force', 'With -g: replace an APP_KEY that is already set')
   .option('-s, --show', 'Print a new APP_KEY without writing it')
-  .action(async (options) => {
+  .action(async (options, command: Command) => {
+    if (!options.generate && !options.show) command.help({ error: true });
+    if (options.force && !options.generate) command.error('error: --force only goes with -g (--generate)');
 
     if(options.generate || options.show) await lakesCtl.generateAppKey({ force: options.force, show: options.show });
 

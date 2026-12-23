@@ -1,6 +1,6 @@
 {
   "name": "@blm/lakesorm",
-  "version": "0.2.12",
+  "version": "0.3.0",
   "description": "ORM with typescript",
   "module": "index.ts",
   "type": "module",
@@ -10,13 +10,13 @@
   "devDependencies": {
     "@types/bun": "latest",
     "@types/node": "^25.3.0",
-    "@types/pg": "^8.23.1",
     "commander": "^15.0.0"
   },
   "peerDependencies": {
     "typescript": "^5"
   },
   "dependencies": {
+    "@types/pg": "^8.23.1",
     "pg": "^8.23.0",
     "reflect-metadata": "^0.2.2"
   },

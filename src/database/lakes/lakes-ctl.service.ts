@@ -1,17 +1,17 @@
 
 import { Injectable } from "../../../container";
-import { LakesFilesService } from "./lakesFiles.service";
+import { LakesFilesService } from "./lakes-files.service";
 import { MigrationService } from "./migration.service";
-import { lakesLogger } from "./logger";
-import { AppKeyService } from "./tools/app-key.service";
+import { lakesLogger } from "./tools/lakes-logger";
+import { LakesKey } from "./tools/lakes-key";
 
 @Injectable()
-export class LakesCtlFacade 
+export class LakesCtlService 
 {
     constructor( 
         protected migrationService : MigrationService,
         protected lakesFilesService:  LakesFilesService,
-        protected appKeyService: AppKeyService = new AppKeyService(),
+        protected lakesKey: LakesKey = new LakesKey(),
     ){}
 
     /**
@@ -20,11 +20,11 @@ export class LakesCtlFacade
      */
     async generateAppKey(options: { force?: boolean; show?: boolean } = {}){
         if (options.show) {
-            lakesLogger().info(this.appKeyService.generate());
+            lakesLogger().info(this.lakesKey.generate());
             return;
         }
 
-        const written = await this.appKeyService.writeToEnv({ force: options.force });
+        const written = await this.lakesKey.writeToEnv({ force: options.force });
         const action = written.created ? 'created with a new APP_KEY'
             : written.replaced ? 'updated: APP_KEY replaced'
             : 'updated with a new APP_KEY';

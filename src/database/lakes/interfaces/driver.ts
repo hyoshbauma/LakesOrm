@@ -1,6 +1,6 @@
 
 import type { PoolClient } from 'pg';
-import type { LakesPool } from '../builder/lakes-pool';
+import type { LakesPool } from '../tools/lakes-pool';
 
 export interface LakesOrm 
 {

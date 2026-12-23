@@ -3,20 +3,9 @@ import { BaseModel } from "./model";
 import { RawQueryBuilder } from "../builder/query-raw";
 import { TransactionRunner } from "../builder/transaction-runner";
 import type { ColumnNames } from "../types/type-db";
-import { connections } from "../builder/connection";
-import type { LakesPool } from "../builder/lakes-pool";
-
-/** What a model class would declare, for a table queried without one. */
-export interface TableOptions<T> {
-  /** The primary key column; 'id' unless given. */
-  primaryKey?: ColumnNames<T>;
-  /** Columns stored encrypted. */
-  encryptedColumns?: ColumnNames<T>[];
-  /** Id columns stored encrypted (needs APP_KEY). */
-  encryptedIds?: ColumnNames<T>[];
-  /** Whether updates set updated_at = NOW(); false unless given, since the table may have no such column. */
-  timestamps?: boolean;
-}
+import { connections } from "../tools/connection";
+import type { LakesPool } from "../tools/lakes-pool";
+import type { TableOptions } from '../interfaces/model';
 
 /**
  * A table queried without a model class: what DB.table() returns.

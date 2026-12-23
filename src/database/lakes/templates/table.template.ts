@@ -1,14 +1,14 @@
 
 
 import type { TableSchema } from "../interfaces/structure";
-import { lakesTablePath } from "../tools/location";
+import { lakesTablePath } from "../tools/files-location";
 import { Injectable } from "../../../../container";
-import { LakesOrmError } from "../errors";
-import { lakesLogger } from "../logger";
+import { LakesError } from "../tools/lakes-error";
+import { lakesLogger } from "../tools/lakes-logger";
 
 
 @Injectable()
-export class TableTemplateService {
+export class TableTemplate {
 
   // Define the structure of each table
   async createFile(table: TableSchema) : Promise<void> {
@@ -60,7 +60,7 @@ export class ${tableClass}Table extends BaseModel<${tableClass}>{
     try {
       await Bun.write(tablePath, content);
     } catch (error) {
-      throw new LakesOrmError(`could not write ${tablePath}: ${(error as Error).message}`, { cause: error });
+      throw new LakesError(`could not write ${tablePath}: ${(error as Error).message}`, { cause: error });
     }
 
 
