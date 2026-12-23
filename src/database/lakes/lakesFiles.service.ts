@@ -165,15 +165,8 @@ export interface belongsTo<T extends object = DatabaseSchema> {
     {
         const tables: TableSchema[] = await this.databaseTables();
 
-        // Find the object where the id matches 3
-        const result = tables.find(table => table.name === tableName.toLowerCase());
-
-        // if table was found
-        if(result) return result;
-
-        console.log('TableSchema can not be found');
-
-        return null;
+        // the caller reports a missing table
+        return tables.find(table => table.name === tableName.toLowerCase()) ?? null;
     }
 
 
@@ -182,18 +175,8 @@ export interface belongsTo<T extends object = DatabaseSchema> {
 
         let tables = database.tables;
 
-        // Find the object where the id matches 3
-        const result : TableSchema | undefined = tables.find(table => table.name === tableName.toLowerCase());
-
-        // check if the table was already created
-        if(result)
-        {
-            const error  = `Table ${tableName} already exit`;
-            console.log(error);
-            return true;  
-        }
-
-        return false;  
+        // the caller reports a table already created
+        return tables.some(table => table.name === tableName.toLowerCase());
     }
 
 
@@ -255,7 +238,13 @@ export interface belongsTo<T extends object = DatabaseSchema> {
     }
 
 
+    /** @deprecated misspelled: use deleteTableFiles(). */
     public async deteleTableFiles(tableName : string): Promise<string | void>
+    {
+        return this.deleteTableFiles(tableName);
+    }
+
+    public async deleteTableFiles(tableName : string): Promise<string | void>
     {
         // factory of the table name
         const tableSchema : TableSchema  | null =   await this.getDatabaseTable(tableName);

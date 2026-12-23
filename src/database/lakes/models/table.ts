@@ -3,6 +3,7 @@ import { BaseModel } from "./model";
 import { RawQueryBuilder } from "../builder/query-raw";
 import { TransactionRunner } from "../builder/transaction-runner";
 import type { ColumnNames } from "../types/type-db";
+import { connections } from "../builder/connection";
 
 /** What a model class would declare, for a table queried without one. */
 export interface TableOptions<T> {
@@ -60,6 +61,16 @@ export const DB = {
    */
   rawQuery<T = Record<string, any>>(sql: string, params: unknown[] = []): Promise<T[]> {
     return new RawQueryBuilder().run<T>(sql, params);
+  },
+
+  /**
+   * End every connection pool, so a script or a test can exit: Bun keeps the process alive while
+   * a pool has idle connections. A query made after it opens a new pool.
+   *
+   *   await DB.disconnect();
+   */
+  disconnect(): Promise<void> {
+    return connections.closeAll();
   },
 
   /**

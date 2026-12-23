@@ -385,8 +385,8 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
       params: this.whereValues()
     };
 
-    // { count: "5" }
-    const data : any =  await this.executeOne(query);
+    // { count: "5" }: PostgreSQL returns COUNT(*) as a string
+    const data = await this.executeOne(query) as { count: string | number };
 
     return  Number(data.count);
   }

@@ -2,22 +2,22 @@ import * as crypto from 'crypto';
 import * as path from 'path';
 import { readdir } from "node:fs/promises";
 import type { Migration, MigrationContext, MigrationRecord, MigrationResult } from './interfaces/migration';
-import { Database, type TransactionContext } from './builder/database';
+import { DatabaseConnection, transactions, type TransactionContext } from './builder/connection';
 import { lakesTableMigrationPath } from './tools/location';
 import { Injectable } from '../../../container';
 import { ormPaths, type OrmPath } from '../path-registry';
-import console from 'node:console';
+import { lakesLogger } from './logger';
 import { ConfigurationError, LakesOrmError, toLakesOrmError } from "./errors";
 import type { PoolClient, QueryResult } from 'pg';
 
 @Injectable()
-export class MigrationService extends Database {
+export class MigrationService {
   private migrationsPaths: OrmPath;
   private tableName: string;
+  // where the migrations' queries run: not a constructor parameter, so the container does not inject one
+  private readonly connection = new DatabaseConnection();
 
-  constructor(
-) {
-    super();
+  constructor() {
     this.migrationsPaths = ormPaths;
     this.tableName = 'schema_migrations';
   }
@@ -26,7 +26,7 @@ export class MigrationService extends Database {
   async initialize(): Promise<void> {
 
 
-    await this.sendQuery(`
+    await this.connection.sendQuery(`
       CREATE TABLE IF NOT EXISTS ${this.tableName} (
         id SERIAL PRIMARY KEY,
         name VARCHAR(255) NOT NULL UNIQUE,
@@ -38,7 +38,7 @@ export class MigrationService extends Database {
 
 
     // Create lock table for preventing concurrent migrations
-    await this.sendQuery(`
+    await this.connection.sendQuery(`
       CREATE TABLE IF NOT EXISTS ${this.tableName}_lock (
         id INTEGER PRIMARY KEY DEFAULT 1,
         locked_at TIMESTAMP WITH TIME ZONE,
@@ -48,7 +48,7 @@ export class MigrationService extends Database {
     `);
 
 
-    await this.sendQuery(`
+    await this.connection.sendQuery(`
       INSERT INTO ${this.tableName}_lock (id) VALUES (1)
       ON CONFLICT DO NOTHING
     `);
@@ -148,7 +148,7 @@ export class MigrationService extends Database {
 
   // Get executed migrations from database
   async getExecutedMigrations(): Promise<MigrationRecord[]> {
-    const result = await this.sendQuery(`SELECT * FROM ${this.tableName} ORDER BY timestamp ASC`) as QueryResult;
+    const result = await this.connection.sendQuery(`SELECT * FROM ${this.tableName} ORDER BY timestamp ASC`) as QueryResult;
     return result.rows;
   }
 
@@ -165,7 +165,7 @@ export class MigrationService extends Database {
   private async acquireLock(): Promise<boolean> {
     const lockId = `${process.pid}-${Date.now()}`;
 
-    const result = await this.sendQuery(`
+    const result = await this.connection.sendQuery(`
       UPDATE ${this.tableName}_lock
       SET locked_at = NOW(), locked_by = $1
       WHERE id = 1 AND (locked_at IS NULL OR locked_at < NOW() - INTERVAL '10 minutes')
@@ -180,7 +180,7 @@ export class MigrationService extends Database {
 
   // Release migration lock, unless another run took over the lock after it expired
   private async releaseLock(): Promise<void> {
-    await this.sendQuery(`
+    await this.connection.sendQuery(`
       UPDATE ${this.tableName}_lock
       SET locked_at = NULL, locked_by = NULL
       WHERE id = 1 AND locked_by = $1
@@ -191,11 +191,9 @@ export class MigrationService extends Database {
 
   // Run pending migrations
   async up(options: { steps?: number } = {}): Promise<MigrationResult[]> {
-    const client = await this.connectClient(this.lakesOrm.db);
+    const client = await this.connection.connectClient();
     const results: MigrationResult[] = [];
     let locked = false;
-    // set when ROLLBACK itself failed: the client may still be in the transaction and must not go back to the pool
-    let brokenClient: Error | undefined;
     // the schema builders a migration calls (createTable().execute(), DB.rawQuery()...) run on this
     // client, inside the migration's BEGIN ... COMMIT, so a failed migration is rolled back whole
     const transaction: TransactionContext = { client, open: true, savepoints: 0 };
@@ -221,12 +219,12 @@ export class MigrationService extends Database {
           await client.query('BEGIN');
 
           const ctx: MigrationContext = {
-            query: (sql, params) => this.sendQuery(sql, params, client) as Promise<QueryResult>,
-            log: (msg) => console.log(`  [${migration.name}] ${msg}`),
+            query: (sql, params) => this.connection.sendQuery(sql, params, client) as Promise<QueryResult>,
+            log: (msg) => lakesLogger().info(`  [${migration.name}] ${msg}`),
           };
 
-          console.log(`Running migration: ${migration.name}`);
-          await Database.transactions.run(transaction, () => migration.up(ctx));
+          lakesLogger().info(`Running migration: ${migration.name}`);
+          await transactions.run(transaction, () => migration.up(ctx));
 
           // Record migration
           const checksum = await this.calculateChecksum(migration);
@@ -243,9 +241,9 @@ export class MigrationService extends Database {
             duration: Date.now() - startTime,
           });
 
-          console.log(`Completed: ${migration.name} (${Date.now() - startTime}ms)`);
+          lakesLogger().info(`Completed: ${migration.name} (${Date.now() - startTime}ms)`);
         } catch (error) {
-          brokenClient = await this.rollBack(client);
+          await this.rollBack(client);
 
           results.push({
             name: migration.name,
@@ -263,21 +261,21 @@ export class MigrationService extends Database {
     } finally {
       // a query a migration did not await must not use the client once it is back in the pool
       transaction.open = false;
-      // only the run that holds the lock may release it; the client is released even if unlocking fails
+      // only the run that holds the lock may release it; the connection is closed even if unlocking fails
       try {
         if (locked) await this.releaseLock();
       } finally {
-        client.release(brokenClient);
+        // the migrations' connection is closed, not kept in the pool
+        this.connection.release(client);
       }
     }
   }
 
   // Rollback migrations
   async down(options: { steps?: number } = {}): Promise<MigrationResult[]> {
-    const client = await this.connectClient(this.lakesOrm.db);
+    const client = await this.connection.connectClient();
     const results: MigrationResult[] = [];
     let locked = false;
-    let brokenClient: Error | undefined;
     // as in up(): the rollback's statements run inside its BEGIN ... COMMIT
     const transaction: TransactionContext = { client, open: true, savepoints: 0 };
 
@@ -300,7 +298,7 @@ export class MigrationService extends Database {
         const migration = migrations.find((m) => m.name === record.name);
 
         if (!migration) {
-          console.warn(`Migration file not found for: ${record.name}`);
+          lakesLogger().warn(`LakesORM: migration file not found for ${record.name}; skipped`);
           continue;
         }
 
@@ -310,14 +308,12 @@ export class MigrationService extends Database {
           await client.query('BEGIN');
 
           const ctx: MigrationContext = {
-            query: (sql, params) => this.sendQuery(sql, params, client) as Promise<QueryResult>,
-            log: (msg) => console.log(`  [${migration.name}] ${msg}`),
+            query: (sql, params) => this.connection.sendQuery(sql, params, client) as Promise<QueryResult>,
+            log: (msg) => lakesLogger().info(`  [${migration.name}] ${msg}`),
           };
 
-          console.log();
-
-          console.log(`Rolling back: ${migration.name}`);
-          await Database.transactions.run(transaction, () => migration.down(ctx));
+          lakesLogger().info(`Rolling back: ${migration.name}`);
+          await transactions.run(transaction, () => migration.down(ctx));
 
           // Remove migration record
           await client.query(
@@ -333,9 +329,9 @@ export class MigrationService extends Database {
             duration: Date.now() - startTime,
           });
 
-          console.log(`Rolled back: ${migration.name} (${Date.now() - startTime}ms)`);
+          lakesLogger().info(`Rolled back: ${migration.name} (${Date.now() - startTime}ms)`);
         } catch (error) {
-          brokenClient = await this.rollBack(client);
+          await this.rollBack(client);
 
           results.push({
             name: migration.name,
@@ -352,24 +348,23 @@ export class MigrationService extends Database {
     } finally {
       // a query a migration did not await must not use the client once it is back in the pool
       transaction.open = false;
-      // only the run that holds the lock may release it; the client is released even if unlocking fails
+      // only the run that holds the lock may release it; the connection is closed even if unlocking fails
       try {
         if (locked) await this.releaseLock();
       } finally {
-        client.release(brokenClient);
+        // the migrations' connection is closed, not kept in the pool
+        this.connection.release(client);
       }
     }
   }
 
-  // ROLLBACK after a failed migration; a failure of the ROLLBACK itself is returned, not thrown,
-  // so that the migration's own error is the one reported
-  private async rollBack(client: PoolClient): Promise<Error | undefined> {
+  // ROLLBACK after a failed migration; a failure of the ROLLBACK itself is logged, not thrown,
+  // so that the migration's own error is the one reported (the connection is closed after it anyway)
+  private async rollBack(client: PoolClient): Promise<void> {
     try {
       await client.query('ROLLBACK');
-      return undefined;
     } catch (rollbackError) {
-      console.error('LakesORM: ROLLBACK failed after a failed migration; the connection is closed', rollbackError);
-      return rollbackError as Error;
+      lakesLogger().error('LakesORM: ROLLBACK failed after a failed migration; the connection is closed', rollbackError);
     }
   }
 
@@ -398,7 +393,7 @@ export class MigrationService extends Database {
   async close(): Promise<void> {
     let pool;
     try {
-      pool = this.lakesOrm.db;
+      pool = this.connection.sharedPool();
     } catch (error) {
       // no pool could be made (DATABASE_URL or DB_CONNECTION is wrong): there is nothing to close,
       // and the command already reported why

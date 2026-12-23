@@ -1,8 +1,10 @@
 import 'reflect-metadata'
+import { LakesOrmError } from './src/database/lakes/errors';
+import { lakesLogger } from './src/database/lakes/logger';
 
 // Decorator factory with configuration options transient
 export function Injectable() {
-  return function (target: any) {
+  return function (target: Function) {
     Reflect.defineMetadata('injectable', true, target);
   };
 }
@@ -19,7 +21,7 @@ export function Singleton<T extends { new (...args: any[]): {} }>(constructor: T
         return instance;
       }
       super(...args);
-      instance = this as any;
+      instance = this as unknown as T;
     }
   };
 
@@ -30,56 +32,58 @@ export function Singleton<T extends { new (...args: any[]): {} }>(constructor: T
 }
 
 
+/** A class the container can build: its constructor parameters are resolved from design:paramtypes. */
+// any[] is what TypeScript requires for a constructor that any class can satisfy
+type Constructor<T = object> = new (...args: any[]) => T;
+
 export class Container {
-  
-  protected dependencies : any[] = [];
 
-  register(deps: any[]) {
-    deps.map((target) => {
-      const isInjectable = Reflect.getMetadata('injectable', target);
-      if (!isInjectable) return;
+  // instances by class name (@Singleton keeps the original name for this reason)
+  protected dependencies = new Map<string, object>();
 
-      // get the typeof parameters of constructor
-      const paramTypes = Reflect.getMetadata('design:paramtypes', target) || [];
-
-      // resolve dependecies of current dependency
-      const childrenDep = paramTypes.map((paramType: any) => {
-        // recursively resolve all child dependencies:
-        this.register([paramType]);
-
-        if (!this.dependencies[paramType.name]) {
-          this.dependencies[paramType.name] = new paramType();
-          return this.dependencies[paramType.name];
-        }
-        return this.dependencies[paramType.name];
-      });
-
-      // resolve dependency by injection child classes that already resolved
-      if (!this.dependencies[target.name]) {
-        this.dependencies[target.name] = new target(...childrenDep);
-      }
-    });
+  register(deps: Constructor[]) {
+    for (const target of deps) {
+      this.resolve(target);
+    }
 
     return this;
   }
 
-  public get<T extends new (...args: any[]) => any>(
-    serviceClass: T
-  ): InstanceType<T> {
-    const instance = this.dependencies[serviceClass.name as any];
-    if (!instance) {
-      throw new Error(`LakesORM: ${serviceClass.name} is not registered in the container: add it to register([...]) and mark it @Injectable()`);
-    }
+  // builds a class once, after building the classes its constructor needs
+  private resolve(target: Constructor): object | undefined {
+    const existing = this.dependencies.get(target.name);
+    if (existing) return existing;
+
+    if (!Reflect.getMetadata('injectable', target)) return undefined;
+
+    // the types of the constructor's parameters
+    const paramTypes: Constructor[] = Reflect.getMetadata('design:paramtypes', target) ?? [];
+
+    const children = paramTypes.map((paramType) => this.resolve(paramType) ?? this.instantiate(paramType));
+
+    return this.instantiate(target, children);
+  }
+
+  private instantiate(target: Constructor, args: unknown[] = []): object {
+    const instance = new target(...args);
+    this.dependencies.set(target.name, instance);
     return instance;
   }
 
-  getInstanceOf<T extends new (...args: any[]) => any>(serviceClass: T){
+  public get<T extends Constructor>(serviceClass: T): InstanceType<T> {
+    const instance = this.dependencies.get(serviceClass.name);
+    if (!instance) {
+      throw new LakesOrmError(`${serviceClass.name} is not registered in the container: add it to register([...]) and mark it @Injectable()`);
+    }
+    return instance as InstanceType<T>;
+  }
+
+  getInstanceOf<T extends Constructor>(serviceClass: T): InstanceType<T> {
     return this.get(serviceClass);
   }
 
-  showDependencies()
+  showDependencies(): void
   {
-    console.log(this.dependencies);
-
+    lakesLogger().info(`Registered: ${[...this.dependencies.keys()].join(', ')}`);
   }
 }

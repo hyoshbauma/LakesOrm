@@ -1,6 +1,7 @@
 // transaction-runner.ts
-import type { Pool, PoolClient } from "pg";
-import { Database, type TransactionContext } from "./database";
+import type { PoolClient } from "pg";
+import { DatabaseConnection, transactions, type TransactionContext } from "./connection";
+import { lakesLogger } from "../logger";
 import { LakesOrmError } from "../errors";
 
 const savepointName = (n: number) => `lakes_savepoint_${n}`;
@@ -9,33 +10,34 @@ const savepointName = (n: number) => `lakes_savepoint_${n}`;
  * Runs transactions: DB.transaction() (a callback inside BEGIN ... COMMIT, or a savepoint when nested)
  * and DB.beginTransaction() / DB.commit() / DB.rollBack() / DB.savePoint().
  */
-export class TransactionRunner extends Database {
+export class TransactionRunner {
+
+  constructor(private readonly connection: DatabaseConnection = new DatabaseConnection()) {}
 
   async run<R>(work: () => Promise<R>): Promise<R> {
-    const current = Database.transactions.getStore();
+    const current = transactions.getStore();
     if (current?.open) return this.savepoint(current, work);
 
     const client = await this.connect();
     const context: TransactionContext = { client, open: true, savepoints: 0 };
-    let failedRollback: Error | undefined;
 
     try {
       await client.query('BEGIN');
-      const result = await Database.transactions.run(context, work);
+      const result = await transactions.run(context, work);
       await client.query('COMMIT');
       return result;
     } catch (error) {
       try {
         await client.query('ROLLBACK');
-      } catch (rollbackError) {
-        failedRollback = rollbackError as Error;
+      } catch {
+        // the connection is closed below, so a transaction its ROLLBACK left open ends with it
       }
       throw error;
     } finally {
       // a query still running from the callback must not use the client once it is back in the pool
       context.open = false;
-      // a client whose ROLLBACK failed may still be inside the transaction: given the error, pg-pool destroys it
-      client.release(failedRollback);
+      // the transaction's connection is closed, not kept in the pool
+      this.connection.release(client);
     }
   }
 
@@ -45,12 +47,12 @@ export class TransactionRunner extends Database {
    * level instead (a savepoint), that the next DB.commit() / DB.rollBack() ends.
    */
   begin(): Promise<void> {
-    const current = Database.transactions.getStore();
+    const current = transactions.getStore();
     if (current?.open) return this.beginLevel(current);
 
     // entered before the first await, so the caller's code after `await DB.beginTransaction()` sees it
     const context: TransactionContext = { client: undefined as unknown as PoolClient, open: false, savepoints: 0, manual: true, levels: [], points: [] };
-    Database.transactions.enterWith(context);
+    transactions.enterWith(context);
     return this.open(context);
   }
 
@@ -70,11 +72,9 @@ export class TransactionRunner extends Database {
     context.open = false;
     try {
       await context.client.query('COMMIT');
-    } catch (error) {
-      context.client.release(error as Error);
-      throw error;
+    } finally {
+      this.connection.release(context.client);
     }
-    context.client.release();
   }
 
   /**
@@ -107,12 +107,9 @@ export class TransactionRunner extends Database {
     context.open = false;
     try {
       await context.client.query('ROLLBACK');
-    } catch (error) {
-      // a client whose ROLLBACK failed may still be inside the transaction: given the error, pg-pool destroys it
-      context.client.release(error as Error);
-      throw error;
+    } finally {
+      this.connection.release(context.client);
     }
-    context.client.release();
   }
 
   /** DB.savePoint(): a savepoint in the open transaction; DB.rollBack(point) returns to it. */
@@ -126,8 +123,7 @@ export class TransactionRunner extends Database {
 
   // the pool itself, even when called from code that ran in a transaction that has ended
   private connect(): Promise<PoolClient> {
-    const pool: Pool = Database.transactions.exit(() => this.lakesOrm.db);
-    return this.connectClient(pool);
+    return this.connection.connectClient();
   }
 
   private async open(context: TransactionContext): Promise<void> {
@@ -135,7 +131,7 @@ export class TransactionRunner extends Database {
     try {
       await client.query('BEGIN');
     } catch (error) {
-      client.release(error as Error);
+      this.connection.release(client);
       throw error;
     }
     context.client = client;
@@ -149,7 +145,7 @@ export class TransactionRunner extends Database {
   }
 
   private current(method: string): TransactionContext {
-    const context = Database.transactions.getStore();
+    const context = transactions.getStore();
     if (!context?.open) {
       throw new LakesOrmError(`LakesORM: DB.${method}() without an open transaction; call DB.beginTransaction() first`);
     }
@@ -183,7 +179,7 @@ export class TransactionRunner extends Database {
         await context.client.query(`ROLLBACK TO SAVEPOINT ${name}`);
       } catch (rollbackError) {
         // the callback's error is the one to report; the outer transaction can't commit after this anyway
-        console.error(`LakesORM: ROLLBACK TO SAVEPOINT ${name} failed`, rollbackError);
+        lakesLogger().error(`LakesORM: ROLLBACK TO SAVEPOINT ${name} failed`, rollbackError);
       }
       throw error;
     } finally {

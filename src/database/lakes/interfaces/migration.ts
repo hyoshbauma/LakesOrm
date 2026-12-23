@@ -1,6 +1,8 @@
 
+import type { QueryResult } from 'pg';
+
 export interface MigrationContext {
-  query: (sql: string, params?: any[]) => Promise<any>;
+  query: (sql: string, params?: unknown[]) => Promise<QueryResult>;
   log: (message: string) => void;
 }
 

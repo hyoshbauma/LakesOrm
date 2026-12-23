@@ -1,5 +1,6 @@
 import type { PoolClient } from "pg";
-import { Database } from "./database";
+import { DatabaseConnection, transactionOperations } from "./connection";
+import { lakesLogger } from "../logger";
 import type { BuiltQuery } from "../interfaces/structure";
 import { LakesOrmError, toLakesOrmError } from "../errors";
 
@@ -13,19 +14,15 @@ type TransactionOperation = (client: PoolClient) => Promise<void>;
 type TransactionStep = { operation: TransactionOperation } | { savepoint: string };
 
 // The Transaction Manager Class
-export class TransactionBuilder extends Database {
+export class TransactionBuilder {
 
     private client: PoolClient | null = null;
     private steps: TransactionStep[] = [];
     private savepoints = 0;
     private isTransactionActive: boolean = false;
 
-    /**
-     * @param client The active PostgreSQL client connection to use for the transaction.
-     */
-    constructor() {
-        super();
-    }
+    // the pool of DATABASE_URL, from the connection: a builder is never given a pool
+    private readonly connection = new DatabaseConnection();
 
     /**
      *  Start the transaction
@@ -41,9 +38,7 @@ export class TransactionBuilder extends Database {
      * @param PoolClient The async function to get PoolClient.
      */
     private async getPoolClient (): Promise<PoolClient>{
-        const pool = this.postgres;
-        if (!pool) throw new LakesOrmError("TransactionBuilder has no connection pool: check DB_CONNECTION and DATABASE_URL");
-        return this.client = await this.connectClient(pool);
+        return this.client = await this.connection.connectClient();
     }
 
     /**
@@ -125,7 +120,7 @@ export class TransactionBuilder extends Database {
         const lines: string[] = [];
         for (const { sql, params } of queries) {
             const line = sql.replace(/\s+/g, ' ').trim() + (params.length ? ` -- params: ${JSON.stringify(params, (_, value) => typeof value === 'bigint' ? value.toString() : value)}` : '');
-            console.log(line);
+            lakesLogger().info(line);
             lines.push(line);
         }
         return lines.join('\n');
@@ -141,7 +136,6 @@ export class TransactionBuilder extends Database {
      */
     public async commit(): Promise<{ success: true; message: string }> {
 
-        let failedRollback: Error | undefined;
         // the last savepoint reached, and whether COMMIT itself was sent
         let lastSavepoint: string | undefined;
         let committing = false;
@@ -168,36 +162,34 @@ export class TransactionBuilder extends Database {
             // 3. If successful, commit the transaction
             committing = true;
             await this.client.query('COMMIT');
-            console.log("Transaction successfully committed.");
+            lakesLogger().info("Transaction successfully committed.");
             return { success: true, message: "Transaction completed." };
 
         } catch (error) {
 
             // 4. If any operation fails: keep the work before the last savepoint reached, if any;
             //    otherwise (or if that fails) roll back the whole transaction
-            console.error("Transaction failed:", error);
+            lakesLogger().error("Transaction failed:", error);
 
             const kept = lastSavepoint !== undefined && !committing && await this.keepUntil(lastSavepoint);
 
             if (!kept) {
                 try {
                     await this.client.query('ROLLBACK');
-                    console.log("Transaction successfully rolled back.");
+                    lakesLogger().info("Transaction successfully rolled back.");
                 } catch (rollbackError) {
                     // Handle potential error during rollback (rare, but possible)
-                    console.error("CRITICAL: Failed to rollback transaction:", rollbackError);
-                    failedRollback = rollbackError as Error;
+                    // the connection is closed below, so a transaction its ROLLBACK left open ends with it
+                    lakesLogger().error("CRITICAL: Failed to rollback transaction:", rollbackError);
                 }
             }
 
             throw error;
 
         } finally {
-            // Release the client back to the pool
+            // the transaction's connection is closed, not kept in the pool
             if (this.client) {
-                // a client whose ROLLBACK failed may still be inside the transaction:
-                // given the error, pg-pool destroys it instead of lending it again
-                this.client.release(failedRollback);
+                this.connection.release(this.client);
                 this.client = null;
             }
 
@@ -210,7 +202,7 @@ export class TransactionBuilder extends Database {
 
     // only the operation's c.query() reaches the transaction: any other ORM query made inside it throws
     private runOperation(operation: TransactionOperation, client: PoolClient): Promise<void> {
-        return Database.transactionOperations.run(true, () => operation(client));
+        return transactionOperations.run(true, () => operation(client));
     }
 
     // the client an operation receives: a query PostgreSQL rejects comes back as a QueryError with its SQL
@@ -235,10 +227,10 @@ export class TransactionBuilder extends Database {
         try {
             await this.client!.query(`ROLLBACK TO SAVEPOINT ${savepoint}`);
             await this.client!.query('COMMIT');
-            console.log(`Transaction rolled back to ${savepoint}; the operations before it were committed.`);
+            lakesLogger().info(`Transaction rolled back to ${savepoint}; the operations before it were committed.`);
             return true;
         } catch (keepError) {
-            console.error(`Could not keep the work before ${savepoint}; rolling back everything:`, keepError);
+            lakesLogger().error(`Could not keep the work before ${savepoint}; rolling back everything:`, keepError);
             return false;
         }
     }

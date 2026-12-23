@@ -3,7 +3,7 @@ import { Database } from "../src/database/lakes/builder/database";
 
 class Probe extends Database {
   get pool() { return this.lakesOrm.db; }
-  get transactionPool() { return this.postgres; }
+  get transactionPool() { return this.sharedPool(); }
 }
 
 test("every builder uses the same pool", () => {
@@ -11,11 +11,22 @@ test("every builder uses the same pool", () => {
   expect(new Probe().pool).toBe(new Probe().pool);
 });
 
-test("the driver defaults to pgsql when DB_CONNECTION is not set", () => {
+test("without DB_CONNECTION in .env, the first query says to set it", () => {
   delete process.env.DB_CONNECTION;
   const probe = new Probe();
-  expect(probe.driver).toBe("pgsql");
-  expect(probe.pool).not.toBeNull();
+  expect(probe.driver).toBe("");
+  expect(() => probe.pool).toThrow("LakesORM: DB_CONNECTION is not set. Add it to the project's .env: DB_CONNECTION=pgsql");
+  process.env.DB_CONNECTION = "pgsql";
+});
+
+test("without DATABASE_URL in .env, the first query says to set it", () => {
+  const url = process.env.DATABASE_URL;
+  delete process.env.DATABASE_URL;
+  try {
+    expect(() => new Probe().pool).toThrow("LakesORM: DATABASE_URL is not set. Add it to the project's .env");
+  } finally {
+    if (url !== undefined) process.env.DATABASE_URL = url;
+  }
 });
 
 test("a pool that was ended is replaced", async () => {

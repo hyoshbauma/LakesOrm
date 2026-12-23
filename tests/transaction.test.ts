@@ -1,6 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { TransactionBuilder } from "../src/database/lakes/builder/query-transaction";
 import { DB } from "../src/database/lakes/models/table";
+import { connections } from "../src/database/lakes/builder/connection";
 
 process.env.DB_CONNECTION = "pgsql";
 
@@ -25,8 +26,9 @@ function fakePool(options: { failRollback?: boolean; failOn?: string } = {}) {
   return { state, pool: { connect: async () => { state.connects++; return client; } } };
 }
 
+// a TransactionBuilder is never given a pool: it takes the pool of DATABASE_URL, here a fake one
 class Tx extends TransactionBuilder {
-  constructor(pool: unknown) { super(); this.postgres = pool as any; }
+  constructor(pool: unknown) { super(); connections.set(process.env.DATABASE_URL, pool as any); }
 }
 
 test("a committed transaction uses one client and releases it", async () => {
@@ -77,7 +79,7 @@ test("calling begin() twice keeps one client", async () => {
   expect(state.releases).toBe(1);
 });
 
-test("a client whose ROLLBACK failed is released with the error, so the pool destroys it", async () => {
+test("the connection is closed after the transaction, also when its ROLLBACK failed", async () => {
   const { state, pool } = fakePool({ failRollback: true });
   const tx = new Tx(pool);
   await tx.begin();
@@ -85,7 +87,8 @@ test("a client whose ROLLBACK failed is released with the error, so the pool des
 
   await expect(tx.commit()).rejects.toThrow("boom");
   expect(state.releases).toBe(1);
-  expect(state.releaseErrors[0]).toBeInstanceOf(Error);
+  // release(true): pg-pool closes the connection instead of keeping it
+  expect(state.releaseErrors[0]).toBe(true);
 });
 
 test("a TransactionBuilder is committed: only query builders have execute()", () => {
@@ -113,7 +116,7 @@ test("savePoint(): a failure after it undoes only the later operations, commits 
     "COMMIT",
   ]);
   expect(state.releases).toBe(1);
-  expect(state.releaseErrors).toEqual([undefined]);
+  expect(state.releaseErrors).toEqual([true]);
 });
 
 test("with several savepoints, the work up to the last one reached is kept", async () => {
@@ -314,12 +317,12 @@ test("queries outside the operations are not affected", async () => {
   await tx.commit();
 
   // after commit(), and outside any operation, the connection lookup is not refused (it gives the pool again)
-  const pools = (Tx as unknown as { pools: Map<string | undefined, unknown> }).pools;
+  const pools = connections as unknown as Map<string | undefined, unknown>;
   const key = process.env.DATABASE_URL;
   const saved = pools.get(key);
   pools.set(key, pool);
   try {
-    expect((new Tx(pool) as any).queryConnection()).toBe(pool);
+    expect((new Tx(pool) as any).connection.queryConnection()).toBe(pool);
   } finally {
     if (saved) pools.set(key, saved); else pools.delete(key);
   }

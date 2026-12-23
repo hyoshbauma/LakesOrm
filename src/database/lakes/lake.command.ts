@@ -2,6 +2,7 @@
 import { Injectable } from "../../../container";
 import { LakesFilesService } from "./lakesFiles.service";
 import { MigrationService } from "./migration.service";
+import { lakesLogger } from "./logger";
 
 @Injectable()
 export class LakesCtlFacade 
@@ -14,7 +15,7 @@ export class LakesCtlFacade
     async migrationInit(){
         await this.withMigrations(async () => {
             await this.migrationService.initialize();
-            console.log('Migration system initialized');
+            lakesLogger().info('Migration system initialized');
         });
     }
 
@@ -25,11 +26,11 @@ export class LakesCtlFacade
 
             const status = await this.migrationService.status();
 
-            console.log('\nExecuted migrations:');
-            status.executed.forEach((name) => console.log(`  [x] ${name}`));
+            lakesLogger().info('\nExecuted migrations:');
+            status.executed.forEach((name) => lakesLogger().info(`  [x] ${name}`));
 
-            console.log('\nPending migrations:');
-            status.pending.forEach((name) => console.log(`  [ ] ${name}`));
+            lakesLogger().info('\nPending migrations:');
+            status.pending.forEach((name) => lakesLogger().info(`  [ ] ${name}`));
         });
     }
 
@@ -39,9 +40,9 @@ export class LakesCtlFacade
 
             const results = await this.migrationService.up(options);
 
-            console.log('\nMigration summary:');
+            lakesLogger().info('\nMigration summary:');
             results.forEach((r) => {
-                console.log(`  ${r.status === 'success' ? 'OK' : 'FAIL'} ${r.name} (${r.duration}ms)`);
+                lakesLogger().info(`  ${r.status === 'success' ? 'OK' : 'FAIL'} ${r.name} (${r.duration}ms)`);
             });
         });
     }
@@ -52,9 +53,9 @@ export class LakesCtlFacade
 
             const results = await this.migrationService.down(options);
 
-            console.log('\nRollback summary:');
+            lakesLogger().info('\nRollback summary:');
             results.forEach((r) => {
-                console.log(`  ${r.status === 'success' ? 'OK' : 'FAIL'} ${r.name} (${r.duration}ms)`);
+                lakesLogger().info(`  ${r.status === 'success' ? 'OK' : 'FAIL'} ${r.name} (${r.duration}ms)`);
             });
         });
     }
@@ -66,7 +67,7 @@ export class LakesCtlFacade
             await command();
         } finally {
             await this.migrationService.close().catch((error) => {
-                console.error('LakesORM: closing the connection pool failed', error);
+                lakesLogger().error('LakesORM: closing the connection pool failed', error);
             });
         }
     }
@@ -81,7 +82,7 @@ export class LakesCtlFacade
     async deleteTableFiles(tableName :string)
     {
         // create the table files
-        await this.lakesFilesService.deteleTableFiles(tableName);
+        await this.lakesFilesService.deleteTableFiles(tableName);
 
     }
 }

@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { DB } from "../src/database/lakes/models/table";
-import { Database } from "../src/database/lakes/builder/database";
+import { connections } from "../src/database/lakes/builder/connection";
 
 process.env.DB_CONNECTION = "pgsql";
 
 interface User { readonly id?: number; email: string; role: string }
 
 // the shared pool for DATABASE_URL is replaced by one that records where each query runs
-const pools = (Database as unknown as { pools: Map<string | undefined, unknown> }).pools;
+const pools = connections as unknown as Map<string | undefined, unknown>;
 const key = process.env.DATABASE_URL;
 const original = pools.get(key);
 
@@ -23,14 +23,29 @@ function record(where: string) {
   };
 }
 
+// every query outside a transaction borrows a connection of its own, closed right after it: it is
+// logged as "pool"; a transaction's connection starts with BEGIN and is logged as "client"
+let queryConnections: unknown[];
+function connection() {
+  let where: string | undefined;
+  return {
+    query: async (sql: string, params: unknown[] = []) => {
+      where ??= sql === "BEGIN" ? "client" : "pool";
+      return record(where)(sql, params);
+    },
+    release: (closed?: unknown) => { (where === "pool" ? queryConnections : released).push(closed); },
+  };
+}
+
 beforeEach(() => {
+  queryConnections = [];
   log = [];
   released = [];
   failOn = undefined;
   pools.set(key, {
     ending: false,
     query: record("pool"),
-    connect: async () => ({ query: record("client"), release: (error?: unknown) => { released.push(error); } }),
+    connect: async () => connection(),
   });
 });
 
@@ -56,11 +71,12 @@ test("every query inside the callback runs on one client, between BEGIN and COMM
     `client: UPDATE users SET role = $2 WHERE id = $1 RETURNING users.* [1,"admin"]`,
     "client: COMMIT",
   ]);
-  expect(released).toEqual([undefined]);
+  expect(released).toEqual([true]);
 
-  // outside a transaction, queries go to the pool again
+  // outside a transaction, queries go to the pool again, each on a connection closed right after it
   await DB.rawQuery("SELECT 1");
   expect(log.at(-1)).toBe("pool: SELECT 1");
+  expect(queryConnections).toEqual([true]);
 });
 
 test("an error rolls everything back and is thrown again", async () => {
@@ -79,7 +95,7 @@ test("an error rolls everything back and is thrown again", async () => {
     `client: INSERT INTO orders (user_id) VALUES ($1) [1]`,
     "client: ROLLBACK",
   ]);
-  expect(released).toEqual([undefined]);
+  expect(released).toEqual([true]);
 });
 
 test("a nested DB.transaction() is a savepoint: its failure only undoes its own queries", async () => {
@@ -145,7 +161,7 @@ test("DB.beginTransaction(): the queries after it run on one client until DB.com
     "client: COMMIT",
     "pool: SELECT 1",
   ]);
-  expect(released).toEqual([undefined]);
+  expect(released).toEqual([true]);
 });
 
 test("DB.rollBack() ends the transaction with ROLLBACK and gives the client back", async () => {
@@ -160,7 +176,7 @@ test("DB.rollBack() ends the transaction with ROLLBACK and gives the client back
     "client: ROLLBACK",
     "pool: SELECT 1",
   ]);
-  expect(released).toEqual([undefined]);
+  expect(released).toEqual([true]);
 });
 
 test("a DB.beginTransaction() inside another opens a level that the next commit() / rollBack() ends", async () => {
@@ -184,7 +200,7 @@ test("a DB.beginTransaction() inside another opens a level that the next commit(
     "client: RELEASE SAVEPOINT lakes_savepoint_2",
     "client: COMMIT",
   ]);
-  expect(released).toEqual([undefined]);
+  expect(released).toEqual([true]);
 });
 
 test("DB.savePoint() marks a point that DB.rollBack(point) returns to, and the transaction stays open", async () => {
@@ -275,8 +291,7 @@ test("a failed COMMIT still ends the transaction and destroys the client", async
   await DB.rawQuery("SELECT 1");
 
   expect(log.at(-1)).toBe("pool: SELECT 1");
-  expect(released.length).toBe(1);
-  expect((released[0] as Error).message).toBe("failed: COMMIT");
+  expect(released).toEqual([true]);
 });
 
 test("two requests served at once: only the one that called DB.beginTransaction() runs in it", async () => {

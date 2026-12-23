@@ -112,21 +112,33 @@ bun add  @blm/lakesorm
 
 ## Key Environment Variables
 
+All three must be set in the project's `.env`: LakesORM has no defaults for them. When one is missing, the first query that needs it throws a `ConfigurationError` that names it.
+
 | Variable | Purpose |
 |---|---|
-| `DATABASE_URL` | Set connection to Postgres |
-| `APP_KEY` | Key for encrypted columns: 32 random bytes, base64-encoded (`openssl rand -base64 32`). Set it in production, before storing encrypted data. Without it a built-in key is used, which is public. Values stored with the built-in key stay readable after `APP_KEY` is set, and are encrypted with `APP_KEY` when they are written again |
-| `DB_CONNECTION` | The driver, `pgsql` by default. `pgsql` is the only one supported |
+| `DATABASE_URL` | The Postgres connection string: `postgres://user:password@localhost:5432/my_database` |
+| `DB_CONNECTION` | The driver: `pgsql`, the only one supported |
+| `APP_KEY` | Key for encrypted columns and ids: 32 random bytes, base64-encoded (`openssl rand -base64 32`). Needed as soon as a model has `encryptedColumns` or `encryptedIds`. Keep it secret, and keep the same key: values encrypted with one key can't be read with another |
+
+```bash
+# .env
+DATABASE_URL="postgres://postgres:secret@127.0.0.1:5432/my_app"
+DB_CONNECTION=pgsql
+APP_KEY="<output of: openssl rand -base64 32>"
+```
 
 Full variable reference: [.env.example](.env.example)
 
 Bun loads `.env` by itself.
 
+> Upgrading from 0.2.8 or earlier: older versions encrypted with a built-in public key when `APP_KEY` was not set. Values written that way are still read once `APP_KEY` is set, and are encrypted with `APP_KEY` the next time they are written.
+
 ## Database connection
 
-- All queries share one connection pool (from `pg`) per `DATABASE_URL`, created by the first query. Models and builders never open connections of their own.
+- All queries share one connection pool (from `pg`) per `DATABASE_URL`, created by the first query. Models and builders are never given a pool: they take the one of `DATABASE_URL`.
 - `DATABASE_URL` is read each time a query is built, so it only has to be set before the first query, not before the models are created.
-- A transaction (`DB.transaction()`, `TransactionBuilder`) borrows one connection from the pool until it ends.
+- Every query closes its connection once it is done: a query builder's `execute()`, a model query, `DB.rawQuery()`, `DB.table()`. Nothing stays open after the work, so a script ends by itself.
+- A transaction (`DB.transaction()`, `DB.beginTransaction()`, `TransactionBuilder`, a migration) keeps one connection for all its queries, and closes it when it commits or rolls back.
 - The CLI closes the pool when a command finishes, and exits with code 1 when a command fails.
 
 
@@ -186,10 +198,10 @@ import { LakesCtlFacade, LakesServiceProvider, lakesOrmCtl } from '@blm/lakesorm
 const lakesProvider = new LakesServiceProvider();
 
 // Get the LakeCtlFacade
-const lakesClt: LakesCtlFacade = lakesProvider.getLakesCtlOf();
+const lakesCtl: LakesCtlFacade = lakesProvider.getLakesCtlOf();
 
 // Import the ORM commands
-const OrmCtl = lakesOrmCtl(lakesClt);
+const OrmCtl = lakesOrmCtl(lakesCtl);
 
 ```
 
@@ -1299,6 +1311,8 @@ tx.addOperation(async (c) => {
 - After a failure, `commit()` throws even when the work before a savepoint was committed: catch the error to go on with what was saved.
 - Rows returned by `c.query()` are raw: snake_case keys, and encrypted columns and ids are not decrypted.
 - Only `c.query()` reaches the transaction: other ORM queries inside an operation throw (see above). To use models directly, use `DB.transaction()`.
+- `new TransactionBuilder()` takes no arguments: its connection comes from the pool of `DATABASE_URL`, and is closed when `commit()` ends.
+- What `build()` prints and the commit/rollback messages go to the logger (see [Logging](#logging)).
 
 # DB queries
 
@@ -1395,6 +1409,14 @@ await DB.rawQuery('REFRESH MATERIALIZED VIEW monthly_totals');   // no rows: []
 - Put values in `params` and refer to them as `$1`, `$2`, ... in the SQL. Never build the SQL string from values (`` `... WHERE email = '${email}'` ``): a value written into the SQL can change what it does (SQL injection), a parameter cannot.
 - The type argument (`<{ userId: number; spent: string }>`) is not checked against the SQL; it only types the result. PostgreSQL returns `SUM`, `COUNT` and `numeric` columns as strings.
 - A statement without `RETURNING` (`UPDATE`, `DELETE`, `CREATE ...`) gives `[]`. Encrypted columns come back as stored, since no model says which are encrypted.
+
+### Closing the connections: DB.disconnect()
+
+Every query shares one connection pool per `DATABASE_URL`, and closes its connection when it is done, so the pool keeps nothing open. `DB.disconnect()` ends the pools themselves, for example at the end of a test suite or before a server shuts down:
+
+```ts
+await DB.disconnect();   // ends every pool; a later query opens a new one
+```
 
 ## Transactions: DB.transaction()
 
@@ -1563,11 +1585,11 @@ What to know:
 - `null` and empty strings are stored as they are.
 - `DB.table()` takes the same list as an option: `DB.table('contacts', { encryptedColumns: ['phone'] })`.
 - `getRows()`, `DB.rawQuery()`, and rows returned by `c.query()` in a `TransactionBuilder` are not decrypted.
-- Without `APP_KEY` a built-in, public key is used and a warning is logged. Values stored with it stay readable after `APP_KEY` is set, and are encrypted with `APP_KEY` when written again.
+- `APP_KEY` must be set in `.env`: without it, writing or reading an encrypted column throws a `ConfigurationError`. Values written by older versions with their built-in key are still read, and are encrypted with `APP_KEY` when written again.
 
 ## Encrypted ids
 
-A model can ask for its id to be stored encrypted. The database then only ever holds ciphertext, while your code keeps working with the real id. `APP_KEY` must be set (32 random bytes, base64-encoded): encrypted ids never use the built-in key, which is public.
+A model can ask for its id to be stored encrypted. The database then only ever holds ciphertext, while your code keeps working with the real id. `APP_KEY` must be set in `.env` (32 random bytes, base64-encoded).
 
 List the id in `encryptedIds`, together with any foreign key that points at an encrypted id:
 
@@ -1695,7 +1717,7 @@ try {
 | Class | Thrown when | Extra fields |
 |---|---|---|
 | `LakesOrmError` | base class; also misuse of the API (an update without `where()`, a query outside `tx.addOperation()`, a bad encrypted value...) | `cause` |
-| `ConfigurationError` | `DATABASE_URL` is not set, `DB_CONNECTION` is not `pgsql`, `APP_KEY` is missing for encrypted ids or is not 32 bytes | `cause` |
+| `ConfigurationError` | `DATABASE_URL`, `DB_CONNECTION` or `APP_KEY` (for encrypted columns and ids) is not set in `.env`, `DB_CONNECTION` is not `pgsql`, `APP_KEY` is not 32 bytes | `cause` |
 | `ConnectionError` | PostgreSQL cannot be reached, the user or password is wrong, the database does not exist | `code` (`ECONNREFUSED`, `28P01`, `3D000`...) |
 | `QueryError` | PostgreSQL rejected a query | `sql`, `code` (SQLSTATE), `detail`, `table`, `column`, `constraint` |
 
@@ -1712,3 +1734,22 @@ LakesORM: migration 3_create_orders failed and was rolled back: ...
 - The query parameters are never put in a message, since they can hold personal data. `error.sql` holds the SQL with its `$1, $2` placeholders. `error.detail` is PostgreSQL's own text and can include values.
 - The password in `DATABASE_URL` is never shown: connection messages give only `host:port/database`.
 - The CLI (`bun lakes ...`) prints the message, the SQL and the cause, then exits with code 1.
+
+## Logging
+
+LakesORM writes a few messages: what the CLI and migrations are doing, what `tx.build()` prints, and warnings such as "a value encrypted with the old built-in key was read". They go to the console by default. Send them to your own logger, or turn them off:
+
+```ts
+import { setLakesLogger, type LakesLogger } from '@blm/lakesorm';
+
+const logger: LakesLogger = {
+  info: (message) => appLog.info(message),
+  warn: (message, detail) => appLog.warn(message, detail),
+  error: (message, detail) => appLog.error(message, detail),
+};
+setLakesLogger(logger);
+
+setLakesLogger(null);   // silent, for example in tests
+```
+
+Errors are not logged: they are thrown (see [Errors](#errors)).

@@ -6,6 +6,15 @@ import { Database } from "./database";
 import { belongsTo } from "../interfaces/belongto";
 import { LakesOrmError } from "../errors";
 
+// a row as loaded, before the relations are attached
+type Row = Record<string, unknown>;
+
+// the model on the other side of a relation: it loads its own rows
+interface RelatedModel {
+  tableName: string;
+  selectQuery(): { whereIn(column: string, values: unknown[]): { execute(): Promise<Row[]> } };
+}
+
 // The main query builder class
 // T is the current table type, S is the full schema
 export class QueryWithBuilder<T extends object, S extends object = DatabaseSchema> extends Database {
@@ -23,7 +32,7 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
   private relationshipType: string[] = [];
   private foreignKeys: string[] = [];
   private tableKeys: string[] = [];
-  private targets: any[] = [];
+  private targets: RelatedModel[] = [];
 
   constructor(table: string, encryptedColumns: string[]  = []) {
     super()
@@ -47,7 +56,7 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
   // selete also  only this table
   withOnly(table: belongsTo):this{
 
-    const tableTwoRepository: any =  table.targetModel;
+    const tableTwoRepository = table.targetModel as RelatedModel;
 
     // related rows are attached under the relation's name, or else the table name: a second relation under the same key would replace the first
     const key: string = table.name ?? tableTwoRepository.tableName;
@@ -277,7 +286,7 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
   {
     const queries =  this.build();
 
-    let responseOne: any[]  = await this.camelizeList(await  this.runQuery(queries[0]));
+    const responseOne: Row[] = await this.camelizeList(await this.runQuery(queries[0])) as Row[];
 
     // no relation asked or no parent found: nothing to attach
     if (this.targets.length === 0 || responseOne.length === 0) {
@@ -300,7 +309,7 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
       }
 
       // the related model loads its own rows, with its own column casing and decryption
-      const responseTwo: any[] = await this.targets[relation].selectQuery()
+      const responseTwo: Row[] = await this.targets[relation].selectQuery()
         .whereIn(this.camelToSnakeCase(foreignKey), keysList)
         .execute();
 

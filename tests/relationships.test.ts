@@ -1,9 +1,13 @@
-import { expect, test } from "bun:test";
+import { beforeEach, expect, test } from "bun:test";
 import { QueryWithBuilder } from "../src/database/lakes/builder/query-relationship";
 import { BaseModel } from "../src/database/lakes/models/model";
 import { CryptoAes256C } from "../src/database/lakes/tools/crypto";
 
 process.env.DB_CONNECTION = "pgsql";
+
+// encrypted columns need APP_KEY: 32 random bytes, base64-encoded
+const KEY = Buffer.alloc(32, 7).toString("base64");
+beforeEach(() => { process.env.APP_KEY = KEY; });
 
 // a parent builder whose driver returns canned rows and records the SQL it receives
 function parent(rows: unknown[], fail = false) {
@@ -117,7 +121,7 @@ test("a model's encrypted columns are decrypted in the parent rows", async () =>
     constructor() { super("users"); }
   }
   const builder = new Users().selectWithQuery();
-  const stored = new CryptoAes256C((builder as any).appKey).encrypt("123");
+  const stored = new CryptoAes256C(Buffer.from(KEY, "base64")).encrypt("123");
   (builder as any).lakesOrm = { driver: "pgsql", db: { query: async () => ({ rows: [{ id: 1, telephone: stored }] }) } };
 
   expect(await builder.execute()).toEqual([{ id: 1, telephone: "123" }]);

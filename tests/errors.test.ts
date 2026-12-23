@@ -3,11 +3,11 @@ import {
   ConfigurationError, ConnectionError, LakesOrmError, QueryError, describeFailure, toLakesOrmError,
 } from "../src/database/lakes/errors";
 import { DB } from "../src/database/lakes/models/table";
-import { Database } from "../src/database/lakes/builder/database";
 import { TransactionBuilder } from "../src/database/lakes/builder/query-transaction";
 import { LakesFilesService } from "../src/database/lakes/lakesFiles.service";
 import { CryptoAes256C } from "../src/database/lakes/tools/crypto";
 import { Container } from "../container";
+import { connections } from "../src/database/lakes/builder/connection";
 
 process.env.DB_CONNECTION = "pgsql";
 spyOn(console, "log").mockImplementation(() => {});
@@ -25,7 +25,20 @@ function failing(error: unknown) {
 
 interface User { readonly id?: number; email: string }
 
-afterEach(() => { process.env.DB_CONNECTION = "pgsql"; });
+// the pool of DATABASE_URL, replaced by a fake one until the end of the test
+const restorePools: Array<() => void> = [];
+function withPool<T>(pool: unknown, make: () => T): T {
+  const key = process.env.DATABASE_URL;
+  const original = connections.get(key);
+  connections.set(key, pool as any);
+  restorePools.push(() => { if (original) connections.set(key, original); else connections.delete(key); });
+  return make();
+}
+
+afterEach(() => {
+  process.env.DB_CONNECTION = "pgsql";
+  restorePools.splice(0).forEach((restore) => restore());
+});
 
 // --- turning driver errors into LakesORM errors ---------------------------------------------
 
@@ -99,7 +112,7 @@ test("a model query, a write builder, a delete and DB.rawQuery() all fail with a
   (remove as any).lakesOrm = failing(error);
   await expect(remove.execute()).rejects.toMatchObject({ sql: "DELETE FROM users WHERE email = $1" });
 
-  const pools = (Database as unknown as { pools: Map<string | undefined, unknown> }).pools;
+  const pools = connections as unknown as Map<string | undefined, unknown>;
   const key = process.env.DATABASE_URL;
   const saved = pools.get(key);
   pools.set(key, { ending: false, query: async () => { throw error; } });
@@ -123,7 +136,7 @@ test("an unsupported DB_CONNECTION fails at the first query with a Configuration
 test("without DATABASE_URL, the first query says so instead of trying localhost", async () => {
   const saved = { url: process.env.DATABASE_URL, host: process.env.PGHOST, db: process.env.PGDATABASE };
   delete process.env.DATABASE_URL; delete process.env.PGHOST; delete process.env.PGDATABASE;
-  const pools = (Database as unknown as { pools: Map<string | undefined, unknown> }).pools;
+  const pools = connections as unknown as Map<string | undefined, unknown>;
   const registered = pools.get(undefined);
   pools.delete(undefined);
   try {
@@ -146,9 +159,7 @@ test("in a TransactionBuilder, a query PostgreSQL rejects comes back as a QueryE
     },
     release: () => {},
   };
-  class Tx extends TransactionBuilder { constructor() { super(); this.postgres = { connect: async () => client } as any; } }
-
-  const tx = new Tx();
+  const tx = withPool({ connect: async () => client }, () => new TransactionBuilder());
   await tx.begin();
   tx.addOperation(async (c) => { await c.query("INSERT INTO users (email) VALUES ($1)", ["a@b.c"]); });
 
@@ -157,13 +168,9 @@ test("in a TransactionBuilder, a query PostgreSQL rejects comes back as a QueryE
 });
 
 test("a failure to take a client from the pool is a ConnectionError", async () => {
-  class Tx extends TransactionBuilder {
-    constructor() {
-      super();
-      this.postgres = { connect: async () => { throw Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:5432"), { code: "ECONNREFUSED" }); } } as any;
-    }
-  }
-  await expect(new Tx().begin()).rejects.toBeInstanceOf(ConnectionError);
+  const refused = { connect: async () => { throw Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:5432"), { code: "ECONNREFUSED" }); } };
+  const tx = withPool(refused, () => new TransactionBuilder());
+  await expect(tx.begin()).rejects.toBeInstanceOf(ConnectionError);
 });
 
 // --- errors the ORM raises itself -------------------------------------------------------------
@@ -178,7 +185,7 @@ test("deleting a table that is not in database.json is an error, not a silent su
   const files: any = Object.create(LakesFilesService.prototype);
   files.getDatabaseTable = async () => null;
 
-  await expect(files.deteleTableFiles("ghosts")).rejects.toThrow("LakesORM: no table named ghosts in database.json");
+  await expect(files.deleteTableFiles("ghosts")).rejects.toThrow("LakesORM: no table named ghosts in database.json");
 });
 
 test("the container names a class that was never registered", () => {
