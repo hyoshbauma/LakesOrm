@@ -126,7 +126,7 @@ test("every change to a value gives the same error, whether its padding breaks o
   const cipher = new CryptoAes256C(Buffer.from(KEY, "base64"));
 
   for (const value of changed(cipher.encrypt("4111 1111 1111 1111"))) {
-    expect(() => cipher.decrypt(value)).toThrow("MAC doesn't match the orignal value");
+    expect(() => cipher.decrypt(value)).toThrow("MAC doesn't match the original value");
   }
 });
 
@@ -136,7 +136,7 @@ test("a value with the old MAC is still read, and every change to it gives the s
 
   const cipher = new CryptoAes256C(Buffer.from(KEY, "base64"));
   for (const value of changed(OLD_MAC)) {
-    expect(() => cipher.decrypt(value)).toThrow("MAC doesn't match the orignal value");
+    expect(() => cipher.decrypt(value)).toThrow("MAC doesn't match the original value");
   }
 });
 

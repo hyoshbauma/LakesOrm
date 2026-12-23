@@ -66,7 +66,11 @@ export class Container {
   public get<T extends new (...args: any[]) => any>(
     serviceClass: T
   ): InstanceType<T> {
-    return this.dependencies[serviceClass.name as any];
+    const instance = this.dependencies[serviceClass.name as any];
+    if (!instance) {
+      throw new Error(`LakesORM: ${serviceClass.name} is not registered in the container: add it to register([...]) and mark it @Injectable()`);
+    }
+    return instance;
   }
 
   getInstanceOf<T extends new (...args: any[]) => any>(serviceClass: T){

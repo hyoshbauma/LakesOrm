@@ -1,4 +1,5 @@
 import { getRandomValues, randomUUID } from "node:crypto";
+import { LakesOrmError } from "../errors";
 
 /**
  * A random UUID, version 4 (RFC 9562): 122 random bits.
@@ -62,7 +63,7 @@ export function uuidv7(): string {
 export function uuidv7Date(id: string): Date {
   const hex = id.replace(/-/g, "");
   if (!/^[0-9a-f]{32}$/i.test(hex) || hex[12] !== "7") {
-    throw new Error(`LakesORM: ${id} is not a UUIDv7`);
+    throw new LakesOrmError(`LakesORM: ${id} is not a UUIDv7`);
   }
   return new Date(parseInt(hex.slice(0, 12), 16));
 }

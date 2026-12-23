@@ -4,6 +4,7 @@ import type { TableSchema } from "../interfaces/structure";
 import { lakesTableMigrationPath } from "../tools/location";
 import { Injectable } from "../../../../container";
 import { ToolLakesService } from "../tools/tools.service";
+import { LakesOrmError } from "../errors";
 
 
 @Injectable()
@@ -59,7 +60,11 @@ export class Migration implements AbstractMigration<${tableClass}> {
 
     const tableMigrationPath: string = `${lakesTableMigrationPath}/migration/${fileNanme}.ts`;
 
-    await Bun.write(tableMigrationPath, content);
+    try {
+      await Bun.write(tableMigrationPath, content);
+    } catch (error) {
+      throw new LakesOrmError(`could not write ${tableMigrationPath}: ${(error as Error).message}`, { cause: error });
+    }
 
     console.log(` - table ${tableClass} Migraton file created successfully!`);
 
@@ -83,9 +88,7 @@ export class Migration implements AbstractMigration<${tableClass}> {
     // create file if it doesn't exist
     if (!fileExists)
     {
-      const error  = "Migration File doesn't exist";
-      console.log(error);
-      // throw new Error(error);
+      console.warn(`LakesORM: ${tableMigrationPath} does not exist; nothing to delete`);
       return;
       
     }  

@@ -12,6 +12,7 @@ export * from './src/database/lakes/interfaces/structure.ts';
 export * from './src/database/lakes/interfaces/belongto.ts';
 export * from './src/database/lakes/tools/tools.service.ts';
 export * from './src/database/lakes/tools/uuid.ts';
+export * from './src/database/lakes/errors.ts';
 export * from './src/database/lakes/lakes.provider.ts';
 export * from './src/database/lakes/lake.command.ts';
 export * from './src/database/lakes/builder/column-ref.ts';

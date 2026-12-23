@@ -1669,3 +1669,46 @@ uuidv7Date(id);   // Date the id was made (to the millisecond); throws if id is 
 - The same functions are on `ToolLakesService`: `tools.uuidv4()`, `tools.uuidv7()`.
 - To let PostgreSQL generate the id instead, use `defaultFn: 'gen_random_uuid()'` or `defaultFn: 'uuidv7()'` (PostgreSQL 18+) on a `UUID` column.
 - A UUIDv7 shows when the row was created. Use `uuidv4()` where that must stay hidden.
+
+## Errors
+
+Every error LakesORM throws is a `LakesOrmError`. Its message starts with `LakesORM: ` and says what to fix. The original error (from `pg`, the network or the file system) is kept in `error.cause`.
+
+```ts
+import { LakesOrmError, QueryError, ConnectionError, ConfigurationError } from '@blm/lakesorm';
+
+try {
+  await userTable.create({ email: 'jane@doe.com', firstName: 'Jane', lastName: 'Doe' });
+} catch (error) {
+  if (error instanceof QueryError && error.code === '23505') {
+    // unique violation: the email is taken
+    return Response.json({ error: 'email already used' }, { status: 409 });
+  }
+  if (error instanceof ConnectionError) {
+    // PostgreSQL is down or refused the connection
+    return Response.json({ error: 'database unavailable' }, { status: 503 });
+  }
+  throw error;
+}
+```
+
+| Class | Thrown when | Extra fields |
+|---|---|---|
+| `LakesOrmError` | base class; also misuse of the API (an update without `where()`, a query outside `tx.addOperation()`, a bad encrypted value...) | `cause` |
+| `ConfigurationError` | `DATABASE_URL` is not set, `DB_CONNECTION` is not `pgsql`, `APP_KEY` is missing for encrypted ids or is not 32 bytes | `cause` |
+| `ConnectionError` | PostgreSQL cannot be reached, the user or password is wrong, the database does not exist | `code` (`ECONNREFUSED`, `28P01`, `3D000`...) |
+| `QueryError` | PostgreSQL rejected a query | `sql`, `code` (SQLSTATE), `detail`, `table`, `column`, `constraint` |
+
+Examples of messages:
+
+```
+LakesORM: DATABASE_URL is not set. Add it to the project's .env, for example DATABASE_URL=postgres://user:password@localhost:5432/my_database
+LakesORM: could not connect to PostgreSQL at localhost:5432/shop: connect ECONNREFUSED 127.0.0.1:5432. Check DATABASE_URL and that the server is running
+LakesORM: query failed: a row with the same value already exists on users (constraint users_email_key): the column must be unique.
+LakesORM: query failed: relation "orders" does not exist: create the table first (bun lakes migrate -u).
+LakesORM: migration 3_create_orders failed and was rolled back: ...
+```
+
+- The query parameters are never put in a message, since they can hold personal data. `error.sql` holds the SQL with its `$1, $2` placeholders. `error.detail` is PostgreSQL's own text and can include values.
+- The password in `DATABASE_URL` is never shown: connection messages give only `host:port/database`.
+- The CLI (`bun lakes ...`) prints the message, the SQL and the cause, then exits with code 1.

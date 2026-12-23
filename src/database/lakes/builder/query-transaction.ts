@@ -1,6 +1,7 @@
 import type { PoolClient } from "pg";
 import { Database } from "./database";
 import type { BuiltQuery } from "../interfaces/structure";
+import { LakesOrmError, toLakesOrmError } from "../errors";
 
 
 /**
@@ -40,7 +41,9 @@ export class TransactionBuilder extends Database {
      * @param PoolClient The async function to get PoolClient.
      */
     private async getPoolClient (): Promise<PoolClient>{
-        return this.client = await this.postgres!.connect();
+        const pool = this.postgres;
+        if (!pool) throw new LakesOrmError("TransactionBuilder has no connection pool: check DB_CONNECTION and DATABASE_URL");
+        return this.client = await this.connectClient(pool);
     }
 
     /**
@@ -52,7 +55,7 @@ export class TransactionBuilder extends Database {
      */
     public addOperation(operation: TransactionOperation): this {
         if (!this.isTransactionActive) {
-            throw new Error("Transaction must be started before adding operations.");
+            throw new LakesOrmError("Transaction must be started before adding operations.");
         }
         this.steps.push({ operation });
         return this;
@@ -70,7 +73,7 @@ export class TransactionBuilder extends Database {
      */
     public savePoint(): this {
         if (!this.isTransactionActive) {
-            throw new Error("Transaction must be started before adding a savepoint.");
+            throw new LakesOrmError("Transaction must be started before adding a savepoint.");
         }
         this.steps.push({ savepoint: `lakes_savepoint_${++this.savepoints}` });
         return this;
@@ -113,7 +116,7 @@ export class TransactionBuilder extends Database {
             try {
                 await this.runOperation(step.operation, recorder);
             } catch (error) {
-                throw new Error(`LakesORM: tx.build(): operation ${operations} threw without a database: ${(error as Error).message}`, { cause: error });
+                throw new LakesOrmError(`LakesORM: tx.build(): operation ${operations} threw without a database: ${(error as Error).message}`, { cause: error });
             }
         }
 
@@ -158,7 +161,7 @@ export class TransactionBuilder extends Database {
                     lastSavepoint = step.savepoint;
                 } else {
                     // The operation must handle its own execution and potential error throwing
-                    await this.runOperation(step.operation, this.client);
+                    await this.runOperation(step.operation, this.reportingErrors(this.client));
                 }
             }
 
@@ -208,6 +211,23 @@ export class TransactionBuilder extends Database {
     // only the operation's c.query() reaches the transaction: any other ORM query made inside it throws
     private runOperation(operation: TransactionOperation, client: PoolClient): Promise<void> {
         return Database.transactionOperations.run(true, () => operation(client));
+    }
+
+    // the client an operation receives: a query PostgreSQL rejects comes back as a QueryError with its SQL
+    private reportingErrors(client: PoolClient): PoolClient {
+        return new Proxy(client, {
+            get(target, property, receiver) {
+                if (property !== 'query') return Reflect.get(target, property, receiver);
+                return async (...args: unknown[]) => {
+                    try {
+                        return await (target.query as (...a: unknown[]) => Promise<unknown>)(...args);
+                    } catch (error) {
+                        const query = args[0] as string | { text?: string };
+                        throw toLakesOrmError(error, { sql: typeof query === 'string' ? query : query?.text });
+                    }
+                };
+            },
+        });
     }
 
     // undo what ran after the savepoint and COMMIT the rest; false when that fails (then ROLLBACK everything)

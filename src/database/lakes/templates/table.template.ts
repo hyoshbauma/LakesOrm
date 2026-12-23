@@ -3,6 +3,7 @@
 import type { TableSchema } from "../interfaces/structure";
 import { lakesTablePath } from "../tools/location";
 import { Injectable } from "../../../../container";
+import { LakesOrmError } from "../errors";
 
 
 @Injectable()
@@ -56,12 +57,11 @@ export class ${tableClass}Table extends BaseModel<${tableClass}>{
     const tablePath: string = `${lakesTablePath}/${tableName}.ts`;
 
     try {
-      
       await Bun.write(tablePath, content);
     } catch (error) {
-      console.log(error);
+      throw new LakesOrmError(`could not write ${tablePath}: ${(error as Error).message}`, { cause: error });
     }
-    
+
 
     console.log(` ++ table ${tableName} File created successfully!`);
     console.log(` - table ${tableClass} Interace created successfully!`);
@@ -85,8 +85,7 @@ export class ${tableClass}Table extends BaseModel<${tableClass}>{
     // create file if it doesn't exist
     if (!fileExists)
     {
-      const error  = "Table File doesn't exist";
-      console.log(error);
+      console.warn(`LakesORM: ${tablePath} does not exist; nothing to delete`);
       return;
       
     }  

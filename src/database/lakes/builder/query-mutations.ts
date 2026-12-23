@@ -7,6 +7,7 @@ import type { ColumnNames, ValueOperator, Writable, WritableKeys } from "../type
 import type { UpdateValues } from "./column-ref";
 import { Database } from "./database";
 import { QueryBuilder } from "./query-builder";
+import { LakesOrmError } from "../errors";
 
 
 // the attributes of a row that are set: undefined ones are left out, so the column keeps its DEFAULT
@@ -103,7 +104,7 @@ export class InsertBuilder<T extends object> extends Database {
 
   build(): BuiltQuery {
     if (this.rows.length === 0) {
-      throw new Error("LakesORM: insertQuery() needs at least one row in values()");
+      throw new LakesOrmError("LakesORM: insertQuery() needs at least one row in values()");
     }
 
     // encrypted ids are generated once, so build() is repeatable
@@ -164,10 +165,10 @@ export class UpsertQueryBuilder<T extends object> extends Database {
 
   build(): BuiltQuery {
     if (this.rows.length === 0) {
-      throw new Error("LakesORM: upsertQuery() needs at least one row in values()");
+      throw new LakesOrmError("LakesORM: upsertQuery() needs at least one row in values()");
     }
     if (this.conflictColumns.length === 0) {
-      throw new Error("LakesORM: upsertQuery() needs the conflictOn() columns");
+      throw new LakesOrmError("LakesORM: upsertQuery() needs the conflictOn() columns");
     }
 
     this.rows = this.withIds(this.rows);
@@ -263,7 +264,7 @@ abstract class FilteredWrite<T extends object> extends Database {
 
   protected checkFiltered(): void {
     if (!this.filtered && !this.everyRow) {
-      throw new Error(`LakesORM: ${this.statement}() without where() would change every row of ${this.tableName}; call all() if that is meant`);
+      throw new LakesOrmError(`LakesORM: ${this.statement}() without where() would change every row of ${this.tableName}; call all() if that is meant`);
     }
   }
 }
@@ -315,7 +316,7 @@ export class DeleteQueryBuilder<T extends object> extends FilteredWrite<T> {
   /** Runs the DELETE: the number of rows deleted. */
   async execute(): Promise<number> {
     const query = this.build();
-    const result: { rowCount?: number | null } = await this.lakesOrm.db.query(query.sql, query.params);
+    const result = await this.sendQuery(query.sql, query.params) as { rowCount?: number | null };
 
     return result.rowCount ?? 0;
   }
@@ -373,10 +374,10 @@ export class InsertUsingBuilder<T extends object> extends Database {
 
   build(): BuiltQuery {
     if (this.targetColumns.length === 0) {
-      throw new Error("LakesORM: insertUsingQuery() needs at least one column in columns()");
+      throw new LakesOrmError("LakesORM: insertUsingQuery() needs at least one column in columns()");
     }
     if (!this.source) {
-      throw new Error("LakesORM: insertUsingQuery() needs the query to insert from(...)");
+      throw new LakesOrmError("LakesORM: insertUsingQuery() needs the query to insert from(...)");
     }
 
     const source = this.source.build();

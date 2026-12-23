@@ -42,9 +42,10 @@ test("each builder uses the DATABASE_URL it was created with, and shares its poo
   process.env.DB_CONNECTION = "pgsql";
   const saved = process.env.DATABASE_URL;
 
-  // a builder created before the application configured DATABASE_URL, e.g. at import
+  // a builder created before the application configured DATABASE_URL, e.g. at import: a clear error,
+  // not a silent attempt on localhost:5432
   delete process.env.DATABASE_URL;
-  expect(new Probe().pool.options.connectionString).toBeUndefined();
+  expect(() => new Probe().pool).toThrow("LakesORM: DATABASE_URL is not set");
 
   process.env.DATABASE_URL = "postgres://app@db-a.example/a";
   const a = new Probe();

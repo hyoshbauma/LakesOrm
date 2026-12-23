@@ -236,7 +236,7 @@ test("a migration's schema statements run inside its transaction", async () => {
 test("a failing migration rolls back the statements it already ran", async () => {
   const { outcome, log } = await runWith(builderMigration("widgets", "FAIL"), "up");
 
-  expect(outcome).toBe("statement failed");
+  expect(outcome).toBe("LakesORM: migration widgets failed and was rolled back: statement failed");
   expect(log[0]).toBe("client: BEGIN");
   expect(log[1]).toBe('client: CREATE TABLE "widgets" ( "id" SERIAL PRIMARY KEY );');
   expect(log.slice(2)).toEqual([
@@ -256,4 +256,11 @@ test("a rollback's statements run inside its transaction", async () => {
     "client: DELETE FROM schema_migrations WHERE name = $1",
     "client: COMMIT",
   ]);
+});
+
+test("a migration file without a Migration class, or that fails to load, is named in the error", async () => {
+  await expect(loadFrom({ "1_no_class.ts": "export const nothing = 1;\n" }))
+    .rejects.toThrow("LakesORM: migration 1_no_class.ts must export a class named Migration");
+  await expect(loadFrom({ "1_broken.ts": "export class Migration { up( }\n" }))
+    .rejects.toThrow("LakesORM: migration 1_broken.ts could not be loaded:");
 });

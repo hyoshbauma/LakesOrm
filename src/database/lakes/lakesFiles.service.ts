@@ -5,6 +5,7 @@ import { ToolLakesService } from "./tools/tools.service";
 import { MigrationTemplateService } from "./templates/migration.template";
 import { databaseDataPath, schemaPath } from "./tools/location";
 import type {  DatabaseJson, DateTimeLakes, TableSchema } from "./interfaces/structure";
+import { LakesOrmError } from "./errors";
 
 const structure = databaseDataPath + '/database.json';
 
@@ -52,16 +53,20 @@ export class LakesFilesService
             // set the structure
             await this.updateDbSchema({ name : 'lakes', tables: [], tableCount : 0 , migration : [] });
 
-            const file = Bun.file(structure);
+            return await this.readJson(structure);
+        }
 
-            const data = await file.json();
+        return await this.readJson(structure);
+    }
 
-            return data;
-        } 
-
-        const data = await file.json();
-        
-        return data;
+    // database.json, or an error that names it when it is not valid JSON
+    private async readJson(path: string)
+    {
+        try {
+            return await Bun.file(path).json();
+        } catch (error) {
+            throw new LakesOrmError(`${path} is not valid JSON: ${(error as Error).message}. Fix the file, or restore it from version control`, { cause: error });
+        }
     }
 
     /***/
@@ -199,7 +204,7 @@ export interface belongsTo<T extends object = DatabaseSchema> {
         const database: DatabaseJson = await this.getDbJsonSchema();
 
         // check if the table exist
-        if(this.ifTableExist(tableSchema.name, database)) throw new Error("table already created");
+        if(this.ifTableExist(tableSchema.name, database)) throw new LakesOrmError(`table ${tableSchema.name} already exists in database.json; choose another name, or delete it first (bun lakes table -d ${tableSchema.name})`);
 
         // push new table
         database.tables.push(tableSchema);
@@ -235,49 +240,36 @@ export interface belongsTo<T extends object = DatabaseSchema> {
     public async createTableFiles(tableName : string): Promise<void>
     {
         
-        try {
+        // factory of the table name
+        const tableSchema: TableSchema = this.tableNamesFactory(tableName);
 
-            // factory of the table name
-            const tableSchema: TableSchema = this.tableNamesFactory(tableName);
+        // add the table to the JSON Database
+        await this.addTableJson(tableSchema);
 
-            // add the table to the JSON Database
-            await this.addTableJson(tableSchema);
+        // create a table Class file
+        await this.tableTemplateService.createFile(tableSchema);
 
-            // create a table Class file
-            await this.tableTemplateService.createFile(tableSchema);
-
-            // create a table Migration file
-            await this.migrationTemplateService.createFile(tableSchema);
-            
-        } catch (error) {
-            // the CLI reports the failure and exits with code 1
-            throw error;
-        }
+        // create a table Migration file
+        await this.migrationTemplateService.createFile(tableSchema);
 
     }
 
 
     public async deteleTableFiles(tableName : string): Promise<string | void>
     {
-        try {
+        // factory of the table name
+        const tableSchema : TableSchema  | null =   await this.getDatabaseTable(tableName);
 
-            // factory of the table name
-            const tableSchema : TableSchema  | null =   await this.getDatabaseTable(tableName);
+        if (!tableSchema) {
+            throw new LakesOrmError(`no table named ${tableName} in database.json; the tables created with "table -c" are listed there`);
+        }
 
-            // check if the tabke exist
-            if(!tableSchema) return ;
-
-            // check if the table exist
-            await this.deleteTableJson(tableName);
-            // delete a table class file
-            await this.tableTemplateService.deleteFile(tableSchema!);
-            // delete a table Migration file
-            await this.migrationTemplateService.deleteFile(tableSchema!); 
-            
-        } catch (error) {
-            // the CLI reports the failure and exits with code 1
-            throw error;
-        } 
+        // remove the table from database.json
+        await this.deleteTableJson(tableName);
+        // delete a table class file
+        await this.tableTemplateService.deleteFile(tableSchema);
+        // delete a table Migration file
+        await this.migrationTemplateService.deleteFile(tableSchema);
     }
 
     

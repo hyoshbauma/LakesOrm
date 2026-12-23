@@ -313,6 +313,14 @@ test("queries outside the operations are not affected", async () => {
   tx.addOperation(async (c) => { await c.query("SELECT 1"); });
   await tx.commit();
 
-  // after commit(), and outside any operation, the connection lookup gives the pool again
-  expect(() => (new Tx(pool) as any).queryConnection()).not.toThrow();
+  // after commit(), and outside any operation, the connection lookup is not refused (it gives the pool again)
+  const pools = (Tx as unknown as { pools: Map<string | undefined, unknown> }).pools;
+  const key = process.env.DATABASE_URL;
+  const saved = pools.get(key);
+  pools.set(key, pool);
+  try {
+    expect((new Tx(pool) as any).queryConnection()).toBe(pool);
+  } finally {
+    if (saved) pools.set(key, saved); else pools.delete(key);
+  }
 });

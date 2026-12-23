@@ -4,6 +4,7 @@ import { CryptoAes256C } from '../tools/crypto';
 import type { BuiltQuery } from '../interfaces/structure';
 import type { LakesOrm } from '../interfaces/driver';
 import { randomUUID } from 'crypto';
+import { ConfigurationError, LakesOrmError, toLakesOrmError } from '../errors';
 
 
 /** The open transaction of the code running now (DB.transaction() or DB.beginTransaction()): its client, while it is open. */
@@ -76,7 +77,7 @@ export class Database {
     private queryConnection(): Pool | PoolClient
     {
         if (Database.transactionOperations.getStore()) {
-            throw new Error(
+            throw new LakesOrmError(
                 "LakesORM: inside tx.addOperation() only c.query() runs in the transaction; a model query, execute(), "
                 + "DB.rawQuery() or DB.transaction() would run outside it. Build the query and send it: "
                 + "const q = userTable.createQuery().values({ ... }).build(); await c.query(q.sql, q.params)"
@@ -89,7 +90,7 @@ export class Database {
         if (!transaction.open) {
             // after DB.commit() / DB.rollBack(), the code that follows is back on the pool
             if (transaction.manual) return this.postgresConnection();
-            throw new Error("LakesORM: a query ran after its DB.transaction() ended; await every query inside the callback");
+            throw new LakesOrmError("LakesORM: a query ran after its DB.transaction() ended; await every query inside the callback");
         }
 
         return transaction.client;
@@ -104,6 +105,13 @@ export class Database {
 
         // create the pool once, or again after it was ended
         if (!pool || pool.ending) {
+            // without DATABASE_URL, pg would quietly try localhost:5432; the PG* variables are pg's own way to configure it
+            if (!this.connectionString && !process.env.PGHOST && !process.env.PGDATABASE) {
+                throw new ConfigurationError(
+                    "LakesORM: DATABASE_URL is not set. Add it to the project's .env, for example "
+                    + "DATABASE_URL=postgres://user:password@localhost:5432/my_database"
+                );
+            }
             pool = new Pool({ connectionString: this.connectionString });
             Database.pools.set(this.connectionString, pool);
         }
@@ -130,30 +138,46 @@ export class Database {
             }
         }
 
-        // connection to mysql
-        if(driver == 'mysql'){
-            return {
-                driver: driver,
-                get db() { return database.postgresConnection(); }
-            }
-        }
-
-        // can't find the Driver
-        console.log("Can't find the driver");
-
+        // any other driver (mysql included) is not supported yet: the error comes with the first query,
+        // so that importing a model does not fail
         return {
             driver: driver,
-            db: null
+            get db(): never {
+                throw new ConfigurationError(
+                    `LakesORM: DB_CONNECTION '${driver}' is not supported; LakesORM runs on PostgreSQL: set DB_CONNECTION=pgsql or remove it`
+                );
+            }
+        }
+    }
+
+    /**
+     * Sends one query and returns pg's result. Every query of the ORM goes through here, so that a
+     * failure comes back as a LakesOrmError: a ConnectionError when PostgreSQL can't be reached,
+     * a QueryError (with the SQL, the SQLSTATE code and a readable message) when it rejects the query.
+     */
+    protected async sendQuery(sql: string, params: unknown[] = [], connection?: Pool | PoolClient): Promise<QueryResult | QueryResult[]>
+    {
+        try {
+            return await (connection ?? this.lakesOrm.db).query(sql, params);
+        } catch (error) {
+            throw toLakesOrmError(error, { sql, connectionString: this.connectionString });
+        }
+    }
+
+    /** A client of the pool, for a transaction; a failure to connect is a ConnectionError. */
+    protected async connectClient(pool: Pool): Promise<PoolClient>
+    {
+        try {
+            return await pool.connect();
+        } catch (error) {
+            throw toLakesOrmError(error, { connectionString: this.connectionString });
         }
     }
 
 
     // Execute a query and return typed results
     protected async runQuery<T>(query: BuiltQuery): Promise<T[]> {
-        const result: QueryResult | QueryResult[] = await this.lakesOrm.db.query(
-        query.sql,
-        query.params
-        );
+        const result = await this.sendQuery(query.sql, query.params);
 
         // a multi-statement query (CREATE TABLE + CREATE INDEX) resolves to one result per statement
         const last = Array.isArray(result) ? result[result.length - 1] : result;
@@ -286,7 +310,7 @@ export class Database {
 
         // Buffer.from() skips characters that are not base64, so the encoding is checked by re-encoding
         if (bytes.length !== 32 || bytes.toString('base64') !== encoded) {
-            throw new Error("LakesORM: APP_KEY must be 32 random bytes, base64-encoded (openssl rand -base64 32)");
+            throw new ConfigurationError("LakesORM: APP_KEY must be 32 random bytes, base64-encoded (openssl rand -base64 32)");
         }
 
         return bytes;
@@ -348,7 +372,7 @@ export class Database {
     private idCipher(): CryptoAes256C
     {
         if (!process.env.APP_KEY) {
-            throw new Error("LakesORM: encrypted ids need APP_KEY to be set");
+            throw new ConfigurationError("LakesORM: encrypted ids need APP_KEY to be set: add APP_KEY to .env (openssl rand -base64 32)");
         }
 
         return this.cipher();
@@ -373,7 +397,7 @@ export class Database {
         if (!this.encryptedIds.includes(this.camelToSnakeCase(this.ownColumn(column)))) return value;
 
         if (operator !== '=' && operator !== '!=') {
-            throw new Error(`LakesORM: '${operator}' cannot be used on '${column}', an encrypted id only supports =, != and whereIn`);
+            throw new LakesOrmError(`LakesORM: '${operator}' cannot be used on '${column}', an encrypted id only supports =, != and whereIn`);
         }
 
         return this.encryptId(value);

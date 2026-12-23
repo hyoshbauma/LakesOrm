@@ -4,6 +4,7 @@ import type { DatabaseSchema } from "../interfaces/schema";
 import type { ColumnNames, ColumnType, JSONValue, Operator, ValueOperator } from "../types/type-db";
 import { Database } from "./database";
 import { belongsTo } from "../interfaces/belongto";
+import { LakesOrmError } from "../errors";
 
 // The main query builder class
 // T is the current table type, S is the full schema
@@ -51,7 +52,7 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
     // related rows are attached under the relation's name, or else the table name: a second relation under the same key would replace the first
     const key: string = table.name ?? tableTwoRepository.tableName;
     if (this.tablesRelations.includes(key)) {
-      throw new Error(`withOnly() already loads ${key}: one relation per key`);
+      throw new LakesOrmError(`withOnly() already loads ${key}: one relation per key`);
     }
 
     // push the key the related rows are attached under
@@ -295,7 +296,7 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
       const keysList: unknown[] = responseOne.map(item => item[tableKey]);
 
       if (keysList.some(key => key === undefined)) {
-        throw new Error(`withOnly() needs the ${tableKey} column of the parent table to be selected`);
+        throw new LakesOrmError(`withOnly() needs the ${tableKey} column of the parent table to be selected`);
       }
 
       // the related model loads its own rows, with its own column casing and decryption

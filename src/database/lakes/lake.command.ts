@@ -12,53 +12,63 @@ export class LakesCtlFacade
     ){}
 
     async migrationInit(){
-        await this.migrationService.initialize();
-        console.log('Migration system initialized');
-        await this.migrationService.close();
+        await this.withMigrations(async () => {
+            await this.migrationService.initialize();
+            console.log('Migration system initialized');
+        });
     }
 
     async migrationStatus()
     {
-        await this.migrationService.initialize();
+        await this.withMigrations(async () => {
+            await this.migrationService.initialize();
 
-        const status = await this.migrationService.status();
+            const status = await this.migrationService.status();
 
-        console.log('\nExecuted migrations:');
-        status.executed.forEach((name) => console.log(`  [x] ${name}`));
+            console.log('\nExecuted migrations:');
+            status.executed.forEach((name) => console.log(`  [x] ${name}`));
 
-        console.log('\nPending migrations:');
-        status.pending.forEach((name) => console.log(`  [ ] ${name}`));
-
-        await this.migrationService.close();
+            console.log('\nPending migrations:');
+            status.pending.forEach((name) => console.log(`  [ ] ${name}`));
+        });
     }
 
     async migrationUp(options: { steps?: number } = {}){
+        await this.withMigrations(async () => {
+            await this.migrationService.initialize();
 
-        //
-        await this.migrationService.initialize();
-        
-        const results = await this.migrationService.up(options);
-        
-        console.log('\nMigration summary:');
+            const results = await this.migrationService.up(options);
+
+            console.log('\nMigration summary:');
             results.forEach((r) => {
-              console.log(`  ${r.status === 'success' ? 'OK' : 'FAIL'} ${r.name} (${r.duration}ms)`);
+                console.log(`  ${r.status === 'success' ? 'OK' : 'FAIL'} ${r.name} (${r.duration}ms)`);
+            });
         });
-        
-        await this.migrationService.close();
     }
 
-    
     async migrationDown(options: { steps?: number } = {}){
-        await this.migrationService.initialize();
-        
-        const results = await this.migrationService.down(options);
-        
-        console.log('\nRollback summary:');
+        await this.withMigrations(async () => {
+            await this.migrationService.initialize();
+
+            const results = await this.migrationService.down(options);
+
+            console.log('\nRollback summary:');
             results.forEach((r) => {
-              console.log(`  ${r.status === 'success' ? 'OK' : 'FAIL'} ${r.name} (${r.duration}ms)`);
+                console.log(`  ${r.status === 'success' ? 'OK' : 'FAIL'} ${r.name} (${r.duration}ms)`);
+            });
         });
-        
-        await this.migrationService.close();
+    }
+
+    // runs a migration command and closes the pool afterwards, also when the command fails;
+    // a failure to close is not reported over the command's own error
+    private async withMigrations(command: () => Promise<void>): Promise<void> {
+        try {
+            await command();
+        } finally {
+            await this.migrationService.close().catch((error) => {
+                console.error('LakesORM: closing the connection pool failed', error);
+            });
+        }
     }
 
     async createTableFiles(tableName :string)

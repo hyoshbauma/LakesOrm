@@ -4,6 +4,7 @@ import type { DatabaseSchema } from "../interfaces/schema";
 import type { ColumnNames, JSONValue, Operator, QualifiedColumn, QualifiedType, Selected, SelectedTypes, ValueOperator } from "../types/type-db";
 import { Database } from "./database";
 import { ColumnRef, type UpdateValues } from "./column-ref";
+import { LakesOrmError } from "../errors";
 
 // The main query builder class
 // T is the current table type, S is the full schema
@@ -260,7 +261,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
     }
 
     if (sets.length === 0) {
-      throw new Error("LakesORM: update() needs at least one column to set");
+      throw new LakesOrmError("LakesORM: update() needs at least one column to set");
     }
     if (this.touchesUpdatedAt && !('updatedAt' in values)) sets.push('updated_at = NOW()');
 
@@ -280,7 +281,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
    */
   async delete(): Promise<number> {
     const query = this.buildDelete();
-    const result: { rowCount?: number | null } = await this.lakesOrm.db.query(query.sql, query.params);
+    const result = await this.sendQuery(query.sql, query.params) as { rowCount?: number | null };
 
     return result.rowCount ?? 0;
   }
@@ -428,7 +429,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
     const row = await this.first();
 
     if (row == null) {
-      throw new Error(`No query results for table [${this.tableName}]`);
+      throw new LakesOrmError(`No query results for table [${this.tableName}]`);
     }
 
     return row;

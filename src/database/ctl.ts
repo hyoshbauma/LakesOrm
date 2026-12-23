@@ -1,5 +1,6 @@
 import { Command } from 'commander';
 import { LakesCtlFacade } from './lakes/lake.command';
+import { describeFailure } from './lakes/errors';
 
 
 export function lakesOrmCtl (lakesClt : LakesCtlFacade){
@@ -46,7 +47,7 @@ program
 
 
 program.parseAsync().catch((error) => {
-  console.error(error);
+  console.error(describeFailure(error));
   // exit now: after a failure the pool can still hold idle clients, which keep the process alive
   process.exit(1);
 });

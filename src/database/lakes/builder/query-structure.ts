@@ -2,6 +2,7 @@ import type { BuiltQuery, ColumnType, IndexDefinition } from "../interfaces/stru
 import type { DatabaseSchema } from "@lakes/interfaces/schema";
 import type { ColumnNames, DataType, defaultFn, foreignKeyAction } from "../types/type-db";
 import { Database } from "./database";
+import { LakesOrmError } from "../errors";
 
 // Create builder with type-safe column values
 export class CreateTableBuilder<T extends object, S extends object = DatabaseSchema> extends Database{
@@ -67,7 +68,7 @@ export class CreateTableBuilder<T extends object, S extends object = DatabaseSch
     expression: string
   ): this {
     if (!this.tableName) {
-      throw new Error("Table must be created before adding columns.");
+      throw new LakesOrmError("Table must be created before adding columns.");
     }
 
     this.columns.push({
@@ -93,7 +94,7 @@ export class CreateTableBuilder<T extends object, S extends object = DatabaseSch
 
   build(): BuiltQuery {
     if (this.columns.length === 0) {
-      throw new Error(`Cannot generate CREATE TABLE for '${this.tableName}' without columns.`);
+      throw new LakesOrmError(`Cannot generate CREATE TABLE for '${this.tableName}' without columns.`);
     }
 
     const columnDefs = this.columns.map(col => {
