@@ -32,16 +32,39 @@ export type WritableKeys<T> = {
   [K in keyof T]-?: IfEquals<{ [Q in K]: T[K] }, { -readonly [Q in K]: T[K] }, K>
 }[keyof T];
 
+/** A column select() takes: a column of T ('email', 'users.email'), or one with an alias ('users.email as contact'). */
+export type SelectColumn<T> = QualifiedColumn<T> | `${QualifiedColumn<T>} ${'as' | 'AS'} ${string}`;
+
+/** The column an entry of select() reads: 'users.email as contact' -> 'users.email'. */
+export type AliasSource<K extends string> = K extends `${infer C} ${'as' | 'AS'} ${string}` ? C : K;
+
+/** The alias of an entry of select(): 'users.email as contact' -> 'contact'; never without one. */
+export type AliasName<K extends string> = K extends `${string} ${'as' | 'AS'} ${infer A}` ? A : never;
+
 /**
  * The types of the columns K of T, in order: what a query that selected them returns per row.
  * An optional column counts without undefined (`readonly id?: number` is a number in a row).
+ * An aliased column has the type of the column it reads.
  */
 export type SelectedTypes<T, K extends readonly string[]> = {
-  -readonly [I in keyof K]: Exclude<QualifiedType<T, K[I] & string>, undefined>
+  -readonly [I in keyof K]: Exclude<QualifiedType<T, AliasSource<K[I] & string>>, undefined>
 };
 
 /** Carried by a query once select() is called: the types of its selected columns, in order. */
 export type Selected<V extends readonly unknown[]> = { readonly __selected?: V };
+
+/** The aliases of select(), each with the type of the column it reads: { contact: string }. */
+export type SelectAliases<T, K extends readonly string[]> = {
+  [P in K[number] as AliasName<P>]: Exclude<QualifiedType<T, AliasSource<P>>, undefined>
+};
+
+/** Carried by a query once it has aliases: the extra keys of its rows. */
+export type Aliased<A extends object> = { readonly __aliases?: A };
+
+/** The row type of a query Q on T: T, with the keys of its aliases. */
+export type AliasedRow<T, Q> = Q extends { readonly __aliases?: infer A }
+  ? unknown extends A ? T : T & NonNullable<A>
+  : T;
 
 /** T without its readonly columns (the id, usually): what update() may change. */
 export type Writable<T> = Pick<T, WritableKeys<T>>;

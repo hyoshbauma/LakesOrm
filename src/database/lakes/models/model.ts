@@ -7,7 +7,7 @@ import { QueryWithBuilder } from "../builder/query-relationship";
 import { AlterTableBuilder, CreateTableBuilder, DeleteTableBuilder } from "../builder/query-schema";
 import type { Relation, RelationOf } from "../interfaces/belongto";
 import type { DatabaseSchema } from "../interfaces/schema";
-import type { ColumnNames, ColumnType, JoinedTables, JSONValue, Nullable, QualifiedColumn, QualifiedType, Selected, SelectedTypes, ValueOperator, Writable, WritableKeys } from "../types/type-db";
+import type { Aliased, ColumnNames, ColumnType, SelectAliases, SelectColumn, JoinedTables, JSONValue, Nullable, QualifiedColumn, QualifiedType, Selected, SelectedTypes, ValueOperator, Writable, WritableKeys } from "../types/type-db";
 import { LakesError } from "../tools/lakes-error";
 import type { Paginated } from '../interfaces/model';
 /** A primary key value. */
@@ -144,7 +144,7 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
   }
 
   /** `userTable.select('id', 'name')` */
-  select<const K extends ColumnNames<T>[]>(...columns: K): QueryBuilder<T> & Selected<SelectedTypes<T, K>> {
+  select<const K extends SelectColumn<T>[]>(...columns: K): QueryBuilder<T> & Selected<SelectedTypes<T, K>> & Aliased<SelectAliases<T, K>> {
     return this.query().select(...columns);
   }
 

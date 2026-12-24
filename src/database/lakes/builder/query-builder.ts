@@ -1,10 +1,11 @@
 // query-builder.ts
 import type { BuiltQuery, WhereCondition } from "../interfaces/structure";
 import type { DatabaseSchema } from "../interfaces/schema";
-import type { ColumnNames, JSONValue, Operator, QualifiedColumn, QualifiedType, Selected, SelectedTypes, ValueOperator } from "../types/type-db";
+import type { Aliased, AliasedRow, ColumnNames, JSONValue, Operator, QualifiedColumn, QualifiedType, SelectAliases, SelectColumn, Selected, SelectedTypes, ValueOperator } from "../types/type-db";
 import { Database } from "../tools/database";
 import { ColumnRef, type UpdateValues } from "./column-ref";
 import { LakesError } from "../tools/lakes-error";
+import { LakesCrypto } from "../tools/lakes-crypto";
 
 // The main query builder class
 // T is the current table type, S is the full schema
@@ -16,6 +17,9 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
   private orderByColumns: { column: string; direction: 'ASC' | 'DESC' }[] = [];
   private limitValue: number | null = null;
   private offsetValue: number | null = null;
+  private groupByColumns: string[] = [];
+  // aliases whose values are read back differently: COUNT/SUM/AVG as numbers, aliases of encrypted columns and ids decrypted
+  private readonly aliasReaders = new Map<string, 'number' | 'value' | 'id'>();
   protected joins: string[] = [];
   private params: unknown[] = [];
   private conditions: string[] = [];
@@ -24,6 +28,8 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
   // type only: the types of the selected columns, in order, once select() is called
   // (insertUsing() checks them against the columns they go into). Unknown before.
   declare readonly __selected?: unknown;
+  // type only: the keys aliases add to the rows ({ contact: string }). Unknown without aliases.
+  declare readonly __aliases?: unknown;
 
   constructor(table: string, encryptedColumns: string[]  = []) {
     super()
@@ -35,10 +41,124 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
   // Only allows columns that exist on the table type T
   // a column can carry its table, as a join needs for the columns both tables have: 'orders.id'
   // the query's type keeps the selected columns' types, in order: select('id', 'email') -> [number, string]
-  select<const K extends QualifiedColumn<T>[]>(...columns: K): this & Selected<SelectedTypes<T, K>> {
-    columns.forEach((column) => this.sqlName(column));
-    this.selectedColumns.push(...columns);
-    return this as this & Selected<SelectedTypes<T, K>>;
+  // a column can be given an alias, the key it gets in the rows: select('users.email as contact') -> { contact }
+  select<const K extends SelectColumn<T>[]>(...columns: K): this & Selected<SelectedTypes<T, K>> & Aliased<SelectAliases<T, K>> {
+    const sql = columns.map((column) => this.selectSql(column));
+    this.selectedColumns.push(...sql);
+    return this as this & Selected<SelectedTypes<T, K>> & Aliased<SelectAliases<T, K>>;
+  }
+
+  /** COUNT(*) or COUNT(column) under an alias, as a number: selectCount('total'), selectCount('orders.id', 'orders'). */
+  selectCount<const A extends string>(alias: A): this & Aliased<{ [P in A]: number }>;
+  selectCount<const A extends string>(column: QualifiedColumn<T>, alias: A): this & Aliased<{ [P in A]: number }>;
+  selectCount(...args: string[]): unknown {
+    const [column, alias] = args.length === 1 ? ['*', args[0]!] : [args[0]!, args[1]!];
+    return this.aggregate('COUNT', column, alias, 'number');
+  }
+
+  /** SUM(column) under an alias, as a number (null when no row has a value): selectSum('price', 'revenue'). */
+  selectSum<K extends QualifiedColumn<T>, const A extends string>(column: K, alias: A): this & Aliased<{ [P in A]: number | null }> {
+    return this.aggregate('SUM', column, alias, 'number');
+  }
+
+  /** AVG(column) under an alias, as a number (null when no row has a value): selectAvg('price', 'averagePrice'). */
+  selectAvg<K extends QualifiedColumn<T>, const A extends string>(column: K, alias: A): this & Aliased<{ [P in A]: number | null }> {
+    return this.aggregate('AVG', column, alias, 'number');
+  }
+
+  /** MIN(column) under an alias, with the column's type (null when no row has a value): selectMin('price', 'cheapest'). */
+  selectMin<K extends QualifiedColumn<T>, const A extends string>(column: K, alias: A): this & Aliased<{ [P in A]: Exclude<QualifiedType<T, K>, undefined> | null }> {
+    return this.aggregate('MIN', column, alias);
+  }
+
+  /** MAX(column) under an alias, with the column's type (null when no row has a value): selectMax('createdAt', 'lastOrder'). */
+  selectMax<K extends QualifiedColumn<T>, const A extends string>(column: K, alias: A): this & Aliased<{ [P in A]: Exclude<QualifiedType<T, K>, undefined> | null }> {
+    return this.aggregate('MAX', column, alias);
+  }
+
+  /** GROUP BY: one row per value of the columns, for selectCount(), selectSum() and the others. */
+  groupBy(...columns: QualifiedColumn<T>[]): this {
+    this.groupByColumns.push(...columns.map((column) => this.sqlName(column)));
+    return this;
+  }
+
+  private static readonly ALIAS = /^\s*(\S+)\s+as\s+(\S+)\s*$/i;
+  private static readonly ALIAS_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+  // one entry of select() as SQL: 'users.email' -> users.email, 'users.email as contact' -> users.email AS contact
+  private selectSql(entry: string): string {
+    const match = QueryBuilder.ALIAS.exec(String(entry));
+    if (!match) return this.sqlName(entry);
+
+    const [, column, alias] = match as unknown as [string, string, string];
+    const source = this.sqlName(column);
+    if (source.endsWith('*')) {
+      throw new LakesError(`LakesORM: select('${entry}'): * cannot have an alias; alias one column at a time`);
+    }
+
+    const name = this.aliasName(alias, `select('${entry}')`);
+    // an alias of an encrypted column or id is read back decrypted, like the column
+    const own = this.columnOfThisTable(source);
+    if (own && this.encryptedColumns.includes(own)) this.aliasReaders.set(name, 'value');
+    else if (own && this.encryptedIds.includes(own)) this.aliasReaders.set(name, 'id');
+
+    return `${source} AS ${name}`;
+  }
+
+  private aggregate(fn: 'COUNT' | 'SUM' | 'AVG' | 'MIN' | 'MAX', column: string, alias: string, reader?: 'number'): any {
+    const source = column === '*' && fn === 'COUNT' ? '*' : this.sqlName(column);
+    const call = `select${fn[0]}${fn.slice(1).toLowerCase()}('${column}')`;
+
+    if (source.endsWith('*') && source !== '*') {
+      throw new LakesError(`LakesORM: ${call} takes one column, not ${column}`);
+    }
+    // the database only sees the encrypted text: a sum, an average or a minimum of it means nothing
+    const own = this.columnOfThisTable(source);
+    if (fn !== 'COUNT' && own && (this.encryptedColumns.includes(own) || this.encryptedIds.includes(own))) {
+      throw new LakesError(`LakesORM: ${call} cannot run on an encrypted column: the database only sees its encrypted value`);
+    }
+
+    const name = this.aliasName(alias, call);
+    if (reader) this.aliasReaders.set(name, reader);
+    this.selectedColumns.push(`${fn}(${source}) AS ${name}`);
+    return this;
+  }
+
+  // an alias as it goes into the SQL: camelCase in the code, snake_case in the SQL, and back to camelCase in the rows
+  private aliasName(alias: string, call: string): string {
+    const name = this.camelToSnakeCase(String(alias));
+    if (!QueryBuilder.ALIAS_NAME.test(name)) {
+      throw new LakesError(`LakesORM: ${call}: '${alias}' is not a valid alias: use letters, digits and _ only`);
+    }
+    // a row key with the name of an encrypted column would be decrypted as that column
+    if (this.encryptedColumns.includes(name) || this.encryptedIds.includes(name)) {
+      throw new LakesError(`LakesORM: ${call}: the alias '${alias}' is the name of an encrypted column of ${this.tableName}: choose another name`);
+    }
+    return name;
+  }
+
+  // the column of this table a name points at (users.email or email on users), or null for another table's column
+  private columnOfThisTable(sqlColumn: string): string | null {
+    const dot = sqlColumn.lastIndexOf('.');
+    if (dot === -1) return sqlColumn;
+    return sqlColumn.slice(0, dot) === this.tableName ? sqlColumn.slice(dot + 1) : null;
+  }
+
+  // the values of aliases read back: numbers for COUNT/SUM/AVG (pg sends them as text), decrypted values for encrypted columns
+  private readAliases(rows: Record<string, unknown>[]): Record<string, unknown>[] {
+    if (this.aliasReaders.size === 0) return rows;
+
+    return rows.map((row) => {
+      const read = { ...row };
+      for (const [name, reader] of this.aliasReaders) {
+        const value = read[name];
+        if (value == null) continue;
+        if (reader === 'number') read[name] = Number(value);
+        else if (reader === 'value') read[name] = LakesCrypto.decryptColumn(value);
+        else read[name] = LakesCrypto.decryptId(value);
+      }
+      return read;
+    });
   }
 
   // Select all columns
@@ -138,7 +258,8 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
   }
 
   // Add ordering with type-safe column names
-  orderBy<K extends QualifiedColumn<T>>(
+  // an alias of select(), selectSum() and the others can be ordered on too: orderBy('revenue', 'DESC')
+  orderBy<K extends QualifiedColumn<T> | (keyof NonNullable<this['__aliases']> & string)>(
     column: K,
     direction: 'ASC' | 'DESC' = 'ASC'
   ): this {
@@ -312,9 +433,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
     const parts: string[] = [];
 
     // SELECT clause
-    let columns = this.selectedColumns.length > 0
-      ? this.selectedColumns.map((column) => this.sqlName(column)).join(', ')
-      : '*';
+    let columns = this.selectedColumns.length > 0 ? this.selectedColumns.join(', ') : '*';
 
     // with a join, pg keeps the last of several columns with the same name (id, created_at, ...):
     // list this table's columns last so its values win over the joined table's
@@ -332,6 +451,11 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
 
     // WHERE clause
     parts.push(this.whereClause());
+
+    // GROUP BY clause
+    if (this.groupByColumns.length > 0) {
+      parts.push(` GROUP BY ${this.groupByColumns.join(', ')}`);
+    }
 
     // ORDER BY clause
     if (this.orderByColumns.length > 0) {
@@ -378,8 +502,13 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
     // WHERE clause
     parts.push(this.whereClause());
 
+    // with groupBy(), the number of groups: each group is one row of the query
+    const sql = this.groupByColumns.length > 0
+      ? `SELECT COUNT(*) FROM (SELECT 1${parts.slice(1).join('')} GROUP BY ${this.groupByColumns.join(', ')}) AS lakes_groups`
+      : parts.join('');
+
     const query : BuiltQuery =  {
-      sql: parts.join(''),
+      sql,
       params: this.whereValues()
     };
 
@@ -397,24 +526,24 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
     return this.runQuery(query);
   }
 
-  // run the SELECT: the rows, camelCase and decrypted
-  async execute(): Promise<T[]>
+  // run the SELECT: the rows, camelCase and decrypted; their type has the keys of the aliases too
+  async execute<Q extends this>(this: Q): Promise<AliasedRow<T, Q>[]>
   {
     const query =  this.build();
 
-    const data : T[]  = await this.camelizeList(await this.runQuery(query));
+    const rows = this.readAliases(await this.runQuery<Record<string, unknown>>(query));
 
-    return data;
+    return this.camelizeList(rows) as AliasedRow<T, Q>[];
   }
 
   /** The rows of the SELECT: the same as execute(). `userTable.where('role', 'admin').get()` */
-  async get(): Promise<T[]>
+  async get<Q extends this>(this: Q): Promise<AliasedRow<T, Q>[]>
   {
     return this.execute();
   }
 
   // the first row, or null
-  async first(): Promise<T | null>
+  async first<Q extends this>(this: Q): Promise<AliasedRow<T, Q> | null>
   {
     const rows = await this.limit(1).execute();
 
@@ -422,7 +551,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
   }
 
   // the first row, or an error when there is none
-  async firstOrFail(): Promise<T>
+  async firstOrFail<Q extends this>(this: Q): Promise<AliasedRow<T, Q>>
   {
     const row = await this.first();
 
@@ -445,6 +574,6 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
     const rows = await this.select(column).execute();
     const key = column.slice(column.lastIndexOf('.') + 1) as keyof T;
 
-    return rows.map((row) => row[key] as QualifiedType<T, K>);
+    return rows.map((row) => (row as Record<PropertyKey, unknown>)[key] as QualifiedType<T, K>);
   }
 }
