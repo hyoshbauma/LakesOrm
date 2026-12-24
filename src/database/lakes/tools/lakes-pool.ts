@@ -52,8 +52,8 @@ export class LakesPool {
 
   /**
    * The settings of the pool of DATABASE_URL, for the driver of DB_DRIVER: those of the open pool,
-   * or the ones it gets when the first query opens it. Like DB.pool().settings, but no pool is
-   * opened, so it works with every driver.
+   * or the ones it gets when the first query opens it. No pool is opened, so it works with every
+   * driver.
    *
    *   LakesPool.settings();   // { connectionString, driver: 'pgsql', size: 10, waitTime: 'infinite', ... }
    */
@@ -66,8 +66,7 @@ export class LakesPool {
   }
 
   /**
-   * What the pool of DATABASE_URL is doing now. Like DB.pool().stats(), but no pool is opened, so it
-   * works with every driver: before the first query (or with a driver that has no pool open) every
+   * What the pool of DATABASE_URL is doing now. No pool is opened, so it works with every driver: before the first query (or with a driver that has no pool open) every
    * count is 0.
    *
    *   LakesPool.stats();   // { size: 10, waitTime: 'infinite', open: 3, idle: 2, waiting: 0 }

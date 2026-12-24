@@ -1,7 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { LakesPool } from "../src/database/lakes/tools/lakes-pool";
 import { connections } from "../src/database/lakes/tools/connection";
-import { DB } from "../src/database/lakes/models/table";
 import { ConfigurationError } from "../src/database/lakes/tools/lakes-error";
 
 process.env.DB_DRIVER = "pgsql";
@@ -146,18 +145,6 @@ test("stats(): size, open, idle and waiting connections", () => {
   expect(pool.stats()).toEqual({ size: 8, waitTime: "infinite", open: 4, idle: 3, waiting: 1 });
 });
 
-test("DB.pool() is the shared pool of DATABASE_URL", () => {
-  const key = process.env.DATABASE_URL;
-  const saved = connections.get(key);
-  connections.set(key, { query: async () => ({}), connect: async () => ({}), end: async () => {}, totalCount: 2 } as any);
-  try {
-    expect(DB.pool()).toBe(connections.get(key)!);
-    expect(DB.pool().stats().open).toBe(2);
-  } finally {
-    if (saved) connections.set(key, saved); else connections.delete(key);
-  }
-});
-
 // runs `check` with DATABASE_URL and DB_DRIVER set as given (undefined: not set), then puts them back
 async function withEnv(env: { DATABASE_URL?: string; DB_DRIVER?: string; DB_CONNECTION?: string }, check: () => unknown) {
   const keys = ["DATABASE_URL", "DB_DRIVER", "DB_CONNECTION"] as const;
@@ -186,16 +173,16 @@ test("LakesPool.settings() and LakesPool.stats() before the first query: the set
   });
 });
 
-test("LakesPool.settings() and LakesPool.stats() are those of DB.pool() once it is open", async () => {
+test("LakesPool.settings() and LakesPool.stats() are those of the open pool", async () => {
   const url = "postgres://u:p@localhost:5432/opened";
   await withEnv({ DATABASE_URL: url, DB_DRIVER: "pgsql" }, async () => {
-    const pool = DB.pool();
+    const pool = connections.pool(url);
     try {
       expect(LakesPool.settings()).toBe(pool.settings!);
       expect(LakesPool.stats()).toEqual(pool.stats());
 
       connections.set(url, { query: async () => ({}), connect: async () => ({}), end: async () => {}, totalCount: 3, idleCount: 1, waitingCount: 2 } as any);
-      expect(LakesPool.stats()).toEqual({ ...DB.pool().stats(), open: 3, idle: 1, waiting: 2 });
+      expect(LakesPool.stats()).toEqual({ ...connections.pool(url).stats(), open: 3, idle: 1, waiting: 2 });
     } finally {
       await pool.end();
       connections.delete(url);

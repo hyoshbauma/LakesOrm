@@ -153,18 +153,13 @@ Connections are managed by `LakesPool`, one per `DATABASE_URL`, which wraps the 
 | Staying open | Idle connections are never closed for being idle, and use TCP keep-alive; they don't keep a script running once its work is done |
 | Giving back | A transaction's connection goes back open when it commits or rolls back; one whose ROLLBACK or COMMIT failed is closed, since it may still be inside the transaction |
 
-```ts
-DB.pool().settings;   // { connectionString, driver: 'pgsql', size: 10, waitTime: 'infinite', stayOpen: true, keepAlive: true, exitWhenIdle: true }
-DB.pool().stats();    // { size: 10, waitTime: 'infinite', open: 3, idle: 2, waiting: 0 }
-```
-
-The same from the `LakesPool` class, for every driver. They read `DATABASE_URL` and `DB_DRIVER` from `.env` and never open a pool: before the first query, or with a driver that has no pool open, they give the settings the pool will get and 0 connections.
+Read them from the `LakesPool` class, for every driver. Its static methods read `DATABASE_URL` and `DB_DRIVER` from `.env` and never open a pool: before the first query, or with a driver that has no pool open, they give the settings the pool will get and 0 connections.
 
 ```ts
 import { LakesPool } from '@blm/lakesorm';
 
-LakesPool.settings();   // the same as DB.pool().settings
-LakesPool.stats();      // the same as DB.pool().stats()
+LakesPool.settings();   // { connectionString, driver: 'pgsql', size: 10, waitTime: 'infinite', stayOpen: true, keepAlive: true, exitWhenIdle: true }
+LakesPool.stats();      // { size: 10, waitTime: 'infinite', open: 3, idle: 2, waiting: 0 }
 
 // DB_DRIVER=mysql
 LakesPool.settings();   // { connectionString, driver: 'mysql', size: 10, waitTime: 10, ... }
