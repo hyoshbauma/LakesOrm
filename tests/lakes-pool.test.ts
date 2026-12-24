@@ -227,3 +227,25 @@ test("a DATABASE_URL that is not a valid URL is a ConfigurationError that doesn'
   expect(error?.message).toContain("DATABASE_URL is not a valid URL");
   expect(error?.message).not.toContain("S3cr");
 });
+
+test("new LakesPool() is a connection: its queries, clients and stats are those of the shared pool of DATABASE_URL", async () => {
+  const url = "postgres://u:p@localhost:5432/shared";
+  await withEnv({ DATABASE_URL: url, DB_DRIVER: "pgsql" }, async () => {
+    const sent: string[] = [];
+    const client = { query: async () => ({ rows: [] }), release() {} };
+    LakesPool.set(url, { query: async (sql: string) => { sent.push(sql); return { rows: [{ one: 1 }] }; }, connect: async () => client, end: async () => {}, totalCount: 5, idleCount: 4, waitingCount: 0 } as any);
+    try {
+      const connection = new LakesPool();
+      expect(connection.driver).toBe("pgsql");
+      expect(connection.connectionString).toBe(url);
+      expect(await connection.firstRow({ sql: "SELECT 1 AS one", params: [] })).toEqual({ one: 1 });
+      expect(await connection.query("SELECT 2")).toEqual({ rows: [{ one: 1 }] } as any);
+      expect(sent).toEqual(["SELECT 1 AS one", "SELECT 2"]);
+      expect(connection.sharedPool()).toBe(LakesPool.get(url)!);
+      expect(await connection.connectClient()).toBe(client as any);
+      expect(connection.stats()).toEqual(LakesPool.get(url)!.stats());
+    } finally {
+      LakesPool.delete(url);
+    }
+  });
+});

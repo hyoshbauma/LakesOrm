@@ -1,5 +1,6 @@
 import type { PoolClient } from "pg";
-import { DatabaseConnection, transactionOperations } from "../tools/connection";
+import { transactionOperations } from "../tools/connection";
+import { LakesPool } from "../tools/lakes-pool";
 import { lakesLogger } from "../tools/lakes-logger";
 import type { BuiltQuery } from "../interfaces/structure";
 import { LakesError, toLakesOrmError } from "../tools/lakes-error";
@@ -22,7 +23,7 @@ export class TransactionBuilder {
     private isTransactionActive: boolean = false;
 
     // the pool of DATABASE_URL, from the connection: a builder is never given a pool
-    private readonly connection = new DatabaseConnection();
+    private readonly connection = new LakesPool();
 
     /**
      *  Start the transaction

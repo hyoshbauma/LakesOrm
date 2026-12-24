@@ -2,7 +2,8 @@ import * as crypto from 'crypto';
 import * as path from 'path';
 import { readdir } from "node:fs/promises";
 import type { Migration, MigrationContext, MigrationRecord, MigrationResult } from './interfaces/migration';
-import { DatabaseConnection, transactions } from './tools/connection';
+import { transactions } from './tools/connection';
+import { LakesPool } from './tools/lakes-pool';
 import type { TransactionContext } from './interfaces/transaction';
 import { Injectable } from '../../../container';
 import { ormPaths, type OrmPath } from '../path-registry';
@@ -15,7 +16,7 @@ export class MigrationService {
   private migrationsPaths: OrmPath;
   private tableName: string;
   // where the migrations' queries run: not a constructor parameter, so the container does not inject one
-  private readonly connection = new DatabaseConnection();
+  private readonly connection = new LakesPool();
 
   constructor() {
     this.migrationsPaths = ormPaths;

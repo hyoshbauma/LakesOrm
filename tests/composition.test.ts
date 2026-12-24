@@ -1,5 +1,4 @@
 import { afterEach, expect, test } from "bun:test";
-import { DatabaseConnection } from "../src/database/lakes/tools/connection";
 import { LakesPool } from "../src/database/lakes/tools/lakes-pool";
 import { RowMapper } from "../src/database/lakes/hydrator/row-mapper";
 import { HydratorService as Hydrator } from "../src/database/lakes/hydrator/hydrator.service";
@@ -126,10 +125,10 @@ async function withPool(pool: unknown, check: () => unknown) {
   }
 }
 
-test("a DatabaseConnection sends queries on the pool of DATABASE_URL", async () => {
+test("a LakesPool connection sends queries on the pool of DATABASE_URL", async () => {
   const sent: string[] = [];
   await withPool({ ending: false, query: async (sql: string) => { sent.push(sql); return { rows: [{ one: 1 }] }; } }, async () => {
-    const connection = new DatabaseConnection();
+    const connection = new LakesPool();
     expect(await connection.firstRow({ sql: "SELECT 1 AS one", params: [] })).toEqual({ one: 1 });
   });
   expect(sent).toEqual(["SELECT 1 AS one"]);
@@ -149,7 +148,7 @@ test("queries reuse the pool's open connections", async () => {
     query: async (sql: string) => { sent.push(sql); return { rows: [{ one: 1 }] }; },
     connect: async () => { throw new Error("a query does not take a client of its own"); },
   }, async () => {
-    const connection = new DatabaseConnection();
+    const connection = new LakesPool();
     expect(await connection.firstRow({ sql: "SELECT 1 AS one", params: [] })).toEqual({ one: 1 });
   });
   expect(sent).toEqual(["SELECT 1 AS one"]);
