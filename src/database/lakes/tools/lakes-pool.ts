@@ -1,10 +1,23 @@
 // lakes-pool.ts
 import { Pool, type PoolClient, type QueryResult } from 'pg';
 import { ConfigurationError, LakesError, toLakesOrmError } from './lakes-error';
-import { transactions, transactionOperations } from './connection';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type { TransactionContext } from '../interfaces/transaction';
 import type { BuiltQuery } from '../interfaces/structure';
 import type { LakesOrm } from '../interfaces/driver';
 import type { LakesPoolSettings, LakesPoolStats, LakesPoolWaitTime } from '../interfaces/pool';
+
+/**
+ * The open transaction of the code running now (a DB.transaction() callback, or the code after
+ * DB.beginTransaction()): every query made there, however deep, runs on its client instead of the pool.
+ */
+export const transactions = new AsyncLocalStorage<TransactionContext>();
+
+/**
+ * Set while a TransactionBuilder operation runs: only its c.query() reaches the transaction,
+ * so every other query made there (models, execute(), DB.rawQuery(), DB.transaction()) is refused.
+ */
+export const transactionOperations = new AsyncLocalStorage<true>();
 
 /** The pg Pool calls a LakesPool uses; a pg Pool, or a fake one in tests. */
 export type PgPool = Pick<Pool, 'query' | 'connect' | 'end'> & Partial<Pick<Pool, 'ending' | 'totalCount' | 'idleCount' | 'waitingCount'>>;

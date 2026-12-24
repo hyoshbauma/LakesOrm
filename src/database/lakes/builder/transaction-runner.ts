@@ -1,7 +1,6 @@
 // transaction-runner.ts
 import type { PoolClient } from "pg";
-import { transactions } from "../tools/connection";
-import { LakesPool } from "../tools/lakes-pool";
+import { LakesPool, transactions } from "../tools/lakes-pool";
 import type { TransactionContext } from "../interfaces/transaction";
 import { lakesLogger } from "../tools/lakes-logger";
 import { LakesError } from "../tools/lakes-error";

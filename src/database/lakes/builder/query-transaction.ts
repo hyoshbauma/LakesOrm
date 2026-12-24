@@ -1,6 +1,5 @@
 import type { PoolClient } from "pg";
-import { transactionOperations } from "../tools/connection";
-import { LakesPool } from "../tools/lakes-pool";
+import { LakesPool, transactionOperations } from "../tools/lakes-pool";
 import { lakesLogger } from "../tools/lakes-logger";
 import type { BuiltQuery } from "../interfaces/structure";
 import { LakesError, toLakesOrmError } from "../tools/lakes-error";
