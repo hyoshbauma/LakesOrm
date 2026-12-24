@@ -213,10 +213,10 @@ test("LakesPool.settings() and LakesPool.stats() work with every driver: mysql g
   });
 });
 
-test("LakesPool.settings() reads DB_CONNECTION, the old name of DB_DRIVER, and needs DATABASE_URL and a driver", async () => {
+test("LakesPool.settings() needs DATABASE_URL and DB_DRIVER (DB_CONNECTION is no longer read)", async () => {
   await withEnv({ DATABASE_URL: "postgres://u:p@localhost/db", DB_CONNECTION: "pgsql" }, () => {
-    expect(LakesPool.driver()).toBe("pgsql");
-    expect(LakesPool.settings().driver).toBe("pgsql");
+    expect(LakesPool.driver()).toBe("");
+    expect(() => LakesPool.settings()).toThrow("LakesORM: DB_DRIVER is not set");
   });
   await withEnv({ DATABASE_URL: "postgres://u:p@localhost/db" }, () => {
     expect(() => LakesPool.settings()).toThrow(ConfigurationError);

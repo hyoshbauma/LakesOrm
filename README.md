@@ -135,7 +135,9 @@ Full variable reference: [.env.example](.env.example)
 
 Bun loads `.env` by itself.
 
-> Upgrading from 0.2.10 or earlier: `DB_CONNECTION` is now called `DB_DRIVER`. The old name still works, with a warning asking you to rename it.
+> Upgrading from 0.2.10 or earlier: `DB_CONNECTION` is now called `DB_DRIVER`, and the old name is no longer read. Rename it in your `.env`.
+
+> Upgrading from 0.3.1 or earlier: the deprecated names were removed. Use `LakesError` instead of `LakesOrmError`, `limit()` instead of `take()`, `DB_DRIVER` instead of `DB_CONNECTION`, `firstWhere(column, value)` instead of `find(column, value)` (`find()` takes only a primary key), and `LakesPool.DEFAULT_SIZE` / `LakesPool.size()` instead of `DEFAULT_CONNECTION_LIMIT` / `ConnectionRegistry.connectionLimit()`.
 
 
 ## Database connection
@@ -239,7 +241,7 @@ const OrmCtl = lakesOrmCtl(lakesCtl);
 
 ```
 
-> **Upgrading from 0.2.12 or earlier:** `LakesCtlFacade` is now `LakesCtlService`, and the old name was removed. In your `src/database/lakes/ctl.ts`, replace `LakesCtlFacade` with `LakesCtlService` (in the import and in the type), or the CLI won't start. `LakesError` was called `LakesOrmError`; that old name still works but is deprecated.
+> **Upgrading from 0.2.12 or earlier:** `LakesCtlFacade` is now `LakesCtlService`, and the old name was removed. In your `src/database/lakes/ctl.ts`, replace `LakesCtlFacade` with `LakesCtlService` (in the import and in the type), or the CLI won't start.
 
 ## Key Commands
 
@@ -856,7 +858,7 @@ await userTable.where('role', 'admin')
   .where('age', '>', 18)
   .whereNull('deletedAt')
   .latest()                                             // ORDER BY created_at DESC
-  .take(10)
+  .limit(10)                                            // LIMIT 10
   .get();
 
 await userTable.where('role', 'admin').first();
@@ -867,7 +869,7 @@ await userTable.where('role', 'admin').exists();
 await userTable.paginate(15, 2);
 await userTable.paginate(15, 2, userTable.where('role', 'admin'));
 
-// limit() / offset() are the same as take() / skip()
+// limit() and offset() for one page by hand
 await userTable.query().orderBy('id').limit(10).offset(20).get();
 // SELECT * FROM users ORDER BY id ASC LIMIT 10 OFFSET 20
 ```
@@ -1408,7 +1410,7 @@ const removed = await DB.table('sessions').where('expiresAt', '<', new Date()).d
 // DELETE FROM sessions WHERE expires_at < $1   -> the number of rows deleted
 
 // without an interface: any column, rows are Record<string, any>
-const errors = await DB.table('logs').where('level', 'error').latest().take(50).execute();
+const errors = await DB.table('logs').where('level', 'error').latest().limit(50).execute();
 
 // a model can join a table it has no model for
 await orderTable.join(DB.table<User>('users'), 'userId', 'id').select('orders.id', 'users.email').execute();
@@ -1693,7 +1695,7 @@ const user = await userTable.create({ firstName: 'John' });
 
 await orderTable.create({ userId: user.id, total: 200 });
 
-await userTable.find('id', user.id);
+await userTable.find(user.id);
 await orderTable.selectQuery().whereIn('userId', [user.id]).execute();
 await userTable.selectWithQuery().withOnly(userTable.Orders()).selectAll().execute();
 ```
@@ -1789,7 +1791,7 @@ LakesORM: migration 3_create_orders failed and was rolled back: ...
 
 ## Logging
 
-LakesORM writes a few messages: what the CLI and migrations are doing, what `tx.build()` prints, and warnings such as "DB_CONNECTION is now called DB_DRIVER". They go to the console by default. Send them to your own logger, or turn them off:
+LakesORM writes a few messages: what the CLI and migrations are doing, what `tx.build()` prints, and warnings such as "values encrypted with the previous APP_KEY can no longer be read". They go to the console by default. Send them to your own logger, or turn them off:
 
 ```ts
 import { setLakesLogger, type LakesLogger } from '@blm/lakesorm';

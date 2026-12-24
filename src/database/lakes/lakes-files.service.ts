@@ -251,12 +251,6 @@ export interface belongsTo<T extends object = DatabaseSchema> {
     }
 
 
-    /** @deprecated misspelled: use deleteTableFiles(). */
-    public async deteleTableFiles(tableName : string): Promise<string | void>
-    {
-        return this.deleteTableFiles(tableName);
-    }
-
     public async deleteTableFiles(tableName : string): Promise<string | void>
     {
         // factory of the table name

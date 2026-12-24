@@ -74,10 +74,15 @@ test("find(id, columns) selects only those columns, and the primary key can be r
   expect(accounts.seen[0]).toEqual({ sql: "SELECT id, first_name FROM accounts WHERE email = $1 LIMIT 1", params: ["a@b.c"] });
 });
 
-test("the older find(field, value) form still works", async () => {
+test("a row by another column is firstWhere(column, value); find() only takes a primary key", async () => {
   const users = new UserTable();
 
-  await users.find("email", "a@b.c");
+  // the older find(field, value) form was removed (type check only, never run)
+  // @ts-expect-error
+  const removed = () => users.find("email", "a@b.c");
+  void removed;
+
+  await users.firstWhere("email", "a@b.c");
   expect(users.seen[0]).toEqual({ sql: "SELECT * FROM users WHERE email = $1 LIMIT 1", params: ["a@b.c"] });
 });
 

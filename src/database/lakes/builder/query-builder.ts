@@ -168,11 +168,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
     return this;
   }
 
-  // other names for limit and offset
-  take(count: number): this {
-    return this.limit(count);
-  }
-
+  // other name for offset
   skip(count: number): this {
     return this.offset(count);
   }
