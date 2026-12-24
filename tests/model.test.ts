@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { BaseModel } from "../src/database/lakes/models/model";
 import type { Relation } from "../src/database/lakes/interfaces/belongto";
-import { column } from "../src/database/lakes/builder/column-ref";
+import { column } from "../src/database/lakes/abstracts/builder-core";
 
 process.env.DB_DRIVER = "pgsql";
 

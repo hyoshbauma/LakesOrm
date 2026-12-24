@@ -2,7 +2,7 @@
 import type { DatabaseSchema } from "../interfaces/schema";
 import type { ColumnNames, ColumnType, CompatibleColumnNames, JoinedTables, Nullable, QualifiedColumn, QualifiedType } from "../types/type-db";
 import { QueryBuilder } from "./query-builder";
-import type { UpdateValues } from "./column-ref";
+import type { UpdateValues } from "../types/type-db";
 import { LakesError } from "../tools/lakes-error";
 
 /** The operators a join condition can use. */

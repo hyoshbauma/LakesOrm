@@ -2,7 +2,7 @@
 import type { BuiltQuery, WhereCondition } from "../interfaces/structure";
 import type { DatabaseSchema } from "../interfaces/schema";
 import type { ColumnNames, ColumnType, JSONValue, Operator, ValueOperator } from "../types/type-db";
-import { BuilderCore } from "./builder-core";
+import { BuilderCore } from "../abstracts/builder-core";
 import { belongsTo } from "../interfaces/belongto";
 import { LakesError } from "../tools/lakes-error";
 import type { RelatedQueryModel } from '../interfaces/belongto';

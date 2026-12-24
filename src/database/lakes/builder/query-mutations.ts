@@ -4,8 +4,8 @@
 // the SQL and its parameters, and execute(), which runs it.
 import type { BuiltQuery } from "../interfaces/structure";
 import type { ColumnNames, ValueOperator, Writable, WritableKeys } from "../types/type-db";
-import type { UpdateValues } from "./column-ref";
-import { BuilderCore } from "./builder-core";
+import type { UpdateValues } from "../types/type-db";
+import { BuilderCore } from "../abstracts/builder-core";
 import { QueryBuilder } from "./query-builder";
 import { LakesError } from "../tools/lakes-error";
 import type { SelectSource } from '../interfaces/structure';

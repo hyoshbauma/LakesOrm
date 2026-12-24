@@ -4,6 +4,20 @@ import type { LakesHydrator } from "../hydrator/lakes-hydrator";
 import type { LakesOrm } from "../interfaces/driver";
 
 /**
+ * A column used as a value, where a write would otherwise take a parameter:
+ * `update({ total: column('users.credit') })` writes `total = users.credit`.
+ * The name is typed, so only a column of the query can be given, never raw SQL.
+ */
+export class ColumnRef<C extends string = string> {
+  constructor(readonly name: C) {}
+}
+
+/** A column as a value: `column('users.credit')`. A bare name is a column of the updated table. */
+export function column<C extends string>(name: C): ColumnRef<C> {
+  return new ColumnRef(name);
+}
+
+/**
  * What every query and schema builder has: the table's settings, the connection its queries run on
  * (a LakesPool, with the LakesHydrator of the table), and the fluent settings shared by all builders.
  */

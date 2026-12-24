@@ -1,7 +1,7 @@
 import type { BuiltQuery, ColumnType, IndexDefinition } from "../interfaces/structure";
 import type { DatabaseSchema } from "@lakes/interfaces/schema";
 import type { ColumnNames, DataType, defaultFn, foreignKeyAction } from "../types/type-db";
-import { BuilderCore } from "./builder-core";
+import { BuilderCore } from "../abstracts/builder-core";
 import { LakesError } from "../tools/lakes-error";
 
 // Create builder with type-safe column values

@@ -2,8 +2,8 @@
 import type { BuiltQuery, WhereCondition } from "../interfaces/structure";
 import type { DatabaseSchema } from "../interfaces/schema";
 import type { Aliased, AliasedRow, ColumnNames, JSONValue, Operator, QualifiedColumn, QualifiedType, SelectAliases, SelectColumn, Selected, SelectedTypes, ValueOperator } from "../types/type-db";
-import { BuilderCore } from "./builder-core";
-import { ColumnRef, type UpdateValues } from "./column-ref";
+import { BuilderCore, ColumnRef } from "../abstracts/builder-core";
+import type { UpdateValues } from "../types/type-db";
 import { LakesError } from "../tools/lakes-error";
 import { LakesCrypto } from "../tools/lakes-crypto";
 

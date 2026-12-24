@@ -1,7 +1,7 @@
 import { CreateBuilder, DeleteQueryBuilder, InsertBuilder, InsertUsingBuilder, UpdateBuilder, UpsertQueryBuilder } from "../builder/query-mutations";
 import type { SelectSource } from "../interfaces/structure";
 import { QueryBuilder } from "../builder/query-builder";
-import type { UpdateValues } from "../builder/column-ref";
+import type { UpdateValues } from "../types/type-db";
 import { JoinableQueryBuilder, type JoinColumn, type JoinOperator, type JoinTarget } from "../builder/query-joins";
 import { QueryWithBuilder } from "../builder/query-relationship";
 import { AlterTableBuilder, CreateTableBuilder, DeleteTableBuilder } from "../builder/query-schema";
