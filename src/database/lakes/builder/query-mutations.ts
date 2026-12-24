@@ -5,9 +5,7 @@
 import type { BuiltQuery } from "../interfaces/structure";
 import type { ColumnNames, ValueOperator, Writable, WritableKeys } from "../types/type-db";
 import type { UpdateValues } from "./column-ref";
-import { LakesPool } from "../tools/lakes-pool";
-import type { LakesHydrator } from "../hydrator/lakes-hydrator";
-import type { LakesOrm } from "../interfaces/driver";
+import { BuilderCore } from "./builder-core";
 import { QueryBuilder } from "./query-builder";
 import { LakesError } from "../tools/lakes-error";
 import type { SelectSource } from '../interfaces/structure';
@@ -37,40 +35,12 @@ function rowValues(rows: Record<string, unknown>[]): { columns: string[]; values
 
 
 /** INSERT one row and return it: `userTable.createQuery().values({ ... }).execute()`. */
-export class CreateBuilder<T extends object> {
-  private tableName: string;
+export class CreateBuilder<T extends object> extends BuilderCore {
+  protected tableName: string;
   private data: Record<string, unknown> = {};
 
-  // the table's settings, read by the hydrator on every use: the encrypted columns and ids (snake_case),
-  // and whether an update sets updated_at = NOW()
-  protected encryptedColumns: string[] = [];
-  protected encryptedIds: string[] = [];
-  protected touchesUpdatedAt: boolean = true;
-
-  /** Where queries run (the pool, or the open transaction), with the hydrator of this table. */
-  protected readonly connection = LakesPool.connection(() => ({ values: this.encryptedColumns, ids: this.encryptedIds, table: this.tableName }));
-
-  /** Names, rows, encryption and the checks of what goes into the SQL. */
-  protected get hydrator(): LakesHydrator { return this.connection.hydrator; }
-
-  /** The driver and where queries run (tests replace it with a fake). */
-  protected get lakesOrm(): LakesOrm { return this.connection.lakesOrm; }
-  protected set lakesOrm(lakesOrm: LakesOrm) { this.connection.lakesOrm = lakesOrm; }
-
-  /** DB_DRIVER from .env when the builder was made. */
-  get driver(): string { return this.connection.driver; }
-
-  withTimestamps(on: boolean): this {
-    this.touchesUpdatedAt = on;
-    return this;
-  }
-
-  withEncryptedIds(columns: string[]): this {
-    this.encryptedIds = columns.map((column) => this.hydrator.camelToSnakeCase(column));
-    return this;
-  }
-
   constructor(table: string, encryptedColumns: string[]) {
+    super();
     this.tableName = this.hydrator.sqlName(table, 'table');
     this.encryptedColumns = encryptedColumns.map(column => this.hydrator.camelToSnakeCase(column));
   }
@@ -117,40 +87,12 @@ export class CreateBuilder<T extends object> {
 
 
 /** INSERT several rows in one statement and return them: `orderTable.insertQuery().values([...]).execute()`. */
-export class InsertBuilder<T extends object> {
-  private tableName: string;
+export class InsertBuilder<T extends object> extends BuilderCore {
+  protected tableName: string;
   private rows: T[] = [];
 
-  // the table's settings, read by the hydrator on every use: the encrypted columns and ids (snake_case),
-  // and whether an update sets updated_at = NOW()
-  protected encryptedColumns: string[] = [];
-  protected encryptedIds: string[] = [];
-  protected touchesUpdatedAt: boolean = true;
-
-  /** Where queries run (the pool, or the open transaction), with the hydrator of this table. */
-  protected readonly connection = LakesPool.connection(() => ({ values: this.encryptedColumns, ids: this.encryptedIds, table: this.tableName }));
-
-  /** Names, rows, encryption and the checks of what goes into the SQL. */
-  protected get hydrator(): LakesHydrator { return this.connection.hydrator; }
-
-  /** The driver and where queries run (tests replace it with a fake). */
-  protected get lakesOrm(): LakesOrm { return this.connection.lakesOrm; }
-  protected set lakesOrm(lakesOrm: LakesOrm) { this.connection.lakesOrm = lakesOrm; }
-
-  /** DB_DRIVER from .env when the builder was made. */
-  get driver(): string { return this.connection.driver; }
-
-  withTimestamps(on: boolean): this {
-    this.touchesUpdatedAt = on;
-    return this;
-  }
-
-  withEncryptedIds(columns: string[]): this {
-    this.encryptedIds = columns.map((column) => this.hydrator.camelToSnakeCase(column));
-    return this;
-  }
-
   constructor(table: string, encryptedColumns: string[]) {
+    super();
     this.tableName = this.hydrator.sqlName(table, 'table');
     this.encryptedColumns = encryptedColumns.map(column => this.hydrator.camelToSnakeCase(column));
   }
@@ -192,42 +134,14 @@ export class InsertBuilder<T extends object> {
  * constraint) updates the doUpdateSet() columns of the existing row instead.
  * Without doUpdateSet(), every inserted column but id is updated.
  */
-export class UpsertQueryBuilder<T extends object> {
-  private tableName: string;
+export class UpsertQueryBuilder<T extends object> extends BuilderCore {
+  protected tableName: string;
   private rows: T[] = [];
   private conflictColumns: string[] = [];
   private updateColumns: string[] = [];
 
-  // the table's settings, read by the hydrator on every use: the encrypted columns and ids (snake_case),
-  // and whether an update sets updated_at = NOW()
-  protected encryptedColumns: string[] = [];
-  protected encryptedIds: string[] = [];
-  protected touchesUpdatedAt: boolean = true;
-
-  /** Where queries run (the pool, or the open transaction), with the hydrator of this table. */
-  protected readonly connection = LakesPool.connection(() => ({ values: this.encryptedColumns, ids: this.encryptedIds, table: this.tableName }));
-
-  /** Names, rows, encryption and the checks of what goes into the SQL. */
-  protected get hydrator(): LakesHydrator { return this.connection.hydrator; }
-
-  /** The driver and where queries run (tests replace it with a fake). */
-  protected get lakesOrm(): LakesOrm { return this.connection.lakesOrm; }
-  protected set lakesOrm(lakesOrm: LakesOrm) { this.connection.lakesOrm = lakesOrm; }
-
-  /** DB_DRIVER from .env when the builder was made. */
-  get driver(): string { return this.connection.driver; }
-
-  withTimestamps(on: boolean): this {
-    this.touchesUpdatedAt = on;
-    return this;
-  }
-
-  withEncryptedIds(columns: string[]): this {
-    this.encryptedIds = columns.map((column) => this.hydrator.camelToSnakeCase(column));
-    return this;
-  }
-
   constructor(table: string, encryptedColumns: string[]) {
+    super();
     this.tableName = this.hydrator.sqlName(table, 'table');
     this.encryptedColumns = encryptedColumns.map(column => this.hydrator.camelToSnakeCase(column));
   }
@@ -294,48 +208,28 @@ export class UpsertQueryBuilder<T extends object> {
  * Without any of them the statement would touch every row, so build() refuses
  * unless all() says that is meant.
  */
-abstract class FilteredWrite<T extends object> {
+abstract class FilteredWrite<T extends object> extends BuilderCore {
   protected tableName: string;
   protected readonly query: QueryBuilder<T>;
   private filtered = false;
   private everyRow = false;
 
-  // the table's settings, read by the hydrator on every use: the encrypted columns and ids (snake_case),
-  // and whether an update sets updated_at = NOW()
-  protected encryptedColumns: string[] = [];
-  protected encryptedIds: string[] = [];
-  protected touchesUpdatedAt: boolean = true;
-
-  /** Where queries run (the pool, or the open transaction), with the hydrator of this table. */
-  protected readonly connection = LakesPool.connection(() => ({ values: this.encryptedColumns, ids: this.encryptedIds, table: this.tableName }));
-
-  /** Names, rows, encryption and the checks of what goes into the SQL. */
-  protected get hydrator(): LakesHydrator { return this.connection.hydrator; }
-
-  /** The driver and where queries run (tests replace it with a fake). */
-  protected get lakesOrm(): LakesOrm { return this.connection.lakesOrm; }
-  protected set lakesOrm(lakesOrm: LakesOrm) { this.connection.lakesOrm = lakesOrm; }
-
-  /** DB_DRIVER from .env when the builder was made. */
-  get driver(): string { return this.connection.driver; }
-
   constructor(table: string, encryptedColumns: string[], private readonly statement: 'updateQuery' | 'deleteQuery') {
+    super();
     this.tableName = this.hydrator.sqlName(table, 'table');
     this.encryptedColumns = encryptedColumns.map(column => this.hydrator.camelToSnakeCase(column));
     this.query = new QueryBuilder<T>(table, encryptedColumns);
   }
 
   // the query that keeps the conditions encrypts ids and sets updated_at the same way
-  withEncryptedIds(columns: string[]): this {
+  override withEncryptedIds(columns: string[]): this {
     this.query.withEncryptedIds(columns);
-    this.encryptedIds = columns.map((column) => this.hydrator.camelToSnakeCase(column));
-    return this;
+    return super.withEncryptedIds(columns);
   }
 
-  withTimestamps(on: boolean): this {
+  override withTimestamps(on: boolean): this {
     this.query.withTimestamps(on);
-    this.touchesUpdatedAt = on;
-    return this;
+    return super.withTimestamps(on);
   }
 
   /** where('status', 'paid') means where('status', '=', 'paid'). */
@@ -447,42 +341,14 @@ export class DeleteQueryBuilder<T extends object> extends FilteredWrite<T> {
  * The model's insertUsing() runs this, and also checks at compile time that the
  * selected columns have the types of the columns they go into.
  */
-export class InsertUsingBuilder<T extends object> {
-  private tableName: string;
+export class InsertUsingBuilder<T extends object> extends BuilderCore {
+  protected tableName: string;
   private targetColumns: string[] = [];
   private source?: SelectSource;
   private constants: Record<string, unknown> = {};
 
-  // the table's settings, read by the hydrator on every use: the encrypted columns and ids (snake_case),
-  // and whether an update sets updated_at = NOW()
-  protected encryptedColumns: string[] = [];
-  protected encryptedIds: string[] = [];
-  protected touchesUpdatedAt: boolean = true;
-
-  /** Where queries run (the pool, or the open transaction), with the hydrator of this table. */
-  protected readonly connection = LakesPool.connection(() => ({ values: this.encryptedColumns, ids: this.encryptedIds, table: this.tableName }));
-
-  /** Names, rows, encryption and the checks of what goes into the SQL. */
-  protected get hydrator(): LakesHydrator { return this.connection.hydrator; }
-
-  /** The driver and where queries run (tests replace it with a fake). */
-  protected get lakesOrm(): LakesOrm { return this.connection.lakesOrm; }
-  protected set lakesOrm(lakesOrm: LakesOrm) { this.connection.lakesOrm = lakesOrm; }
-
-  /** DB_DRIVER from .env when the builder was made. */
-  get driver(): string { return this.connection.driver; }
-
-  withTimestamps(on: boolean): this {
-    this.touchesUpdatedAt = on;
-    return this;
-  }
-
-  withEncryptedIds(columns: string[]): this {
-    this.encryptedIds = columns.map((column) => this.hydrator.camelToSnakeCase(column));
-    return this;
-  }
-
   constructor(table: string, encryptedColumns: string[]) {
+    super();
     this.tableName = this.hydrator.sqlName(table, 'table');
     this.encryptedColumns = encryptedColumns.map(column => this.hydrator.camelToSnakeCase(column));
   }

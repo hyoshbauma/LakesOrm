@@ -1,31 +1,17 @@
 import type { BuiltQuery, ColumnType, IndexDefinition } from "../interfaces/structure";
 import type { DatabaseSchema } from "@lakes/interfaces/schema";
 import type { ColumnNames, DataType, defaultFn, foreignKeyAction } from "../types/type-db";
-import { LakesPool } from "../tools/lakes-pool";
-import type { LakesHydrator } from "../hydrator/lakes-hydrator";
-import type { LakesOrm } from "../interfaces/driver";
+import { BuilderCore } from "./builder-core";
 import { LakesError } from "../tools/lakes-error";
 
 // Create builder with type-safe column values
-export class CreateTableBuilder<T extends object, S extends object = DatabaseSchema> {
+export class CreateTableBuilder<T extends object, S extends object = DatabaseSchema> extends BuilderCore {
   protected tableName: string;
   protected columns: ColumnType[] = [];
   protected indexes: IndexDefinition<T>[] = [];
 
-  /** Where queries run (the pool, or the open transaction), with the hydrator of the names. */
-  protected readonly connection = LakesPool.connection();
-
-  /** Names, rows, encryption and the checks of what goes into the SQL. */
-  protected get hydrator(): LakesHydrator { return this.connection.hydrator; }
-
-  /** The driver and where queries run (tests replace it with a fake). */
-  protected get lakesOrm(): LakesOrm { return this.connection.lakesOrm; }
-  protected set lakesOrm(lakesOrm: LakesOrm) { this.connection.lakesOrm = lakesOrm; }
-
-  /** DB_DRIVER from .env when the builder was made. */
-  get driver(): string { return this.connection.driver; }
-
   constructor(table: string,) {
+    super();
     this.tableName = this.hydrator.camelToSnakeCase(table);
   }
 
@@ -155,23 +141,11 @@ export class CreateTableBuilder<T extends object, S extends object = DatabaseSch
 
 
 // delete table query builder
-export class DeleteTableBuilder<T extends object, S extends object = DatabaseSchema> {
-  private tableName: string;
-
-  /** Where queries run (the pool, or the open transaction), with the hydrator of the names. */
-  protected readonly connection = LakesPool.connection();
-
-  /** Names, rows, encryption and the checks of what goes into the SQL. */
-  protected get hydrator(): LakesHydrator { return this.connection.hydrator; }
-
-  /** The driver and where queries run (tests replace it with a fake). */
-  protected get lakesOrm(): LakesOrm { return this.connection.lakesOrm; }
-  protected set lakesOrm(lakesOrm: LakesOrm) { this.connection.lakesOrm = lakesOrm; }
-
-  /** DB_DRIVER from .env when the builder was made. */
-  get driver(): string { return this.connection.driver; }
+export class DeleteTableBuilder<T extends object, S extends object = DatabaseSchema> extends BuilderCore {
+  protected tableName: string;
 
   constructor(table: string) {
+    super();
     this.tableName = this.hydrator.sqlName(table, 'table');
   }
 
