@@ -1,7 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
 import { LakesPool } from "../src/database/lakes/tools/lakes-pool";
-import { connections } from "../src/database/lakes/tools/connection";
-import { DB } from "../src/database/lakes/models/table";
 import { ConfigurationError } from "../src/database/lakes/tools/lakes-error";
 
 process.env.DB_DRIVER = "pgsql";
@@ -146,18 +144,6 @@ test("stats(): size, open, idle and waiting connections", () => {
   expect(pool.stats()).toEqual({ size: 8, waitTime: "infinite", open: 4, idle: 3, waiting: 1 });
 });
 
-test("DB.pool() is the shared pool of DATABASE_URL", () => {
-  const key = process.env.DATABASE_URL;
-  const saved = connections.get(key);
-  connections.set(key, { query: async () => ({}), connect: async () => ({}), end: async () => {}, totalCount: 2 } as any);
-  try {
-    expect(DB.pool()).toBe(connections.get(key)!);
-    expect(DB.pool().stats().open).toBe(2);
-  } finally {
-    if (saved) connections.set(key, saved); else connections.delete(key);
-  }
-});
-
 // runs `check` with DATABASE_URL and DB_DRIVER set as given (undefined: not set), then puts them back
 async function withEnv(env: { DATABASE_URL?: string; DB_DRIVER?: string; DB_CONNECTION?: string }, check: () => unknown) {
   const keys = ["DATABASE_URL", "DB_DRIVER", "DB_CONNECTION"] as const;
@@ -182,23 +168,23 @@ test("LakesPool.settings() and LakesPool.stats() before the first query: the set
       connectionString: url, driver: "pgsql", size: 12, waitTime: "infinite", stayOpen: true, keepAlive: true, exitWhenIdle: true,
     });
     expect(LakesPool.stats()).toEqual({ size: 12, waitTime: "infinite", open: 0, idle: 0, waiting: 0 });
-    expect(connections.get(url)).toBeUndefined();
+    expect(LakesPool.get(url)).toBeUndefined();
   });
 });
 
-test("LakesPool.settings() and LakesPool.stats() are those of DB.pool() once it is open", async () => {
+test("LakesPool.settings() and LakesPool.stats() are those of the open pool", async () => {
   const url = "postgres://u:p@localhost:5432/opened";
   await withEnv({ DATABASE_URL: url, DB_DRIVER: "pgsql" }, async () => {
-    const pool = DB.pool();
+    const pool = LakesPool.pool(url);
     try {
       expect(LakesPool.settings()).toBe(pool.settings!);
       expect(LakesPool.stats()).toEqual(pool.stats());
 
-      connections.set(url, { query: async () => ({}), connect: async () => ({}), end: async () => {}, totalCount: 3, idleCount: 1, waitingCount: 2 } as any);
-      expect(LakesPool.stats()).toEqual({ ...DB.pool().stats(), open: 3, idle: 1, waiting: 2 });
+      LakesPool.set(url, { query: async () => ({}), connect: async () => ({}), end: async () => {}, totalCount: 3, idleCount: 1, waitingCount: 2 } as any);
+      expect(LakesPool.stats()).toEqual({ ...LakesPool.pool(url).stats(), open: 3, idle: 1, waiting: 2 });
     } finally {
       await pool.end();
-      connections.delete(url);
+      LakesPool.delete(url);
     }
   });
 });
@@ -209,7 +195,7 @@ test("LakesPool.settings() and LakesPool.stats() work with every driver: mysql g
     process.env.CONNECTION_WAIT_TIME = "30";   // pgsql only: mysql keeps 10
     expect(LakesPool.settings()).toMatchObject({ connectionString: url, driver: "mysql", size: 10, waitTime: 10 });
     expect(LakesPool.stats()).toEqual({ size: 10, waitTime: 10, open: 0, idle: 0, waiting: 0 });
-    expect(connections.get(url)).toBeUndefined();
+    expect(LakesPool.get(url)).toBeUndefined();
   });
 });
 
@@ -240,4 +226,26 @@ test("a DATABASE_URL that is not a valid URL is a ConfigurationError that doesn'
   const error = (() => { try { LakesPool.open("postgres://admin:S3cr#t/pw@db.example/app"); } catch (e) { return e as Error; } })();
   expect(error?.message).toContain("DATABASE_URL is not a valid URL");
   expect(error?.message).not.toContain("S3cr");
+});
+
+test("new LakesPool() is a connection: its queries, clients and stats are those of the shared pool of DATABASE_URL", async () => {
+  const url = "postgres://u:p@localhost:5432/shared";
+  await withEnv({ DATABASE_URL: url, DB_DRIVER: "pgsql" }, async () => {
+    const sent: string[] = [];
+    const client = { query: async () => ({ rows: [] }), release() {} };
+    LakesPool.set(url, { query: async (sql: string) => { sent.push(sql); return { rows: [{ one: 1 }] }; }, connect: async () => client, end: async () => {}, totalCount: 5, idleCount: 4, waitingCount: 0 } as any);
+    try {
+      const connection = new LakesPool();
+      expect(connection.driver).toBe("pgsql");
+      expect(connection.connectionString).toBe(url);
+      expect(await connection.firstRow({ sql: "SELECT 1 AS one", params: [] })).toEqual({ one: 1 });
+      expect(await connection.query("SELECT 2")).toEqual({ rows: [{ one: 1 }] } as any);
+      expect(sent).toEqual(["SELECT 1 AS one", "SELECT 2"]);
+      expect(connection.sharedPool()).toBe(LakesPool.get(url)!);
+      expect(await connection.connectClient()).toBe(client as any);
+      expect(connection.stats()).toEqual(LakesPool.get(url)!.stats());
+    } finally {
+      LakesPool.delete(url);
+    }
+  });
 });

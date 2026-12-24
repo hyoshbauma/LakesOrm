@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MigrationService } from "../src/database/lakes/migration.service";
 import { ormPaths } from "../src/database/path-registry";
-import { connections } from "../src/database/lakes/tools/connection";
+import { LakesPool } from "../src/database/lakes/tools/lakes-pool";
 
 process.env.DB_DRIVER = "pgsql";
 
@@ -201,7 +201,7 @@ async function runWith(file: string, action: "up" | "down") {
     return { rows: [], rowCount: 0 };
   };
 
-  const pools = connections as unknown as Map<string | undefined, unknown>;
+  const pools = LakesPool as unknown as Map<string | undefined, unknown>;
   const key = process.env.DATABASE_URL;
   const original = pools.get(key);
   pools.set(key, { ending: false, query: record("pool"), connect: async () => { throw new Error("no pool connections"); } });

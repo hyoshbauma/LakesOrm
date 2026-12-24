@@ -2,7 +2,7 @@
 import type { BuiltQuery, WhereCondition } from "../interfaces/structure";
 import type { DatabaseSchema } from "../interfaces/schema";
 import type { ColumnNames, ColumnType, JSONValue, Operator, ValueOperator } from "../types/type-db";
-import { Database } from "../tools/database";
+import { BuilderCore } from "../abstracts/builder-core";
 import { belongsTo } from "../interfaces/belongto";
 import { LakesError } from "../tools/lakes-error";
 import type { RelatedQueryModel } from '../interfaces/belongto';
@@ -12,7 +12,7 @@ type Row = Record<string, unknown>;
 
 // The main query builder class
 // T is the current table type, S is the full schema
-export class QueryWithBuilder<T extends object, S extends object = DatabaseSchema> extends Database {
+export class QueryWithBuilder<T extends object, S extends object = DatabaseSchema> extends BuilderCore {
   protected tableName: string;
   private selectedColumns: string[] = [];
   private whereConditions: WhereCondition[] = [];
@@ -29,15 +29,15 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
   private targets: RelatedQueryModel[] = [];
 
   constructor(table: string, encryptedColumns: string[]  = []) {
-    super()
-    this.tableName = this.sqlName(table, 'table');
-    this.encryptedColumns = encryptedColumns.map( columnKey => this.camelToSnakeCase(columnKey));
+    super();
+    this.tableName = this.hydrator.sqlName(table, 'table');
+    this.encryptedColumns = encryptedColumns.map( columnKey => this.hydrator.camelToSnakeCase(columnKey));
   }
 
   // Select specific columns with full type safety
   // Only allows columns that exist on the table type T
   select<K extends ColumnNames<T>>(...columns: K[]): this {
-    columns.forEach((column) => this.sqlName(column));
+    columns.forEach((column) => this.hydrator.sqlName(column));
     this.selectedColumns.push(...columns);
     return this;
   }
@@ -95,7 +95,7 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
     const value = rest.length === 0 ? (isNullCheck ? undefined : operatorOrValue) : rest[0];
 
     // checked: the column name and the operator go into the SQL, the value goes in params
-    const condition = this.whereCondition(column, requested, value);
+    const condition = this.hydrator.whereCondition(column, requested, value);
 
     // the placeholder this condition will use
     this.whereParams.push(this.params.length + 1);
@@ -111,11 +111,11 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
       return this;
     }
 
-    const params = this.whereInParams(column, values);
+    const params = this.hydrator.whereInParams(column, values);
 
     // IN ($1, $2, ...), numbered after the parameters already given
     const placeholders = params.map((_, index) => `$${this.params.length + index + 1}`);
-    this.conditions.push(`${this.sqlName(column)} IN (${placeholders.join(', ')})`);
+    this.conditions.push(`${this.hydrator.sqlName(column)} IN (${placeholders.join(', ')})`);
     this.params.push(...params);
 
     return this;
@@ -126,7 +126,7 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
     const paramKey = `$${this.params.length+1}`;
     // Converts path like "metadata" and checks containment
     this.conditions.push(
-      `${this.sqlName(path)} @> ${paramKey}::jsonb`
+      `${this.hydrator.sqlName(path)} @> ${paramKey}::jsonb`
     );
     this.params.push(JSON.stringify(value));
     return this;
@@ -139,7 +139,7 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
       const op = idx === jsonPath.length - 1 ? '->>' : '->';
       this.params.push(key);
       return `${acc} ${op} $${this.params.length}::text`;
-    }, this.sqlName(column));
+    }, this.hydrator.sqlName(column));
 
     this.params.push(value);
     this.conditions.push(`${accessor} = $${this.params.length}`);
@@ -159,19 +159,19 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
     column: K,
     direction: 'ASC' | 'DESC' = 'ASC'
   ): this {
-    this.orderByColumns.push({ column: this.sqlName(column), direction: this.sqlDirection(direction) });
+    this.orderByColumns.push({ column: this.hydrator.sqlName(column), direction: this.hydrator.sqlDirection(direction) });
     return this;
   }
 
   // Limit results
   limit(count: number): this {
-    this.limitValue = this.sqlCount(count, 'limit');
+    this.limitValue = this.hydrator.sqlCount(count, 'limit');
     return this;
   }
 
   // Offset for pagination
   offset(count: number): this {
-    this.offsetValue = this.sqlCount(count, 'offset');
+    this.offsetValue = this.hydrator.sqlCount(count, 'offset');
     return this;
   }
 
@@ -181,7 +181,7 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
 
     // SELECT clause
     const columns = this.selectedColumns.length > 0
-      ? this.selectedColumns.map((column) => this.sqlName(column)).join(', ')
+      ? this.selectedColumns.map((column) => this.hydrator.sqlName(column)).join(', ')
       : '*';
 
     parts.push(`SELECT ${columns}`);
@@ -196,7 +196,7 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
       const conditions = this.whereConditions.map((c, i) => {
 
         // refactor column name in snake-case
-        c.column = this.camelToSnakeCase(c.column);
+        c.column = this.hydrator.camelToSnakeCase(c.column);
 
         if (c.operator === 'IS NULL' || c.operator === 'IS NOT NULL') {
           return `${c.column} ${c.operator}`;
@@ -262,7 +262,7 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
   {
     const queries =  this.build();
 
-    const responseOne: Row[] = await this.camelizeList(await this.runQuery(queries[0])) as Row[];
+    const responseOne: Row[] = await this.hydrator.hydrateAll(await this.connection.rows(queries[0])) as Row[];
 
     // no relation asked or no parent found: nothing to attach
     if (this.targets.length === 0 || responseOne.length === 0) {
@@ -286,7 +286,7 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
 
       // the related model loads its own rows, with its own column casing and decryption
       const responseTwo: Row[] = await this.targets[relation].selectQuery()
-        .whereIn(this.camelToSnakeCase(foreignKey), keysList)
+        .whereIn(this.hydrator.camelToSnakeCase(foreignKey), keysList)
         .execute();
 
       // loop in the parent and set child

@@ -1,11 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
-import { ConnectionRegistry, DatabaseConnection, connections } from "../src/database/lakes/tools/connection";
+import { LakesPool } from "../src/database/lakes/tools/lakes-pool";
 import { RowMapper } from "../src/database/lakes/hydrator/row-mapper";
-import { HydratorService as Hydrator } from "../src/database/lakes/hydrator/hydrator.service";
+import { LakesHydrator } from "../src/database/lakes/hydrator/lakes-hydrator";
 import { LakesCrypto } from "../src/database/lakes/tools/lakes-crypto";
 import { LakesNamingStrategy } from "../src/database/lakes/tools/lakes-naming";
-import { Database } from "../src/database/lakes/tools/database";
 import { TransactionBuilder } from "../src/database/lakes/builder/query-transaction";
+import { QueryBuilder } from "../src/database/lakes/builder/query-builder";
 import { DB } from "../src/database/lakes/models/table";
 import { ConsoleLogger, lakesLogger, setLakesLogger } from "../src/database/lakes/tools/lakes-logger";
 import type { LakesLogger } from "../src/database/lakes/interfaces/logger";
@@ -50,22 +50,37 @@ test("RowMapper writes snake_case with encrypted columns, and reads them back", 
   expect(mapper.fromDatabaseList([{ meta: { created_by: 1 } }])).toEqual([{ meta: { createdBy: 1 } }]);
 });
 
-test("the Hydrator is made of a LakesNamingStrategy and a RowMapper", () => {
+test("LakesHydrator is made of a LakesNamingStrategy and a RowMapper", () => {
   process.env.APP_KEY = KEY;
   let encrypted = { values: [] as string[], ids: [] as string[] };
-  const hydrator = new Hydrator(() => encrypted);
+  const hydrator = new LakesHydrator(() => encrypted);
 
   expect(hydrator.naming).toBeInstanceOf(LakesNamingStrategy);
   expect(hydrator.rows).toBeInstanceOf(RowMapper);
-  expect(hydrator.column("firstName")).toBe("first_name");
+  expect(hydrator.camelToSnakeCase("firstName")).toBe("first_name");
 
   // the encrypted columns are read on every use
   encrypted = { values: ["phone"], ids: [] };
-  const stored = hydrator.dehydrate({ firstName: "Jane", phone: "0812" });
+  const stored = hydrator.convertKeysToSnakeCase({ firstName: "Jane", phone: "0812" });
   expect(stored.first_name).toBe("Jane");
   expect(stored.phone).not.toBe("0812");
   expect(hydrator.hydrate(stored)).toEqual({ firstName: "Jane", phone: "0812" });
   expect(hydrator.hydrateAll([{ created_by: 1 }])).toEqual([{ createdBy: 1 }]);
+});
+
+test("LakesHydrator encrypts and decrypts columns and ids with the APP_KEY of the environment", () => {
+  process.env.APP_KEY = KEY;
+  const hydrator = new LakesHydrator();
+
+  expect(hydrator.cipher()).toBe(LakesCrypto.fromEnv());
+
+  const stored = hydrator.dbEncryption("0812");
+  expect(stored).not.toBe("0812");
+  expect(hydrator.decryptValue(stored)).toBe("0812");
+
+  const id = hydrator.encryptId(7);
+  expect(id).toBe(LakesCrypto.encryptId(7));
+  expect(hydrator.decryptId(id)).toBe("7");
 });
 
 test("LakesCrypto derives each APP_KEY once, and fromEnv() uses the APP_KEY of the environment", () => {
@@ -82,62 +97,76 @@ test("LakesCrypto derives each APP_KEY once, and fromEnv() uses the APP_KEY of t
   expect(LakesCrypto.decryptId(42)).toBe(42);
 });
 
-test("ConnectionRegistry keeps one pool per connection string and closeAll() ends them", async () => {
-  const registry = new ConnectionRegistry();
+test("LakesPool keeps one pool per connection string and closeAll() ends them", async () => {
+  const key = process.env.DATABASE_URL;
+  const saved = LakesPool.get(key);
+  LakesPool.delete(key);
   const a = fakePool(), b = fakePool();
-  registry.set("postgres://a", a as any);
-  registry.set("postgres://b", b as any);
+  LakesPool.set("postgres://a", a as any);
+  LakesPool.set("postgres://b", b as any);
+  try {
+    expect(LakesPool.pool("postgres://a")).toBe(LakesPool.get("postgres://a")!);
+    await LakesPool.closeAll();
 
-  expect(registry.pool("postgres://a")).toBe(registry.get("postgres://a")!);
-  await registry.closeAll();
-
-  expect([a.ended, b.ended]).toEqual([1, 1]);
-  expect(registry.get("postgres://a")).toBeUndefined();
+    expect([a.ended, b.ended]).toEqual([1, 1]);
+    expect(LakesPool.get("postgres://a")).toBeUndefined();
+  } finally {
+    if (saved) LakesPool.set(key, saved);
+  }
 });
 
 test("DB.disconnect() ends the shared pools", async () => {
   const key = process.env.DATABASE_URL;
-  const saved = connections.get(key);
+  const saved = LakesPool.get(key);
   const pool = fakePool();
-  connections.set(key, pool as any);
+  LakesPool.set(key, pool as any);
   try {
     await DB.disconnect();
     expect(pool.ended).toBe(1);
   } finally {
-    if (saved && !saved.ending) connections.set(key, saved);
+    if (saved && !saved.ending) LakesPool.set(key, saved);
   }
 });
 
-test("a DatabaseConnection sends queries on the pool of its registry", async () => {
-  const registry = new ConnectionRegistry();
-  const sent: string[] = [];
-  registry.set(process.env.DATABASE_URL, { ending: false, query: async (sql: string) => { sent.push(sql); return { rows: [{ one: 1 }] }; } } as any);
+// runs `check` with `pool` as the pool of DATABASE_URL, then puts the previous one back
+async function withPool(pool: unknown, check: () => unknown) {
+  const key = process.env.DATABASE_URL;
+  const saved = LakesPool.get(key);
+  LakesPool.set(key, pool as any);
+  try {
+    await check();
+  } finally {
+    if (saved) LakesPool.set(key, saved); else LakesPool.delete(key);
+  }
+}
 
-  const connection = new DatabaseConnection(registry);
-  expect(await connection.firstRow({ sql: "SELECT 1 AS one", params: [] })).toEqual({ one: 1 });
+test("a LakesPool connection sends queries on the pool of DATABASE_URL", async () => {
+  const sent: string[] = [];
+  await withPool({ ending: false, query: async (sql: string) => { sent.push(sql); return { rows: [{ one: 1 }] }; } }, async () => {
+    const connection = new LakesPool();
+    expect(await connection.firstRow({ sql: "SELECT 1 AS one", params: [] })).toEqual({ one: 1 });
+  });
   expect(sent).toEqual(["SELECT 1 AS one"]);
 });
 
 test("the driver comes from .env and can be read, not replaced; no key is exposed", () => {
-  const builder = new Database();
+  const builder = new QueryBuilder("users");
   expect(builder.driver).toBe("pgsql");
   expect((builder as any).appKey).toBeUndefined();
   expect(() => { (builder as any).driver = "mysql"; }).toThrow();
 });
 
 test("queries reuse the pool's open connections", async () => {
-  const registry = new ConnectionRegistry();
   const sent: string[] = [];
-  registry.set(process.env.DATABASE_URL, {
+  await withPool({
     ending: false,
     query: async (sql: string) => { sent.push(sql); return { rows: [{ one: 1 }] }; },
     connect: async () => { throw new Error("a query does not take a client of its own"); },
-  } as any);
-  const connection = new DatabaseConnection(registry);
-  expect(await connection.firstRow({ sql: "SELECT 1 AS one", params: [] })).toEqual({ one: 1 });
+  }, async () => {
+    const connection = new LakesPool();
+    expect(await connection.firstRow({ sql: "SELECT 1 AS one", params: [] })).toEqual({ one: 1 });
+  });
   expect(sent).toEqual(["SELECT 1 AS one"]);
-
-
 });
 
 test("the library's messages go to the logger set with setLakesLogger()", async () => {
@@ -145,14 +174,14 @@ test("the library's messages go to the logger set with setLakesLogger()", async 
   setLakesLogger(logger);
 
   const key = process.env.DATABASE_URL;
-  const saved = connections.get(key);
-  connections.set(key, { connect: async () => ({ query: async () => ({ rows: [] }), release() {} }) } as any);
+  const saved = LakesPool.get(key);
+  LakesPool.set(key, { connect: async () => ({ query: async () => ({ rows: [] }), release() {} }) } as any);
 
   const tx = new TransactionBuilder();
   try {
     await tx.begin();
   } finally {
-    if (saved) connections.set(key, saved); else connections.delete(key);
+    if (saved) LakesPool.set(key, saved); else LakesPool.delete(key);
   }
   tx.addOperation(async (c) => { await c.query("INSERT INTO users (email) VALUES ($1)", ["jane@doe.com"]); });
   await tx.build();

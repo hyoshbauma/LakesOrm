@@ -1,6 +1,6 @@
 // transaction-runner.ts
 import type { PoolClient } from "pg";
-import { DatabaseConnection, transactions } from "../tools/connection";
+import { LakesPool, transactions } from "../tools/lakes-pool";
 import type { TransactionContext } from "../interfaces/transaction";
 import { lakesLogger } from "../tools/lakes-logger";
 import { LakesError } from "../tools/lakes-error";
@@ -13,7 +13,7 @@ const savepointName = (n: number) => `lakes_savepoint_${n}`;
  */
 export class TransactionRunner {
 
-  constructor(private readonly connection: DatabaseConnection = new DatabaseConnection()) {}
+  constructor(private readonly connection: LakesPool = new LakesPool()) {}
 
   async run<R>(work: () => Promise<R>): Promise<R> {
     const current = transactions.getStore();

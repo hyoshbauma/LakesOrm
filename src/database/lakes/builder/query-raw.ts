@@ -1,14 +1,10 @@
 // query-raw.ts
-import { DatabaseConnection } from "../tools/connection";
-import { HydratorService } from "../hydrator/hydrator.service";
+import { LakesPool } from "../tools/lakes-pool";
 
 /** Runs SQL written by hand, on the same connection pool as the other builders. */
 export class RawQueryBuilder {
-  // no encrypted columns: the rows only get camelCase keys
-  constructor(
-    private readonly connection: DatabaseConnection = new DatabaseConnection(),
-    private readonly hydrator: HydratorService = new HydratorService(),
-  ) {}
+  // no encrypted columns: the connection's hydrator only gives the rows camelCase keys
+  constructor(private readonly connection: LakesPool = new LakesPool()) {}
 
   /**
    * Run `sql` with `params` bound to its placeholders ($1, $2, ...) and return the rows,
@@ -18,6 +14,6 @@ export class RawQueryBuilder {
   async run<T = Record<string, any>>(sql: string, params: unknown[] = []): Promise<T[]> {
     const rows = await this.connection.rows<T>({ sql, params });
 
-    return this.hydrator.hydrateAll(rows);
+    return this.connection.hydrator.hydrateAll(rows);
   }
 }

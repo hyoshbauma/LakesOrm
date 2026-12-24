@@ -1,18 +1,18 @@
 import type { BuiltQuery, ColumnType, IndexDefinition } from "../interfaces/structure";
 import type { DatabaseSchema } from "@lakes/interfaces/schema";
 import type { ColumnNames, DataType, defaultFn, foreignKeyAction } from "../types/type-db";
-import { Database } from "../tools/database";
+import { BuilderCore } from "../abstracts/builder-core";
 import { LakesError } from "../tools/lakes-error";
 
 // Create builder with type-safe column values
-export class CreateTableBuilder<T extends object, S extends object = DatabaseSchema> extends Database{
+export class CreateTableBuilder<T extends object, S extends object = DatabaseSchema> extends BuilderCore {
   protected tableName: string;
   protected columns: ColumnType[] = [];
   protected indexes: IndexDefinition<T>[] = [];
 
   constructor(table: string,) {
     super();
-    this.tableName = this.camelToSnakeCase(table);
+    this.tableName = this.hydrator.camelToSnakeCase(table);
   }
 
   /** Adds a column to the table with fluent constraint configurations */
@@ -94,7 +94,7 @@ export class CreateTableBuilder<T extends object, S extends object = DatabaseSch
     }
 
     const columnDefs = this.columns.map(col => {
-      const parts = [`"${this.camelToSnakeCase(col.name)}"`, col.type];
+      const parts = [`"${this.hydrator.camelToSnakeCase(col.name)}"`, col.type];
       
       // Primary key and Unique Constraint
       if (col.primaryKey) parts.push('PRIMARY KEY');
@@ -105,7 +105,7 @@ export class CreateTableBuilder<T extends object, S extends object = DatabaseSch
       // Foreign Key Constraint
       // References for the Foreign key
       if(col.references !== undefined ) {
-        let sql: string = ` REFERENCES ${this.sqlName(col.references.table, 'table')}s ("${this.sqlName(col.references.column)}")`
+        let sql: string = ` REFERENCES ${this.hydrator.sqlName(col.references.table, 'table')}s ("${this.hydrator.sqlName(col.references.column)}")`
         if (col.references.onDelete) sql += ` ON DELETE ${col.references.onDelete}`;
         if (col.references.onUpdate) sql += ` ON UPDATE ${col.references.onUpdate}`;
         parts.push(sql)
@@ -120,11 +120,11 @@ export class CreateTableBuilder<T extends object, S extends object = DatabaseSch
       return parts.join(' ');
     });
 
-    const tableSql : string = `CREATE TABLE "${this.camelToSnakeCase(this.tableName)}" (\n  ${columnDefs.join(',\n  ')}  \n);`;
+    const tableSql : string = `CREATE TABLE "${this.hydrator.camelToSnakeCase(this.tableName)}" (\n  ${columnDefs.join(',\n  ')}  \n);`;
 
     const indexSql = this.indexes.map(idx => {
       const cols = idx.columns.map(c => `"${c}"`).join(', ');
-      return `CREATE INDEX IF NOT EXISTS "${idx.name}" ON "${this.tableName}" (${this.camelToSnakeCase(cols)});`;
+      return `CREATE INDEX IF NOT EXISTS "${idx.name}" ON "${this.tableName}" (${this.hydrator.camelToSnakeCase(cols)});`;
     }).join('\n');
 
     return {
@@ -135,18 +135,18 @@ export class CreateTableBuilder<T extends object, S extends object = DatabaseSch
 
   // run the CREATE TABLE (and CREATE INDEX) statements
   execute<T>(): Promise<T | null> {
-    return this.executeOne(this.build());
+    return this.connection.firstRow(this.build());
   }
 }
 
 
 // delete table query builder
-export class DeleteTableBuilder<T extends object, S extends object = DatabaseSchema> extends Database {
-  private tableName: string;
+export class DeleteTableBuilder<T extends object, S extends object = DatabaseSchema> extends BuilderCore {
+  protected tableName: string;
 
   constructor(table: string) {
     super();
-    this.tableName = this.sqlName(table, 'table');
+    this.tableName = this.hydrator.sqlName(table, 'table');
   }
 
   build(): BuiltQuery {
@@ -158,7 +158,7 @@ export class DeleteTableBuilder<T extends object, S extends object = DatabaseSch
 
   // run the DROP TABLE
   execute<T>(): Promise<T | null> {
-    return this.executeOne(this.build());
+    return this.connection.firstRow(this.build());
   }
 }
 
@@ -170,7 +170,7 @@ export class AlterTableBuilder<T extends object, S extends object = DatabaseSche
 
   constructor(table: string,) {
     super(table);
-    this.tableName = this.camelToSnakeCase(table);
+    this.tableName = this.hydrator.camelToSnakeCase(table);
   }
 
   /** drops a column to the table with fluent constraint configurations */
@@ -185,7 +185,7 @@ export class AlterTableBuilder<T extends object, S extends object = DatabaseSche
   public override build(): BuiltQuery {
 
     const columnAddDefs = this.columns.map(col => {
-      const parts = [`ADD COLUMN "${this.camelToSnakeCase(col.name)}"`, col.type];
+      const parts = [`ADD COLUMN "${this.hydrator.camelToSnakeCase(col.name)}"`, col.type];
       
       if (col.primaryKey) parts.push('PRIMARY KEY');
       if (!col.nullable && !col.primaryKey) parts.push('NOT NULL');
@@ -193,7 +193,7 @@ export class AlterTableBuilder<T extends object, S extends object = DatabaseSche
       if (col.defaultValue !== undefined) parts.push(`DEFAULT ${col.defaultValue}`);
       // references
       if(col.references !== undefined ) {
-        let sql: string = ` REFERENCES ${this.sqlName(col.references.table, 'table')}s ("${this.sqlName(col.references.column)}")`
+        let sql: string = ` REFERENCES ${this.hydrator.sqlName(col.references.table, 'table')}s ("${this.hydrator.sqlName(col.references.column)}")`
         if (col.references.onDelete) sql += ` ON DELETE ${col.references.onDelete}`;
         if (col.references.onUpdate) sql += ` ON UPDATE ${col.references.onUpdate}`;
         parts.push (sql)
@@ -209,7 +209,7 @@ export class AlterTableBuilder<T extends object, S extends object = DatabaseSche
     });
 
     const columnDropDefs = this.columnsDrop.map(col => {
-      const parts = [`DROP COLUMN "${this.camelToSnakeCase(col)}"`,];
+      const parts = [`DROP COLUMN "${this.hydrator.camelToSnakeCase(col)}"`,];
       return parts.join(' ');
     });
 
@@ -223,7 +223,7 @@ export class AlterTableBuilder<T extends object, S extends object = DatabaseSche
 
     const indexSql = this.indexes.map(idx => {
       const cols = idx.columns.map(c => `"${c}"`).join(', ');
-      return `CREATE INDEX IF NOT EXISTS "${idx.name}" ON "${this.tableName}" (${this.camelToSnakeCase(cols)});`;
+      return `CREATE INDEX IF NOT EXISTS "${idx.name}" ON "${this.tableName}" (${this.hydrator.camelToSnakeCase(cols)});`;
     }).join('\n');
 
     return {
@@ -234,6 +234,6 @@ export class AlterTableBuilder<T extends object, S extends object = DatabaseSche
   
   // run the ALTER TABLE (and CREATE INDEX) statements
   override execute<T>(): Promise<T | null> {
-    return this.executeOne(this.build());
+    return this.connection.firstRow(this.build());
   }
 }

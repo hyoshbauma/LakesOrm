@@ -1,3 +1,4 @@
+import type { ColumnRef } from "../abstracts/builder-core";
 import type { DatabaseSchema } from "../interfaces/schema";
 
 
@@ -95,4 +96,12 @@ export type foreignKeyAction = 'NO ACTION' | 'RESTRICT' | 'CASCADE' | 'SET NULL'
 // Relationship
 export type RelationshipType = 'one' | 'many' | 'manyToMany';
 
+
+/**
+ * What update() may write: a writable column of the updated table O, set to a value
+ * of its type or to a column of the query J with that type, `column('users.credit')`.
+ */
+export type UpdateValues<O, J> = {
+  [K in WritableKeys<O>]?: O[K] | ColumnRef<CompatibleColumnNames<J, O[K]> | `${string}.${CompatibleColumnNames<J, O[K]>}`>
+};
 

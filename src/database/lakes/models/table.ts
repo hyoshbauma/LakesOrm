@@ -3,8 +3,7 @@ import { BaseModel } from "./model";
 import { RawQueryBuilder } from "../builder/query-raw";
 import { TransactionRunner } from "../builder/transaction-runner";
 import type { ColumnNames } from "../types/type-db";
-import { connections } from "../tools/connection";
-import type { LakesPool } from "../tools/lakes-pool";
+import { LakesPool } from "../tools/lakes-pool";
 import type { TableOptions } from '../interfaces/model';
 
 /**
@@ -54,22 +53,13 @@ export const DB = {
   },
 
   /**
-   * The connection pool of DATABASE_URL (opened if it is not yet): its settings, and what it is doing.
-   *
-   *   DB.pool().stats();   // { size: 10, open: 3, idle: 2, waiting: 0 }
-   */
-  pool(): LakesPool {
-    return connections.pool(process.env.DATABASE_URL);
-  },
-
-  /**
    * Close every connection and end every pool, for example at the end of a test suite or before a
    * server shuts down. A query made after it opens a new pool.
    *
    *   await DB.disconnect();
    */
   disconnect(): Promise<void> {
-    return connections.closeAll();
+    return LakesPool.closeAll();
   },
 
   /**

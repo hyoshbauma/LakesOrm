@@ -2,15 +2,15 @@
 import type { BuiltQuery, WhereCondition } from "../interfaces/structure";
 import type { DatabaseSchema } from "../interfaces/schema";
 import type { Aliased, AliasedRow, ColumnNames, JSONValue, Operator, QualifiedColumn, QualifiedType, SelectAliases, SelectColumn, Selected, SelectedTypes, ValueOperator } from "../types/type-db";
-import { Database } from "../tools/database";
-import { ColumnRef, type UpdateValues } from "./column-ref";
+import { BuilderCore, ColumnRef } from "../abstracts/builder-core";
+import type { UpdateValues } from "../types/type-db";
 import { LakesError } from "../tools/lakes-error";
 import { LakesCrypto } from "../tools/lakes-crypto";
 
 // The main query builder class
 // T is the current table type, S is the full schema
 // O is the row type of the table itself, what update() writes: T until joins add other tables' columns
-export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O extends object = T> extends Database {
+export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O extends object = T> extends BuilderCore {
   protected tableName: string;
   private selectedColumns: string[] = [];
   private whereConditions: WhereCondition[] = [];
@@ -32,9 +32,9 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
   declare readonly __aliases?: unknown;
 
   constructor(table: string, encryptedColumns: string[]  = []) {
-    super()
-    this.tableName = this.sqlName(table, 'table');
-    this.encryptedColumns = encryptedColumns.map( columnKey => this.camelToSnakeCase(columnKey));
+    super();
+    this.tableName = this.hydrator.sqlName(table, 'table');
+    this.encryptedColumns = encryptedColumns.map( columnKey => this.hydrator.camelToSnakeCase(columnKey));
   }
 
   // Select specific columns with full type safety
@@ -78,7 +78,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
 
   /** GROUP BY: one row per value of the columns, for selectCount(), selectSum() and the others. */
   groupBy(...columns: QualifiedColumn<T>[]): this {
-    this.groupByColumns.push(...columns.map((column) => this.sqlName(column)));
+    this.groupByColumns.push(...columns.map((column) => this.hydrator.sqlName(column)));
     return this;
   }
 
@@ -88,10 +88,10 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
   // one entry of select() as SQL: 'users.email' -> users.email, 'users.email as contact' -> users.email AS contact
   private selectSql(entry: string): string {
     const match = QueryBuilder.ALIAS.exec(String(entry));
-    if (!match) return this.sqlName(entry);
+    if (!match) return this.hydrator.sqlName(entry);
 
     const [, column, alias] = match as unknown as [string, string, string];
-    const source = this.sqlName(column);
+    const source = this.hydrator.sqlName(column);
     if (source.endsWith('*')) {
       throw new LakesError(`LakesORM: select('${entry}'): * cannot have an alias; alias one column at a time`);
     }
@@ -106,7 +106,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
   }
 
   private aggregate(fn: 'COUNT' | 'SUM' | 'AVG' | 'MIN' | 'MAX', column: string, alias: string, reader?: 'number'): any {
-    const source = column === '*' && fn === 'COUNT' ? '*' : this.sqlName(column);
+    const source = column === '*' && fn === 'COUNT' ? '*' : this.hydrator.sqlName(column);
     const call = `select${fn[0]}${fn.slice(1).toLowerCase()}('${column}')`;
 
     if (source.endsWith('*') && source !== '*') {
@@ -126,7 +126,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
 
   // an alias as it goes into the SQL: camelCase in the code, snake_case in the SQL, and back to camelCase in the rows
   private aliasName(alias: string, call: string): string {
-    const name = this.camelToSnakeCase(String(alias));
+    const name = this.hydrator.camelToSnakeCase(String(alias));
     if (!QueryBuilder.ALIAS_NAME.test(name)) {
       throw new LakesError(`LakesORM: ${call}: '${alias}' is not a valid alias: use letters, digits and _ only`);
     }
@@ -188,7 +188,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
     const value = rest.length === 0 ? (isNullCheck ? undefined : operatorOrValue) : rest[0];
 
     // checked: the column name and the operator go into the SQL, the value goes in params
-    const condition = this.whereCondition(column, requested, value);
+    const condition = this.hydrator.whereCondition(column, requested, value);
 
     // the placeholder this condition will use
     this.whereParams.push(this.params.length + 1);
@@ -204,11 +204,11 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
       return this;
     }
 
-    const params = this.whereInParams(column, values);
+    const params = this.hydrator.whereInParams(column, values);
 
     // IN ($1, $2, ...), numbered after the parameters already given
     const placeholders = params.map((_, index) => `$${this.params.length + index + 1}`);
-    this.conditions.push(`${this.sqlName(column)} IN (${placeholders.join(', ')})`);
+    this.conditions.push(`${this.hydrator.sqlName(column)} IN (${placeholders.join(', ')})`);
     this.params.push(...params);
 
     return this;
@@ -219,7 +219,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
     const paramKey = `$${this.params.length+1}`;
     // Converts path like "metadata" and checks containment
     this.conditions.push(
-      `${this.sqlName(path)} @> ${paramKey}::jsonb`
+      `${this.hydrator.sqlName(path)} @> ${paramKey}::jsonb`
     );
     this.params.push(JSON.stringify(value));
     return this;
@@ -232,7 +232,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
       const op = idx === jsonPath.length - 1 ? '->>' : '->';
       this.params.push(key);
       return `${acc} ${op} $${this.params.length}::text`;
-    }, this.sqlName(column));
+    }, this.hydrator.sqlName(column));
 
     this.params.push(value);
     this.conditions.push(`${accessor} = $${this.params.length}`);
@@ -263,7 +263,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
     column: K,
     direction: 'ASC' | 'DESC' = 'ASC'
   ): this {
-    this.orderByColumns.push({ column: this.sqlName(column), direction: this.sqlDirection(direction) });
+    this.orderByColumns.push({ column: this.hydrator.sqlName(column), direction: this.hydrator.sqlDirection(direction) });
     return this;
   }
 
@@ -279,13 +279,13 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
 
   // Limit results
   limit(count: number): this {
-    this.limitValue = this.sqlCount(count, 'limit');
+    this.limitValue = this.hydrator.sqlCount(count, 'limit');
     return this;
   }
 
   // Offset for pagination
   offset(count: number): this {
-    this.offsetValue = this.sqlCount(count, 'offset');
+    this.offsetValue = this.hydrator.sqlCount(count, 'offset');
     return this;
   }
 
@@ -305,7 +305,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
     const conditions = this.whereConditions.map((c, i) => {
 
       // refactor column name in snake-case
-      c.column = this.camelToSnakeCase(c.column);
+      c.column = this.hydrator.camelToSnakeCase(c.column);
 
       if (c.operator === 'IS NULL' || c.operator === 'IS NOT NULL') {
         return `${c.column} ${c.operator}`;
@@ -348,7 +348,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
 
   // a bare column belongs to `table`: userId -> orders.user_id
   protected qualify(column: string, table: string): string {
-    const snake = this.sqlName(column);
+    const snake = this.hydrator.sqlName(column);
 
     return snake.includes('.') ? snake : `${table}.${snake}`;
   }
@@ -360,9 +360,9 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
    * Without where() it throws, rather than update every row: `updateQuery().set(...).all()` does that.
    */
   async update(values: UpdateValues<O, T>): Promise<O[]> {
-    const rows = await this.runQuery<O>(this.buildUpdate(values as Record<string, unknown>));
+    const rows = await this.connection.rows<O>(this.buildUpdate(values as Record<string, unknown>));
 
-    return this.camelizeKeys(rows) as O[];
+    return this.hydrator.hydrate(rows) as O[];
   }
 
   /** The SQL and parameters update() runs. */
@@ -376,14 +376,14 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
     for (const [key, value] of Object.entries(values)) {
       if (value === undefined) continue;
       if (value instanceof ColumnRef) {
-        sets.push(`${this.camelToSnakeCase(key)} = ${this.qualify(value.name, this.tableName)}`);
+        sets.push(`${this.hydrator.camelToSnakeCase(key)} = ${this.qualify(value.name, this.tableName)}`);
       } else {
         plain[key] = value;
       }
     }
 
     // encrypted columns and ids are encrypted as in any other write
-    for (const [column, value] of Object.entries(this.convertKeysToSnakeCase(plain))) {
+    for (const [column, value] of Object.entries(this.hydrator.convertKeysToSnakeCase(plain))) {
       params.push(value);
       sets.push(`${column} = $${params.length}`);
     }
@@ -410,7 +410,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
    */
   async delete(): Promise<number> {
     const query = this.buildDelete();
-    const result = await this.sendQuery(query.sql, query.params) as { rowCount?: number | null };
+    const result = await this.connection.sendQuery(query.sql, query.params) as { rowCount?: number | null };
 
     return result.rowCount ?? 0;
   }
@@ -513,7 +513,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
     };
 
     // { count: "5" }: PostgreSQL returns COUNT(*) as a string
-    const data = await this.executeOne(query) as { count: string | number };
+    const data = await this.connection.firstRow(query) as { count: string | number };
 
     return  Number(data.count);
   }
@@ -523,7 +523,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
   {
     const query =  this.build();
 
-    return this.runQuery(query);
+    return this.connection.rows(query);
   }
 
   // run the SELECT: the rows, camelCase and decrypted; their type has the keys of the aliases too
@@ -531,9 +531,9 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
   {
     const query =  this.build();
 
-    const rows = this.readAliases(await this.runQuery<Record<string, unknown>>(query));
+    const rows = this.readAliases(await this.connection.rows<Record<string, unknown>>(query));
 
-    return this.camelizeList(rows) as AliasedRow<T, Q>[];
+    return this.hydrator.hydrateAll(rows) as AliasedRow<T, Q>[];
   }
 
   /** The rows of the SELECT: the same as execute(). `userTable.where('role', 'admin').get()` */

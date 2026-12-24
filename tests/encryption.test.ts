@@ -1,6 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { createDecipheriv } from "node:crypto";
-import { Database } from "../src/database/lakes/tools/database";
+import { LakesHydrator } from "../src/database/lakes/hydrator/lakes-hydrator";
 import { LakesCrypto } from "../src/database/lakes/tools/lakes-crypto";
 
 process.env.DB_DRIVER = "pgsql";
@@ -26,14 +26,15 @@ afterEach(() => {
 
 spyOn(console, "warn").mockImplementation(() => {});
 
-// exposes the protected conversions; encrypted column names are stored in snake_case
-class Probe extends Database {
-  constructor(encrypted: string[]) { super(); this.encryptedColumns = encrypted; }
-  toDb(row: Record<string, any>) { return this.convertKeysToSnakeCase(row); }
-  fromDb<T>(row: T) { return this.camelizeKeys(row); }
-  key() { return this.cipher(); }
-  encrypt(value: string) { return this.dbEncryption(value); }
-  decrypt(value: string) { return this.decryptValue(value); }
+// the conversions of a table's hydrator; encrypted column names are stored in snake_case
+class Probe {
+  private readonly hydrator: LakesHydrator;
+  constructor(encrypted: string[]) { this.hydrator = new LakesHydrator(() => ({ values: encrypted, ids: [] })); }
+  toDb(row: Record<string, any>) { return this.hydrator.convertKeysToSnakeCase(row); }
+  fromDb<T>(row: T) { return this.hydrator.hydrate(row); }
+  key() { return this.hydrator.cipher(); }
+  encrypt(value: string) { return this.hydrator.dbEncryption(value); }
+  decrypt(value: string) { return this.hydrator.decryptValue(value); }
 }
 
 test("a multi-word encrypted column is not stored in plaintext and round-trips", () => {

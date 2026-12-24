@@ -7,7 +7,7 @@ import { TransactionBuilder } from "../src/database/lakes/builder/query-transact
 import { LakesFilesService } from "../src/database/lakes/lakes-files.service";
 import { LakesCrypto } from "../src/database/lakes/tools/lakes-crypto";
 import { Container } from "../container";
-import { connections } from "../src/database/lakes/tools/connection";
+import { LakesPool } from "../src/database/lakes/tools/lakes-pool";
 
 process.env.DB_DRIVER = "pgsql";
 spyOn(console, "log").mockImplementation(() => {});
@@ -29,9 +29,9 @@ interface User { readonly id?: number; email: string }
 const restorePools: Array<() => void> = [];
 function withPool<T>(pool: unknown, make: () => T): T {
   const key = process.env.DATABASE_URL;
-  const original = connections.get(key);
-  connections.set(key, pool as any);
-  restorePools.push(() => { if (original) connections.set(key, original); else connections.delete(key); });
+  const original = LakesPool.get(key);
+  LakesPool.set(key, pool as any);
+  restorePools.push(() => { if (original) LakesPool.set(key, original); else LakesPool.delete(key); });
   return make();
 }
 
@@ -122,7 +122,7 @@ test("a model query, a write builder, a delete and DB.rawQuery() all fail with a
   (remove as any).lakesOrm = failing(error);
   await expect(remove.execute()).rejects.toMatchObject({ sql: "DELETE FROM users WHERE email = $1" });
 
-  const pools = connections as unknown as Map<string | undefined, unknown>;
+  const pools = LakesPool as unknown as Map<string | undefined, unknown>;
   const key = process.env.DATABASE_URL;
   const saved = pools.get(key);
   pools.set(key, { ending: false, query: async () => { throw error; } });
@@ -146,7 +146,7 @@ test("an unsupported DB_DRIVER fails at the first query with a ConfigurationErro
 test("without DATABASE_URL, the first query says so instead of trying localhost", async () => {
   const saved = { url: process.env.DATABASE_URL, host: process.env.PGHOST, db: process.env.PGDATABASE };
   delete process.env.DATABASE_URL; delete process.env.PGHOST; delete process.env.PGDATABASE;
-  const pools = connections as unknown as Map<string | undefined, unknown>;
+  const pools = LakesPool as unknown as Map<string | undefined, unknown>;
   const registered = pools.get(undefined);
   pools.delete(undefined);
   try {
