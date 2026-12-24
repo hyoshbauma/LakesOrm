@@ -3,7 +3,7 @@ import { BaseModel } from "./model";
 import { RawQueryBuilder } from "../builder/query-raw";
 import { TransactionRunner } from "../builder/transaction-runner";
 import type { ColumnNames } from "../types/type-db";
-import { connections } from "../tools/connection";
+import { LakesPool } from "../tools/lakes-pool";
 import type { TableOptions } from '../interfaces/model';
 
 /**
@@ -59,7 +59,7 @@ export const DB = {
    *   await DB.disconnect();
    */
   disconnect(): Promise<void> {
-    return connections.closeAll();
+    return LakesPool.closeAll();
   },
 
   /**

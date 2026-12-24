@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { TransactionBuilder } from "../src/database/lakes/builder/query-transaction";
 import { DB } from "../src/database/lakes/models/table";
-import { connections } from "../src/database/lakes/tools/connection";
+import { LakesPool } from "../src/database/lakes/tools/lakes-pool";
 
 process.env.DB_DRIVER = "pgsql";
 
@@ -28,7 +28,7 @@ function fakePool(options: { failRollback?: boolean; failOn?: string } = {}) {
 
 // a TransactionBuilder is never given a pool: it takes the pool of DATABASE_URL, here a fake one
 class Tx extends TransactionBuilder {
-  constructor(pool: unknown) { super(); connections.set(process.env.DATABASE_URL, pool as any); }
+  constructor(pool: unknown) { super(); LakesPool.set(process.env.DATABASE_URL, pool as any); }
 }
 
 test("a committed transaction uses one client and releases it", async () => {
@@ -326,7 +326,7 @@ test("queries outside the operations are not affected", async () => {
   await tx.commit();
 
   // after commit(), and outside any operation, the connection lookup is not refused (it gives the pool again)
-  const pools = connections as unknown as Map<string | undefined, unknown>;
+  const pools = LakesPool as unknown as Map<string | undefined, unknown>;
   const key = process.env.DATABASE_URL;
   const saved = pools.get(key);
   pools.set(key, pool);

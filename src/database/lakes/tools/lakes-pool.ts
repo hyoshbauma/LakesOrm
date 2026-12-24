@@ -1,7 +1,6 @@
 // lakes-pool.ts
 import { Pool, type PoolClient, type QueryResult } from 'pg';
 import { ConfigurationError } from './lakes-error';
-import { connections } from './connection';
 import type { LakesPoolSettings, LakesPoolStats, LakesPoolWaitTime } from '../interfaces/pool';
 
 /** The pg Pool calls a LakesPool uses; a pg Pool, or a fake one in tests. */
@@ -18,8 +17,13 @@ export type PgPool = Pick<Pool, 'query' | 'connect' | 'end'> & Partial<Pick<Pool
  *   and they don't keep a script running once its work is done.
  * - Giving back: a transaction's client goes back open, unless it may still be inside its
  *   transaction (its ROLLBACK or COMMIT failed): then it is closed.
+ * It also keeps the open pools, one per connection string, shared by every query:
+ * LakesPool.pool(), get(), set(), delete() and closeAll().
  */
 export class LakesPool {
+  /** The open pools, one per connection string. */
+  private static readonly pools = new Map<string | undefined, LakesPool>();
+
   /** How many connections a pool keeps open when CONNECTION_LIMIT is not set. */
   static readonly DEFAULT_SIZE = 10;
 
@@ -45,6 +49,42 @@ export class LakesPool {
   /** The error of a missing DB_DRIVER. */
   static readonly MISSING_DRIVER = "LakesORM: DB_DRIVER is not set. Add it to the project's .env: DB_DRIVER=pgsql";
 
+  /** The pool of `connectionString`: opened on first use (with the settings of `driver`), and again after it was ended. */
+  static pool(connectionString?: string, driver: string = 'pgsql'): LakesPool {
+    let pool = LakesPool.pools.get(connectionString);
+
+    if (!pool || pool.ending) {
+      // without DATABASE_URL, pg would quietly try localhost:5432
+      if (!connectionString) throw new ConfigurationError(LakesPool.MISSING_URL);
+      pool = LakesPool.open(connectionString, driver);
+      LakesPool.pools.set(connectionString, pool);
+    }
+
+    return pool;
+  }
+
+  /** The pool kept for `connectionString`, if any (none is opened). */
+  static get(connectionString?: string): LakesPool | undefined {
+    return LakesPool.pools.get(connectionString);
+  }
+
+  /** Use `pool` for `connectionString`: a pg pool made by the application, or a fake one in tests. */
+  static set(connectionString: string | undefined, pool: LakesPool | PgPool): void {
+    LakesPool.pools.set(connectionString, pool instanceof LakesPool ? pool : new LakesPool(pool));
+  }
+
+  /** Forget the pool of `connectionString`, without ending it. */
+  static delete(connectionString?: string): void {
+    LakesPool.pools.delete(connectionString);
+  }
+
+  /** End every pool, so the process can exit; the next query opens a new pool. */
+  static async closeAll(): Promise<void> {
+    const pools = [...LakesPool.pools.values()];
+    LakesPool.pools.clear();
+    await Promise.all(pools.filter((pool) => !pool.ending).map((pool) => pool.end()));
+  }
+
   /** DB_DRIVER from .env ('' when it is not set). */
   static driver(): string {
     return process.env.DB_DRIVER ?? '';
@@ -59,21 +99,21 @@ export class LakesPool {
    */
   static settings(): LakesPoolSettings {
     const { connectionString, driver } = LakesPool.environment();
-    const pool = connections.get(connectionString);
+    const pool = LakesPool.get(connectionString);
 
     if (pool && !pool.ending && pool.settings) return pool.settings;
     return LakesPool.settingsFor(connectionString, driver);
   }
 
   /**
-   * What the pool of DATABASE_URL is doing now. No pool is opened, so it works with every driver: before the first query (or with a driver that has no pool open) every
-   * count is 0.
+   * What the pool of DATABASE_URL is doing now. No pool is opened, so it works with every driver:
+   * before the first query (or with a driver that has no pool open) every count is 0.
    *
    *   LakesPool.stats();   // { size: 10, waitTime: 'infinite', open: 3, idle: 2, waiting: 0 }
    */
   static stats(): LakesPoolStats {
     const { connectionString, driver } = LakesPool.environment();
-    const pool = connections.get(connectionString);
+    const pool = LakesPool.get(connectionString);
 
     if (pool && !pool.ending) return pool.stats();
 

@@ -1,6 +1,6 @@
 // connection.ts
 import type { PoolClient, QueryResult } from 'pg';
-import { LakesPool, type PgPool } from './lakes-pool';
+import { LakesPool } from './lakes-pool';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BuiltQuery } from '../interfaces/structure';
 import type { LakesOrm } from '../interfaces/driver';
@@ -19,50 +19,6 @@ export const transactions = new AsyncLocalStorage<TransactionContext>();
  */
 export const transactionOperations = new AsyncLocalStorage<true>();
 
-/** One LakesPool per connection string, shared by every connection that uses it. */
-export class ConnectionRegistry {
-  private readonly pools = new Map<string | undefined, LakesPool>();
-
-  /** The pool of `connectionString`: opened on first use (with the settings of `driver`), and again after it was ended. */
-  pool(connectionString?: string, driver: string = 'pgsql'): LakesPool {
-    let pool = this.pools.get(connectionString);
-
-    if (!pool || pool.ending) {
-      // without DATABASE_URL, pg would quietly try localhost:5432
-      if (!connectionString) throw new ConfigurationError(LakesPool.MISSING_URL);
-      pool = LakesPool.open(connectionString, driver);
-      this.pools.set(connectionString, pool);
-    }
-
-    return pool;
-  }
-
-  /** The pool registered for `connectionString`, if any (none is opened). */
-  get(connectionString?: string): LakesPool | undefined {
-    return this.pools.get(connectionString);
-  }
-
-  /** Use `pool` for `connectionString`: a pg pool made by the application, or a fake one in tests. */
-  set(connectionString: string | undefined, pool: LakesPool | PgPool): void {
-    this.pools.set(connectionString, pool instanceof LakesPool ? pool : new LakesPool(pool));
-  }
-
-  /** Forget the pool of `connectionString`, without ending it. */
-  delete(connectionString?: string): void {
-    this.pools.delete(connectionString);
-  }
-
-  /** End every pool, so the process can exit; the next query opens a new pool. */
-  async closeAll(): Promise<void> {
-    const pools = [...this.pools.values()];
-    this.pools.clear();
-    await Promise.all(pools.filter((pool) => !pool.ending).map((pool) => pool.end()));
-  }
-}
-
-/** The pools every connection shares. */
-export const connections = new ConnectionRegistry();
-
 /**
  * Where the queries of one builder or service run: the client of the open transaction, or the pool
  * of DATABASE_URL. Every query goes through sendQuery(), so a failure comes back as a LakesError.
@@ -75,7 +31,7 @@ export class DatabaseConnection {
   /** The driver and where queries run; tests replace it with a fake. */
   lakesOrm: LakesOrm;
 
-  constructor(private readonly registry: ConnectionRegistry = connections) {
+  constructor() {
     this.driver = DatabaseConnection.driverSetting();
     this.connectionString = process.env.DATABASE_URL;
     this.lakesOrm = this.connectionFor(this.driver);
@@ -97,11 +53,11 @@ export class DatabaseConnection {
     }
 
     const transaction = transactions.getStore();
-    if (!transaction) return this.registry.pool(this.connectionString, this.driver);
+    if (!transaction) return LakesPool.pool(this.connectionString, this.driver);
 
     if (!transaction.open) {
       // after DB.commit() / DB.rollBack(), the code that follows is back on the pool
-      if (transaction.manual) return this.registry.pool(this.connectionString, this.driver);
+      if (transaction.manual) return LakesPool.pool(this.connectionString, this.driver);
       throw new LakesError("LakesORM: a query ran after its DB.transaction() ended; await every query inside the callback");
     }
 

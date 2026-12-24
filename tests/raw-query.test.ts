@@ -1,13 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
 import { DB } from "../src/database/lakes/models/table";
-import { connections } from "../src/database/lakes/tools/connection";
+import { LakesPool } from "../src/database/lakes/tools/lakes-pool";
 
 process.env.DB_DRIVER = "pgsql";
 
 type Seen = { sql: string; params: unknown[] }[];
 
 // DB.rawQuery() makes its own builder: the shared pool for DATABASE_URL is replaced by one that records queries
-const pools = connections as unknown as Map<string | undefined, unknown>;
+const pools = LakesPool as unknown as Map<string | undefined, unknown>;
 const key = process.env.DATABASE_URL;
 const original = pools.get(key);
 

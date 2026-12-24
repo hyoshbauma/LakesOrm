@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
-import { ConnectionRegistry, DatabaseConnection, connections } from "../src/database/lakes/tools/connection";
+import { DatabaseConnection } from "../src/database/lakes/tools/connection";
+import { LakesPool } from "../src/database/lakes/tools/lakes-pool";
 import { RowMapper } from "../src/database/lakes/hydrator/row-mapper";
 import { HydratorService as Hydrator } from "../src/database/lakes/hydrator/hydrator.service";
 import { LakesCrypto } from "../src/database/lakes/tools/lakes-crypto";
@@ -82,39 +83,55 @@ test("LakesCrypto derives each APP_KEY once, and fromEnv() uses the APP_KEY of t
   expect(LakesCrypto.decryptId(42)).toBe(42);
 });
 
-test("ConnectionRegistry keeps one pool per connection string and closeAll() ends them", async () => {
-  const registry = new ConnectionRegistry();
+test("LakesPool keeps one pool per connection string and closeAll() ends them", async () => {
+  const key = process.env.DATABASE_URL;
+  const saved = LakesPool.get(key);
+  LakesPool.delete(key);
   const a = fakePool(), b = fakePool();
-  registry.set("postgres://a", a as any);
-  registry.set("postgres://b", b as any);
+  LakesPool.set("postgres://a", a as any);
+  LakesPool.set("postgres://b", b as any);
+  try {
+    expect(LakesPool.pool("postgres://a")).toBe(LakesPool.get("postgres://a")!);
+    await LakesPool.closeAll();
 
-  expect(registry.pool("postgres://a")).toBe(registry.get("postgres://a")!);
-  await registry.closeAll();
-
-  expect([a.ended, b.ended]).toEqual([1, 1]);
-  expect(registry.get("postgres://a")).toBeUndefined();
+    expect([a.ended, b.ended]).toEqual([1, 1]);
+    expect(LakesPool.get("postgres://a")).toBeUndefined();
+  } finally {
+    if (saved) LakesPool.set(key, saved);
+  }
 });
 
 test("DB.disconnect() ends the shared pools", async () => {
   const key = process.env.DATABASE_URL;
-  const saved = connections.get(key);
+  const saved = LakesPool.get(key);
   const pool = fakePool();
-  connections.set(key, pool as any);
+  LakesPool.set(key, pool as any);
   try {
     await DB.disconnect();
     expect(pool.ended).toBe(1);
   } finally {
-    if (saved && !saved.ending) connections.set(key, saved);
+    if (saved && !saved.ending) LakesPool.set(key, saved);
   }
 });
 
-test("a DatabaseConnection sends queries on the pool of its registry", async () => {
-  const registry = new ConnectionRegistry();
-  const sent: string[] = [];
-  registry.set(process.env.DATABASE_URL, { ending: false, query: async (sql: string) => { sent.push(sql); return { rows: [{ one: 1 }] }; } } as any);
+// runs `check` with `pool` as the pool of DATABASE_URL, then puts the previous one back
+async function withPool(pool: unknown, check: () => unknown) {
+  const key = process.env.DATABASE_URL;
+  const saved = LakesPool.get(key);
+  LakesPool.set(key, pool as any);
+  try {
+    await check();
+  } finally {
+    if (saved) LakesPool.set(key, saved); else LakesPool.delete(key);
+  }
+}
 
-  const connection = new DatabaseConnection(registry);
-  expect(await connection.firstRow({ sql: "SELECT 1 AS one", params: [] })).toEqual({ one: 1 });
+test("a DatabaseConnection sends queries on the pool of DATABASE_URL", async () => {
+  const sent: string[] = [];
+  await withPool({ ending: false, query: async (sql: string) => { sent.push(sql); return { rows: [{ one: 1 }] }; } }, async () => {
+    const connection = new DatabaseConnection();
+    expect(await connection.firstRow({ sql: "SELECT 1 AS one", params: [] })).toEqual({ one: 1 });
+  });
   expect(sent).toEqual(["SELECT 1 AS one"]);
 });
 
@@ -126,18 +143,16 @@ test("the driver comes from .env and can be read, not replaced; no key is expose
 });
 
 test("queries reuse the pool's open connections", async () => {
-  const registry = new ConnectionRegistry();
   const sent: string[] = [];
-  registry.set(process.env.DATABASE_URL, {
+  await withPool({
     ending: false,
     query: async (sql: string) => { sent.push(sql); return { rows: [{ one: 1 }] }; },
     connect: async () => { throw new Error("a query does not take a client of its own"); },
-  } as any);
-  const connection = new DatabaseConnection(registry);
-  expect(await connection.firstRow({ sql: "SELECT 1 AS one", params: [] })).toEqual({ one: 1 });
+  }, async () => {
+    const connection = new DatabaseConnection();
+    expect(await connection.firstRow({ sql: "SELECT 1 AS one", params: [] })).toEqual({ one: 1 });
+  });
   expect(sent).toEqual(["SELECT 1 AS one"]);
-
-
 });
 
 test("the library's messages go to the logger set with setLakesLogger()", async () => {
@@ -145,14 +160,14 @@ test("the library's messages go to the logger set with setLakesLogger()", async 
   setLakesLogger(logger);
 
   const key = process.env.DATABASE_URL;
-  const saved = connections.get(key);
-  connections.set(key, { connect: async () => ({ query: async () => ({ rows: [] }), release() {} }) } as any);
+  const saved = LakesPool.get(key);
+  LakesPool.set(key, { connect: async () => ({ query: async () => ({ rows: [] }), release() {} }) } as any);
 
   const tx = new TransactionBuilder();
   try {
     await tx.begin();
   } finally {
-    if (saved) connections.set(key, saved); else connections.delete(key);
+    if (saved) LakesPool.set(key, saved); else LakesPool.delete(key);
   }
   tx.addOperation(async (c) => { await c.query("INSERT INTO users (email) VALUES ($1)", ["jane@doe.com"]); });
   await tx.build();

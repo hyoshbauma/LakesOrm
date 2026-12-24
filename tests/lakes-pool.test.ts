@@ -1,6 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
 import { LakesPool } from "../src/database/lakes/tools/lakes-pool";
-import { connections } from "../src/database/lakes/tools/connection";
 import { ConfigurationError } from "../src/database/lakes/tools/lakes-error";
 
 process.env.DB_DRIVER = "pgsql";
@@ -169,23 +168,23 @@ test("LakesPool.settings() and LakesPool.stats() before the first query: the set
       connectionString: url, driver: "pgsql", size: 12, waitTime: "infinite", stayOpen: true, keepAlive: true, exitWhenIdle: true,
     });
     expect(LakesPool.stats()).toEqual({ size: 12, waitTime: "infinite", open: 0, idle: 0, waiting: 0 });
-    expect(connections.get(url)).toBeUndefined();
+    expect(LakesPool.get(url)).toBeUndefined();
   });
 });
 
 test("LakesPool.settings() and LakesPool.stats() are those of the open pool", async () => {
   const url = "postgres://u:p@localhost:5432/opened";
   await withEnv({ DATABASE_URL: url, DB_DRIVER: "pgsql" }, async () => {
-    const pool = connections.pool(url);
+    const pool = LakesPool.pool(url);
     try {
       expect(LakesPool.settings()).toBe(pool.settings!);
       expect(LakesPool.stats()).toEqual(pool.stats());
 
-      connections.set(url, { query: async () => ({}), connect: async () => ({}), end: async () => {}, totalCount: 3, idleCount: 1, waitingCount: 2 } as any);
-      expect(LakesPool.stats()).toEqual({ ...connections.pool(url).stats(), open: 3, idle: 1, waiting: 2 });
+      LakesPool.set(url, { query: async () => ({}), connect: async () => ({}), end: async () => {}, totalCount: 3, idleCount: 1, waitingCount: 2 } as any);
+      expect(LakesPool.stats()).toEqual({ ...LakesPool.pool(url).stats(), open: 3, idle: 1, waiting: 2 });
     } finally {
       await pool.end();
-      connections.delete(url);
+      LakesPool.delete(url);
     }
   });
 });
@@ -196,7 +195,7 @@ test("LakesPool.settings() and LakesPool.stats() work with every driver: mysql g
     process.env.CONNECTION_WAIT_TIME = "30";   // pgsql only: mysql keeps 10
     expect(LakesPool.settings()).toMatchObject({ connectionString: url, driver: "mysql", size: 10, waitTime: 10 });
     expect(LakesPool.stats()).toEqual({ size: 10, waitTime: 10, open: 0, idle: 0, waiting: 0 });
-    expect(connections.get(url)).toBeUndefined();
+    expect(LakesPool.get(url)).toBeUndefined();
   });
 });
 
