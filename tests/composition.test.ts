@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { LakesPool } from "../src/database/lakes/tools/lakes-pool";
 import { RowMapper } from "../src/database/lakes/hydrator/row-mapper";
-import { HydratorService as Hydrator } from "../src/database/lakes/hydrator/hydrator.service";
+import { LakesHydrator } from "../src/database/lakes/hydrator/lakes-hydrator";
 import { LakesCrypto } from "../src/database/lakes/tools/lakes-crypto";
 import { LakesNamingStrategy } from "../src/database/lakes/tools/lakes-naming";
 import { Database } from "../src/database/lakes/tools/database";
@@ -50,22 +50,37 @@ test("RowMapper writes snake_case with encrypted columns, and reads them back", 
   expect(mapper.fromDatabaseList([{ meta: { created_by: 1 } }])).toEqual([{ meta: { createdBy: 1 } }]);
 });
 
-test("the Hydrator is made of a LakesNamingStrategy and a RowMapper", () => {
+test("LakesHydrator is made of a LakesNamingStrategy and a RowMapper", () => {
   process.env.APP_KEY = KEY;
   let encrypted = { values: [] as string[], ids: [] as string[] };
-  const hydrator = new Hydrator(() => encrypted);
+  const hydrator = new LakesHydrator(() => encrypted);
 
   expect(hydrator.naming).toBeInstanceOf(LakesNamingStrategy);
   expect(hydrator.rows).toBeInstanceOf(RowMapper);
-  expect(hydrator.column("firstName")).toBe("first_name");
+  expect(hydrator.camelToSnakeCase("firstName")).toBe("first_name");
 
   // the encrypted columns are read on every use
   encrypted = { values: ["phone"], ids: [] };
-  const stored = hydrator.dehydrate({ firstName: "Jane", phone: "0812" });
+  const stored = hydrator.convertKeysToSnakeCase({ firstName: "Jane", phone: "0812" });
   expect(stored.first_name).toBe("Jane");
   expect(stored.phone).not.toBe("0812");
   expect(hydrator.hydrate(stored)).toEqual({ firstName: "Jane", phone: "0812" });
   expect(hydrator.hydrateAll([{ created_by: 1 }])).toEqual([{ createdBy: 1 }]);
+});
+
+test("LakesHydrator encrypts and decrypts columns and ids with the APP_KEY of the environment", () => {
+  process.env.APP_KEY = KEY;
+  const hydrator = new LakesHydrator();
+
+  expect(hydrator.cipher()).toBe(LakesCrypto.fromEnv());
+
+  const stored = hydrator.dbEncryption("0812");
+  expect(stored).not.toBe("0812");
+  expect(hydrator.decryptValue(stored)).toBe("0812");
+
+  const id = hydrator.encryptId(7);
+  expect(id).toBe(LakesCrypto.encryptId(7));
+  expect(hydrator.decryptId(id)).toBe("7");
 });
 
 test("LakesCrypto derives each APP_KEY once, and fromEnv() uses the APP_KEY of the environment", () => {

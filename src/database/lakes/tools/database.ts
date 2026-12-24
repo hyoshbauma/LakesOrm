@@ -4,8 +4,8 @@ import { randomUUID } from 'crypto';
 import type { BuiltQuery } from '../interfaces/structure';
 import type { LakesOrm } from '../interfaces/driver';
 import { LakesError } from './lakes-error';
-import { LakesCrypto } from './lakes-crypto';
-import { HydratorService } from '../hydrator/hydrator.service';
+import type { LakesCrypto } from './lakes-crypto';
+import { LakesHydrator } from '../hydrator/lakes-hydrator';
 
 export type { TransactionContext } from '../interfaces/transaction';
 
@@ -13,15 +13,15 @@ export type { TransactionContext } from '../interfaces/transaction';
  * The base of the query builders and models: one table's queries. It does not do the work itself:
  * it puts together
  * - a LakesPool connection: where queries run (the pool, or the open transaction) and how they are sent;
- * - a HydratorService: rows from the database to the application and back (its LakesNamingStrategy for the names,
- *   its RowMapper for each row, with LakesCrypto for APP_KEY and the encrypted columns).
+ * - a LakesHydrator: rows from the database to the application and back (its LakesNamingStrategy for the names,
+ *   its RowMapper for each row), and the encryption of columns and ids (LakesCrypto, with APP_KEY).
  * The protected methods below are kept for the subclasses (models included) and pass the work on.
  */
 export class Database {
 
     protected readonly connection = new LakesPool();
     // the encrypted columns are read on every use: a model sets them after it was made
-    protected readonly hydrator = new HydratorService(() => ({ values: this.encryptedColumns, ids: this.encryptedIds }));
+    protected readonly hydrator = new LakesHydrator(() => ({ values: this.encryptedColumns, ids: this.encryptedIds }));
 
     // column names in snake_case
     protected encryptedColumns: string[] = [];
@@ -84,12 +84,12 @@ export class Database {
 
     protected camelToSnakeCase(str: string): string
     {
-        return this.hydrator.column(str);
+        return this.hydrator.camelToSnakeCase(str);
     }
 
     protected convertKeysToSnakeCase(obj: Record<string, unknown>): Record<string, unknown>
     {
-        const row = this.hydrator.dehydrate(obj);
+        const row = this.hydrator.convertKeysToSnakeCase(obj);
 
         // the keys of a row become column names in the SQL: a row built from a request must not bring its own SQL
         for (const column of Object.keys(row)) this.sqlName(column);
@@ -201,31 +201,31 @@ export class Database {
         return this.hydrator.hydrateAll(objRows);
     }
 
-    // ---- encryption: passed on to LakesCrypto (APP_KEY from the environment) ----
+    // ---- encryption: passed on to the hydrator (LakesCrypto, APP_KEY from the environment) ----
 
     protected cipher(): LakesCrypto
     {
-        return LakesCrypto.fromEnv();
+        return this.hydrator.cipher();
     }
 
     protected decryptValue(value: unknown): unknown
     {
-        return LakesCrypto.decryptColumn(value);
+        return this.hydrator.decryptValue(value);
     }
 
     protected dbEncryption(value: string): string
     {
-        return LakesCrypto.encryptColumn(value);
+        return this.hydrator.dbEncryption(value);
     }
 
     protected encryptId(value: unknown): unknown
     {
-        return LakesCrypto.encryptId(value);
+        return this.hydrator.encryptId(value);
     }
 
     protected decryptId(value: unknown): unknown
     {
-        return LakesCrypto.decryptId(value);
+        return this.hydrator.decryptId(value);
     }
 
     // ---- ids ----

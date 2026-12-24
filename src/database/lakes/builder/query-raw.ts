@@ -1,13 +1,13 @@
 // query-raw.ts
 import { LakesPool } from "../tools/lakes-pool";
-import { HydratorService } from "../hydrator/hydrator.service";
+import { LakesHydrator } from "../hydrator/lakes-hydrator";
 
 /** Runs SQL written by hand, on the same connection pool as the other builders. */
 export class RawQueryBuilder {
   // no encrypted columns: the rows only get camelCase keys
   constructor(
     private readonly connection: LakesPool = new LakesPool(),
-    private readonly hydrator: HydratorService = new HydratorService(),
+    private readonly hydrator: LakesHydrator = new LakesHydrator(),
   ) {}
 
   /**
