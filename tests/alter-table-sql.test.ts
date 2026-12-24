@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { AlterTableBuilder } from "../src/database/lakes/builder/query-structure";
+import { AlterTableBuilder } from "../src/database/lakes/builder/query-schema";
 
 process.env.DB_DRIVER = "pgsql";
 

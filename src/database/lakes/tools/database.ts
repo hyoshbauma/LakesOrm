@@ -5,7 +5,7 @@ import type { BuiltQuery } from '../interfaces/structure';
 import type { LakesOrm } from '../interfaces/driver';
 import { LakesError } from './lakes-error';
 import { LakesCrypto } from './lakes-crypto';
-import { DatabaseConnection, transactionOperations, transactions } from './connection';
+import { DatabaseConnection } from './connection';
 import { HydratorService } from '../hydrator/hydrator.service';
 
 export type { TransactionContext } from '../interfaces/transaction';
@@ -19,11 +19,6 @@ export type { TransactionContext } from '../interfaces/transaction';
  * The protected methods below are kept for the subclasses (models included) and pass the work on.
  */
 export class Database {
-
-    /** @deprecated use `transactions` from './connection'. */
-    protected static readonly transactions = transactions;
-    /** @deprecated use `transactionOperations` from './connection'. */
-    protected static readonly transactionOperations = transactionOperations;
 
     protected readonly connection = new DatabaseConnection();
     // the encrypted columns are read on every use: a model sets them after it was made

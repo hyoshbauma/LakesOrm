@@ -1,7 +1,6 @@
 // lakes-pool.ts
 import { Pool, type PoolClient, type QueryResult } from 'pg';
 import { ConfigurationError } from './lakes-error';
-import { warnOnce } from './lakes-logger';
 import { connections } from './connection';
 import type { LakesPoolSettings, LakesPoolStats, LakesPoolWaitTime } from '../interfaces/pool';
 
@@ -46,21 +45,9 @@ export class LakesPool {
   /** The error of a missing DB_DRIVER. */
   static readonly MISSING_DRIVER = "LakesORM: DB_DRIVER is not set. Add it to the project's .env: DB_DRIVER=pgsql";
 
-  /**
-   * DB_DRIVER from .env ('' when it is not set). DB_CONNECTION, its name up to 0.2.10, is still read,
-   * with a warning to rename it.
-   */
+  /** DB_DRIVER from .env ('' when it is not set). */
   static driver(): string {
-    const driver = process.env.DB_DRIVER;
-    if (driver) return driver;
-
-    const legacy = process.env.DB_CONNECTION;
-    if (legacy) {
-      warnOnce("LakesORM: DB_CONNECTION is now called DB_DRIVER: rename it in the project's .env (DB_DRIVER=pgsql)");
-      return legacy;
-    }
-
-    return '';
+    return process.env.DB_DRIVER ?? '';
   }
 
   /**

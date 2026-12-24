@@ -4,10 +4,10 @@ import { QueryBuilder } from "../builder/query-builder";
 import type { UpdateValues } from "../builder/column-ref";
 import { JoinableQueryBuilder, type JoinColumn, type JoinOperator, type JoinTarget } from "../builder/query-joins";
 import { QueryWithBuilder } from "../builder/query-relationship";
-import { AlterTableBuilder, CreateTableBuilder, DeleteTableBuilder } from "../builder/query-structure";
+import { AlterTableBuilder, CreateTableBuilder, DeleteTableBuilder } from "../builder/query-schema";
 import type { Relation, RelationOf } from "../interfaces/belongto";
 import type { DatabaseSchema } from "../interfaces/schema";
-import type { ColumnNames, ColumnType, JoinedTables, JSONValue, Nullable, QualifiedColumn, QualifiedType, Selected, SelectedTypes, ValueOperator, Writable, WritableKeys } from "../types/type-db";
+import type { Aliased, ColumnNames, ColumnType, SelectAliases, SelectColumn, JoinedTables, JSONValue, Nullable, QualifiedColumn, QualifiedType, Selected, SelectedTypes, ValueOperator, Writable, WritableKeys } from "../types/type-db";
 import { LakesError } from "../tools/lakes-error";
 import type { Paginated } from '../interfaces/model';
 /** A primary key value. */
@@ -144,7 +144,7 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
   }
 
   /** `userTable.select('id', 'name')` */
-  select<const K extends ColumnNames<T>[]>(...columns: K): QueryBuilder<T> & Selected<SelectedTypes<T, K>> {
+  select<const K extends SelectColumn<T>[]>(...columns: K): QueryBuilder<T> & Selected<SelectedTypes<T, K>> & Aliased<SelectAliases<T, K>> {
     return this.query().select(...columns);
   }
 
@@ -276,22 +276,8 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
       .execute();
   }
 
-  /**
-   * The row with this primary key, or null: `userTable.find(1)`.
-   *
-   * The older form `find(field, value, columns?)` still works: it returns
-   * the first row where `field` equals `value`.
-   */
-  async find(id: ModelKey, columns?: ColumnNames<T>[]): Promise<T | null>;
-  async find<K extends ColumnNames<T>>(field: K, value: ColumnType<T, K>, columns?: ColumnNames<T>[]): Promise<T | null>;
-  async find(...args: unknown[]): Promise<T | null> {
-    // find(field, value, columns?): the second argument is a value, not a column list
-    if (args.length >= 2 && !Array.isArray(args[1])) {
-      const [field, value, columns = []] = args as [ColumnNames<T>, never, ColumnNames<T>[]?];
-      return await this.query().select(...columns).whereEquals(field, value).first();
-    }
-
-    const [id, columns = []] = args as [ModelKey, ColumnNames<T>[]?];
+  /** The row with this primary key, or null: `userTable.find(1)`. For another column, use firstWhere(column, value). */
+  async find(id: ModelKey, columns: ColumnNames<T>[] = []): Promise<T | null> {
     return await this.query().select(...columns).where(this.primaryKey, '=', id as never).first();
   }
 

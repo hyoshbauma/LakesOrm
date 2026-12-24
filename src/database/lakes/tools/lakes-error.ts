@@ -16,11 +16,6 @@ export class LakesError extends Error {
   }
 }
 
-/** @deprecated renamed LakesError; this name stays for existing code (`instanceof LakesOrmError` still works). */
-export const LakesOrmError = LakesError;
-/** @deprecated renamed LakesError. */
-export type LakesOrmError = LakesError;
-
 /** The environment or the setup is wrong: DATABASE_URL, DB_DRIVER, APP_KEY, the project files. */
 export class ConfigurationError extends LakesError {}
 

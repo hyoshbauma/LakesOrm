@@ -45,7 +45,7 @@ test("table file failures reach the command line", async () => {
 
   files.getDatabaseTable = async () => ({ name: "users" });
   files.deleteTableJson = async () => { throw new Error("permission denied"); };
-  await expect(files.deteleTableFiles("users")).rejects.toThrow("permission denied");
+  await expect(files.deleteTableFiles("users")).rejects.toThrow("permission denied");
 });
 
 test("lakes key -g / -g --force / -s reach generateAppKey, and a refused key exits with code 1", async () => {

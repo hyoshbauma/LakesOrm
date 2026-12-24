@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { DB } from "../src/database/lakes/models/table";
 import { QueryBuilder } from "../src/database/lakes/builder/query-builder";
 import { UpsertQueryBuilder } from "../src/database/lakes/builder/query-mutations";
-import { CreateTableBuilder, DeleteTableBuilder } from "../src/database/lakes/builder/query-structure";
+import { CreateTableBuilder, DeleteTableBuilder } from "../src/database/lakes/builder/query-schema";
 import { LakesError } from "../src/database/lakes/tools/lakes-error";
 
 process.env.DB_DRIVER = "pgsql";

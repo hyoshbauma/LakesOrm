@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import { Database } from "../src/database/lakes/tools/database";
-import { setLakesLogger, ConsoleLogger, forgetWarnings } from "../src/database/lakes/tools/lakes-logger";
 
 class Probe extends Database {
   get pool() { return this.lakesOrm.db; }
@@ -27,20 +26,15 @@ test("without DB_DRIVER in .env, the first query says to set it", () => {
   }
 });
 
-test("DB_CONNECTION, the old name of DB_DRIVER, still works and warns once to rename it", () => {
-  forgetWarnings();
-  const warnings: string[] = [];
-  setLakesLogger({ info() {}, warn: (m) => { warnings.push(m); }, error() {} });
+test("DB_CONNECTION, the name of DB_DRIVER up to 0.2.10, is no longer read", () => {
   delete process.env.DB_DRIVER;
   process.env.DB_CONNECTION = "pgsql";
   try {
-    expect(new Probe().driver).toBe("pgsql");
-    expect(new Probe().driver).toBe("pgsql");
-    expect(warnings).toEqual(["LakesORM: DB_CONNECTION is now called DB_DRIVER: rename it in the project's .env (DB_DRIVER=pgsql)"]);
+    expect(new Probe().driver).toBe("");
+    expect(() => new Probe().pool).toThrow("LakesORM: DB_DRIVER is not set");
   } finally {
     delete process.env.DB_CONNECTION;
     process.env.DB_DRIVER = "pgsql";
-    setLakesLogger(new ConsoleLogger());
   }
 });
 

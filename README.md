@@ -8,6 +8,7 @@ LakesORM is a modern Object-Relational Mapper (ORM) built specifically for TypeS
 - [Model queries](#model-queries): [models](#models), [update() and delete()](#update-and-delete-on-model-queries)
 - [Builder queries](#builder-queries): [`build()` and `execute()`](#query-builders-build-and-execute), [`TransactionBuilder`](#transactionbuilder)
 - [DB queries](#db-queries): [`DB.table()`](#queries-without-a-model-dbtable), [`DB.rawQuery()`](#raw-sql-dbrawquery), [`DB.transaction()`](#transactions-dbtransaction), [`DB.beginTransaction()`](#transactions-by-hand-dbbegintransaction)
+- [Aliases](#aliases): [in model queries](#aliases-in-model-queries), [in builder queries](#aliases-in-builder-queries)
 - [Tools](#tools): [encrypted columns](#encrypted-columns), [encrypted ids](#encrypted-ids), [UUIDv4 and UUIDv7](#generating-ids-uuidv4-and-uuidv7)
 
 A PDF with examples for every part is in [docs/lakesorm-examples.pdf](docs/lakesorm-examples.pdf).
@@ -135,7 +136,9 @@ Full variable reference: [.env.example](.env.example)
 
 Bun loads `.env` by itself.
 
-> Upgrading from 0.2.10 or earlier: `DB_CONNECTION` is now called `DB_DRIVER`. The old name still works, with a warning asking you to rename it.
+> Upgrading from 0.2.10 or earlier: `DB_CONNECTION` is now called `DB_DRIVER`, and the old name is no longer read. Rename it in your `.env`.
+
+> Upgrading from 0.3.1 or earlier: the deprecated names were removed. Use `LakesError` instead of `LakesOrmError`, `limit()` instead of `take()`, `DB_DRIVER` instead of `DB_CONNECTION`, `firstWhere(column, value)` instead of `find(column, value)` (`find()` takes only a primary key), and `LakesPool.DEFAULT_SIZE` / `LakesPool.size()` instead of `DEFAULT_CONNECTION_LIMIT` / `ConnectionRegistry.connectionLimit()`.
 
 
 ## Database connection
@@ -239,7 +242,7 @@ const OrmCtl = lakesOrmCtl(lakesCtl);
 
 ```
 
-> **Upgrading from 0.2.12 or earlier:** `LakesCtlFacade` is now `LakesCtlService`, and the old name was removed. In your `src/database/lakes/ctl.ts`, replace `LakesCtlFacade` with `LakesCtlService` (in the import and in the type), or the CLI won't start. `LakesError` was called `LakesOrmError`; that old name still works but is deprecated.
+> **Upgrading from 0.2.12 or earlier:** `LakesCtlFacade` is now `LakesCtlService`, and the old name was removed. In your `src/database/lakes/ctl.ts`, replace `LakesCtlFacade` with `LakesCtlService` (in the import and in the type), or the CLI won't start.
 
 ## Key Commands
 
@@ -856,7 +859,7 @@ await userTable.where('role', 'admin')
   .where('age', '>', 18)
   .whereNull('deletedAt')
   .latest()                                             // ORDER BY created_at DESC
-  .take(10)
+  .limit(10)                                            // LIMIT 10
   .get();
 
 await userTable.where('role', 'admin').first();
@@ -867,7 +870,7 @@ await userTable.where('role', 'admin').exists();
 await userTable.paginate(15, 2);
 await userTable.paginate(15, 2, userTable.where('role', 'admin'));
 
-// limit() / offset() are the same as take() / skip()
+// limit() and offset() for one page by hand
 await userTable.query().orderBy('id').limit(10).offset(20).get();
 // SELECT * FROM users ORDER BY id ASC LIMIT 10 OFFSET 20
 ```
@@ -951,6 +954,8 @@ Join methods, on the model (`orderTable.join(...)`) and on a query that already 
 - Columns both tables have (`id`, `createdAt`, `updatedAt`) are ambiguous on a join: write them with their table (`'orders.id'`, `'users.email'`) in `select`, `where`, `whereIn`, `whereNull`, `orderBy`, `latest`, `oldest` and `pluck`. The column is checked and types the value; the table part is not checked, so a misspelt table only fails in the database.
 - With `SELECT *`, both tables' columns end up in one flat row; where both have a column, the queried table's value is kept.
 - Encrypted columns of the joined table come back encrypted: only the queried table's are decrypted. Use `with()` to load such rows through their own model.
+
+Aliases and aggregates (`'users.email as contact'`, `selectSum()`, `groupBy()`) have their own part: [Aliases](#aliases).
 
 Inserting, updating and deleting. The attributes are typed by the model's interface (`BaseModel<User>`):
 
@@ -1408,7 +1413,7 @@ const removed = await DB.table('sessions').where('expiresAt', '<', new Date()).d
 // DELETE FROM sessions WHERE expires_at < $1   -> the number of rows deleted
 
 // without an interface: any column, rows are Record<string, any>
-const errors = await DB.table('logs').where('level', 'error').latest().take(50).execute();
+const errors = await DB.table('logs').where('level', 'error').latest().limit(50).execute();
 
 // a model can join a table it has no model for
 await orderTable.join(DB.table<User>('users'), 'userId', 'id').select('orders.id', 'users.email').execute();
@@ -1581,6 +1586,196 @@ await DB.commit();                                // COMMIT
 - `DB.commit()`, `DB.rollBack()` and `DB.savePoint()` throw when no transaction is open.
 - Inside a `DB.transaction()` callback, `DB.beginTransaction()` opens a level and `DB.savePoint()` works, but `DB.commit()` cannot end the callback's own transaction (it throws): the callback commits when it returns. A `DB.transaction()` after `DB.beginTransaction()` is a savepoint of it.
 
+# Aliases
+
+Give a selected column another name in the rows, and compute counts, sums and averages under a name.
+
+## Aliases in model queries
+
+```mermaid
+flowchart LR
+  A["<b>Model</b><br/><code>orderTable.select('userId')</code>"]
+  B["<b>Query builder</b><br/><code>.selectSum('total', 'revenue')</code>"]
+  C["<b>SQL & params</b><br/><code>SUM(total) AS revenue</code>"]
+  D["<b>Database</b><br/><code>pg pool</code>"]
+  A --> B --> C --> D
+  D -.->|"rows with the aliases as keys, typed"| A
+  style A fill:#e8f0ff,stroke:#3b6fd4,color:#1f3d7a
+  style B fill:#f1ebfb,stroke:#7b4fc4,color:#4b2a85
+  style C fill:#fff5dc,stroke:#c98a12,color:#7a5208
+  style D fill:#e4f5ec,stroke:#2f9e66,color:#1d6142
+```
+
+An alias is the name a selected column gets in the rows. Write it after the column with `as`: `select('users.email as contact')` sends `users.email AS contact`, and each row has a `contact` key. Write the alias in camelCase: it goes into the SQL in snake_case and comes back in camelCase, like any column.
+
+| You write | SQL | Row |
+|---|---|---|
+| `'users.email as contact'` | `users.email AS contact` | `{ contact: 'john@doe.com' }` |
+| `'createdAt as joinedAt'` | `created_at AS joined_at` | `{ joinedAt: Date }` |
+| `.selectSum('total', 'revenue')` | `SUM(total) AS revenue` | `{ revenue: 250.5 }` (pg sends `'250.50'`) |
+
+Column aliases. On a model, `select()` takes aliases like it takes columns. On a join, an alias keeps two columns with the same name apart, such as both tables' `id`.
+
+```typescript
+// rename a column
+const contacts = await userTable.select('id', 'email as contact').get();
+// SELECT id, email AS contact FROM users
+// rows: [{ id: 1, contact: 'john@doe.com' }]
+
+// on a join: two ids in one row
+const rows = await orderTable.join(userTable, 'userId', 'id')
+  .select('orders.id', 'users.id as buyerId', 'users.email as contact')
+  .get();
+// SELECT orders.id, users.id AS buyer_id, users.email AS contact
+//   FROM orders INNER JOIN users ON orders.user_id = users.id
+// rows: [{ id: 1, buyerId: 7, contact: 'john@doe.com' }]
+
+rows[0].contact;   // string: an alias has the type of the column it reads
+```
+
+Aggregates. `selectCount()`, `selectSum()`, `selectAvg()`, `selectMin()` and `selectMax()` add a column computed over the rows, always under an alias. `groupBy()` computes it for each group instead of the whole table, and `orderBy()` can sort on the alias.
+
+```mermaid
+flowchart LR
+  O["<b>orders</b> WHERE status = 'paid'<br/><code>1 · user 7 · 100.00</code><br/><code>2 · user 9 · 40.00</code><br/><code>3 · user 7 · 120.50</code><br/><code>4 · user 7 · 30.00</code><br/><code>5 · user 9 · 60.00</code>"]
+  G["<b>GROUP BY user_id</b><br/><code>COUNT(*), SUM(total)</code>"]
+  R7["<code>{ userId: 7, orders: 3, revenue: 250.5 }</code>"]
+  R9["<code>{ userId: 9, orders: 2, revenue: 100 }</code>"]
+  O --> G
+  G --> R7
+  G --> R9
+  style O fill:#ffffff,stroke:#94a3b8,color:#1f2933
+  style G fill:#e0f4f8,stroke:#0891b2,color:#0e5a6e
+  style R7 fill:#e4f5ec,stroke:#2f9e66,color:#1d6142
+  style R9 fill:#e4f5ec,stroke:#2f9e66,color:#1d6142
+```
+
+```typescript
+// each user's paid orders: their number, the total and the last one
+const perUser = await orderTable.select('userId')
+  .selectCount('orders')
+  .selectSum('total', 'revenue')
+  .selectMax('createdAt', 'lastOrder')
+  .where('status', 'paid')
+  .groupBy('userId')
+  .orderBy('revenue', 'DESC')
+  .get();
+// SELECT user_id, COUNT(*) AS orders, SUM(total) AS revenue, MAX(created_at) AS last_order
+//   FROM orders WHERE status = $1 GROUP BY user_id ORDER BY revenue DESC
+// params: ['paid']
+// rows: [{ userId: 7, orders: 3, revenue: 250.5, lastOrder: Date }]
+
+// over the whole table: no groupBy(), one row
+const totals = await orderTable.query().selectCount('orders').selectAvg('total', 'averageTotal').first();
+// SELECT COUNT(*) AS orders, AVG(total) AS average_total FROM orders LIMIT 1
+// { orders: 31, averageTotal: 96.8 }
+
+// a grouped query pages by group: count() gives the number of groups
+const byUser = orderTable.select('userId').selectSum('total', 'revenue').groupBy('userId');
+const page = await orderTable.paginate(15, 1, byUser);
+// SELECT COUNT(*) FROM (SELECT 1 FROM orders GROUP BY user_id) AS lakes_groups
+
+// the same on a table without a model
+const levels = await DB.table<{ level: string }>('logs').query()
+  .select('level').selectCount('entries').groupBy('level').get();
+// [{ level: 'error', entries: 12 }, { level: 'info', entries: 340 }]
+```
+
+| Method | SQL | Value in the row |
+|---|---|---|
+| `select('column as alias')` | `column AS alias` | the column's type |
+| `selectCount(alias)`<br>`selectCount(column, alias)` | `COUNT(*) AS alias`<br>`COUNT(column) AS alias` (rows where the column is not null) | `number` |
+| `selectSum(column, alias)` | `SUM(column) AS alias` | `number`, or `null` when no row has a value |
+| `selectAvg(column, alias)` | `AVG(column) AS alias` | `number`, or `null` when no row has a value |
+| `selectMin(column, alias)` | `MIN(column) AS alias` | the column's type, or `null` |
+| `selectMax(column, alias)` | `MAX(column) AS alias` | the column's type, or `null` |
+| `groupBy(...columns)` | `GROUP BY columns` | one row for each group |
+
+- Typed: the rows' type has the aliases: `rows[0].contact` is a `string`, `rows[0].revenue` a `number | null`. A misspelt column, or `orderBy()` on an alias the query doesn't have, is a compile error.
+- Numbers: PostgreSQL sends COUNT, SUM and AVG as text (they can be larger than a JavaScript number); LakesORM turns them into numbers. A sum of `NUMERIC` money beyond about 15 digits loses precision: use `DB.rawQuery()` to keep the text.
+- Grouping: with `groupBy()`, select only the grouped columns and aggregates: PostgreSQL refuses other columns.
+- Checked: the column and the alias are checked at run time too: letters, digits and `_` only. `*` can't have an alias.
+- Encryption: an alias of an encrypted column or id is decrypted like the column. An alias can't be named after an encrypted column, and only `selectCount()` works on an encrypted column: the database only sees its encrypted value.
+
+## Aliases in builder queries
+
+```mermaid
+flowchart LR
+  A["<b>Query builder</b><br/><code>orderTable.selectQuery()...</code>"]
+  B["<b>SQL & params</b><br/><code>build()</code>"]
+  C["<b>Database</b><br/><code>execute()</code>"]
+  A --> B --> C
+  C -.->|"rows with the aliases as keys, typed"| A
+  style A fill:#f1ebfb,stroke:#7b4fc4,color:#4b2a85
+  style B fill:#fff5dc,stroke:#c98a12,color:#7a5208
+  style C fill:#e4f5ec,stroke:#2f9e66,color:#1d6142
+```
+
+The builders of `selectQuery()` and `selectJoinQuery()` take the same aliases and aggregates. Build the query once, look at its SQL with `build()`, and run it with `execute()` (or `get()`) when you need the rows.
+
+```typescript
+const revenue = orderTable.selectQuery()
+  .select('userId')
+  .selectSum('total', 'revenue')
+  .where('status', 'paid')
+  .groupBy('userId');
+
+revenue.build();
+// { sql: 'SELECT user_id, SUM(total) AS revenue FROM orders WHERE status = $1 GROUP BY user_id',
+//   params: ['paid'] }
+
+const rows = await revenue.execute();
+// [{ userId: 7, revenue: 250.5 }, { userId: 9, revenue: 100 }]
+```
+
+Join builders. On `selectJoinQuery()`, aliases keep the columns of both tables apart, and the aggregates can group on a column of the joined table.
+
+```typescript
+const buyers = orderTable.selectJoinQuery()
+  .join(userTable, 'userId', 'id')
+  .select('users.email as contact')
+  .selectCount('orders')
+  .groupBy('users.email');
+
+buyers.build().sql;
+// SELECT users.email AS contact, COUNT(*) AS orders
+//   FROM orders INNER JOIN users ON orders.user_id = users.id GROUP BY users.email
+await buyers.get();   // [{ contact: 'john@doe.com', orders: 3 }]
+```
+
+```mermaid
+flowchart LR
+  Q["<b>Query builder</b><br/><code>.selectSum('total', 'revenue')</code>"]
+  E["<b>execute() / get()</b><br/><code>{ userId: 7, revenue: 250.5 }</code><br/>camelCase keys, numbers, decrypted"]
+  C["<b>build() → c.query(sql, params)</b><br/><code>{ user_id: 7, revenue: '250.50' }</code><br/>the driver's raw rows"]
+  Q --> E
+  Q --> C
+  style Q fill:#f1ebfb,stroke:#7b4fc4,color:#4b2a85
+  style E fill:#e4f5ec,stroke:#2f9e66,color:#1d6142
+  style C fill:#fff7ed,stroke:#d97706,color:#7a4a08
+```
+
+In a TransactionBuilder. `execute()` reads the rows back for you (camelCase keys, numbers, decrypted values). An operation of a `TransactionBuilder` runs SQL with `c.query(sql, params)` instead, so its rows are the driver's: the alias in snake_case, and COUNT, SUM and AVG as text. Turn them into numbers there if you need them.
+
+```typescript
+const tx = new TransactionBuilder();
+await tx.begin();
+
+tx.addOperation(async (c) => {
+  const { sql, params } = revenue.build();
+  const { rows } = await c.query(sql, params);
+  // rows: [{ user_id: 7, revenue: '250.50' }]
+  const total = rows.reduce((sum, row) => sum + Number(row.revenue), 0);
+  await c.query('INSERT INTO reports (revenue) VALUES ($1)', [total]);
+});
+
+await tx.commit();
+```
+
+- Where they work: `selectQuery()`, `selectJoinQuery()`, `query()` and `DB.table()` queries. The eager-loading builder (`selectWithQuery()`) doesn't take aliases.
+- Not available: `HAVING` (a filter on the groups) and expressions such as `price * quantity`: write those with `DB.rawQuery()`.
+- `build()` never runs anything: it gives the SQL with the aliases and the params, so you can log it or test it.
+
 # Tools
 
 Encryption of columns and ids, and the UUID generators.
@@ -1693,7 +1888,7 @@ const user = await userTable.create({ firstName: 'John' });
 
 await orderTable.create({ userId: user.id, total: 200 });
 
-await userTable.find('id', user.id);
+await userTable.find(user.id);
 await orderTable.selectQuery().whereIn('userId', [user.id]).execute();
 await userTable.selectWithQuery().withOnly(userTable.Orders()).selectAll().execute();
 ```
@@ -1789,7 +1984,7 @@ LakesORM: migration 3_create_orders failed and was rolled back: ...
 
 ## Logging
 
-LakesORM writes a few messages: what the CLI and migrations are doing, what `tx.build()` prints, and warnings such as "DB_CONNECTION is now called DB_DRIVER". They go to the console by default. Send them to your own logger, or turn them off:
+LakesORM writes a few messages: what the CLI and migrations are doing, what `tx.build()` prints, and warnings such as "values encrypted with the previous APP_KEY can no longer be read". They go to the console by default. Send them to your own logger, or turn them off:
 
 ```ts
 import { setLakesLogger, type LakesLogger } from '@blm/lakesorm';

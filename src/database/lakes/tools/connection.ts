@@ -19,9 +19,6 @@ export const transactions = new AsyncLocalStorage<TransactionContext>();
  */
 export const transactionOperations = new AsyncLocalStorage<true>();
 
-/** @deprecated use LakesPool.DEFAULT_SIZE. */
-export const DEFAULT_CONNECTION_LIMIT = LakesPool.DEFAULT_SIZE;
-
 /** One LakesPool per connection string, shared by every connection that uses it. */
 export class ConnectionRegistry {
   private readonly pools = new Map<string | undefined, LakesPool>();
@@ -38,11 +35,6 @@ export class ConnectionRegistry {
     }
 
     return pool;
-  }
-
-  /** @deprecated use LakesPool.size(). */
-  static connectionLimit(): number {
-    return LakesPool.size();
   }
 
   /** The pool registered for `connectionString`, if any (none is opened). */

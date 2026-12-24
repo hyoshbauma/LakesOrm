@@ -196,7 +196,7 @@ test("a failure to take a client from the pool is a ConnectionError", async () =
 
 // --- errors the ORM raises itself -------------------------------------------------------------
 
-test("the ORM's own errors are LakesOrmErrors", async () => {
+test("the ORM's own errors are LakesErrors", async () => {
   expect(() => DB.table<User>("users").deleteQuery().build()).toThrow(LakesError);
   expect(() => new LakesCrypto(Buffer.alloc(32, 1)).decrypt("not encrypted")).toThrow(LakesError);
   await expect(DB.commit()).rejects.toBeInstanceOf(LakesError);
@@ -232,14 +232,12 @@ test("the CLI prints a LakesORM error as its message, with the SQL and the cause
   expect(describeFailure(unexpected)).toContain("TypeError: x is undefined");
 });
 
-test("the old name LakesOrmError still works", async () => {
-  const lakes = await import("../index");
-  const error = new lakes.QueryError("query failed");
-
-  // existing `catch (e) { if (e instanceof LakesOrmError) ... }` keeps matching
-  expect(error).toBeInstanceOf(lakes.LakesOrmError);
-  expect(error).toBeInstanceOf(lakes.LakesError);
-  expect(lakes.LakesOrmError).toBe(lakes.LakesError);
+test("the deprecated names are gone: LakesOrmError, LakesCtlFacade, take()", async () => {
+  const lakes: Record<string, unknown> = await import("../index");
+  expect(new (lakes.QueryError as typeof QueryError)("query failed")).toBeInstanceOf(LakesError);
+  expect(lakes.LakesOrmError).toBeUndefined();
+  expect(lakes.LakesCtlFacade).toBeUndefined();
+  expect("take" in DB.table<User>("users").query()).toBe(false);
 
   // LakesCtlFacade was removed: getLakesCtlOf() gives a LakesCtlService
   expect(new lakes.LakesServiceProvider().getLakesCtlOf()).toBeInstanceOf(lakes.LakesCtlService);
