@@ -1,9 +1,12 @@
 import { expect, test } from "bun:test";
-import { Database } from "../src/database/lakes/tools/database";
+import { LakesPool } from "../src/database/lakes/tools/lakes-pool";
 
-class Probe extends Database {
-  get pool() { return this.lakesOrm.db; }
-  get transactionPool() { return this.sharedPool(); }
+// a builder's connection: where its queries run, and the pool a transaction takes its client from
+class Probe {
+  private readonly connection = LakesPool.connection();
+  get driver() { return this.connection.driver; }
+  get pool() { return this.connection.lakesOrm.db; }
+  get transactionPool() { return this.connection.sharedPool(); }
 }
 
 test("every builder uses the same pool", () => {

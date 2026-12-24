@@ -12,3 +12,9 @@ export interface EncryptedColumns {
   /** Ids encrypted deterministically: equal ids give equal ciphertexts, so they can still be compared and joined. */
   ids: string[];
 }
+
+/** What a LakesHydrator reads of its table on every use: the encrypted columns, and the table's name. */
+export interface TableSettings extends EncryptedColumns {
+  /** The table's name (snake_case), so a column can be written with it in front: users.id. */
+  table?: string;
+}

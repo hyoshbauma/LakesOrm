@@ -4,8 +4,8 @@ import { RowMapper } from "../src/database/lakes/hydrator/row-mapper";
 import { LakesHydrator } from "../src/database/lakes/hydrator/lakes-hydrator";
 import { LakesCrypto } from "../src/database/lakes/tools/lakes-crypto";
 import { LakesNamingStrategy } from "../src/database/lakes/tools/lakes-naming";
-import { Database } from "../src/database/lakes/tools/database";
 import { TransactionBuilder } from "../src/database/lakes/builder/query-transaction";
+import { QueryBuilder } from "../src/database/lakes/builder/query-builder";
 import { DB } from "../src/database/lakes/models/table";
 import { ConsoleLogger, lakesLogger, setLakesLogger } from "../src/database/lakes/tools/lakes-logger";
 import type { LakesLogger } from "../src/database/lakes/interfaces/logger";
@@ -150,7 +150,7 @@ test("a LakesPool connection sends queries on the pool of DATABASE_URL", async (
 });
 
 test("the driver comes from .env and can be read, not replaced; no key is exposed", () => {
-  const builder = new Database();
+  const builder = new QueryBuilder("users");
   expect(builder.driver).toBe("pgsql");
   expect((builder as any).appKey).toBeUndefined();
   expect(() => { (builder as any).driver = "mysql"; }).toThrow();

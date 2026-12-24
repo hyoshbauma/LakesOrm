@@ -5,6 +5,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { TransactionContext } from '../interfaces/transaction';
 import type { BuiltQuery } from '../interfaces/structure';
 import type { LakesOrm } from '../interfaces/driver';
+import type { TableSettings } from '../interfaces/encryption';
+import { LakesHydrator } from '../hydrator/lakes-hydrator';
 import type { LakesPoolSettings, LakesPoolStats, LakesPoolWaitTime } from '../interfaces/pool';
 
 /**
@@ -68,10 +70,12 @@ export class LakesPool {
    * @param pool The pg pool, made by LakesPool.open(); a fake one in tests. Without it, a connection
    *   to the shared pool of DATABASE_URL.
    * @param settings How it was made (undefined for a pool made elsewhere).
+   * @param hydrator The names, rows and encryption of the table the connection works on.
    */
   constructor(
     private readonly pool?: PgPool,
     readonly settings?: LakesPoolSettings,
+    readonly hydrator: LakesHydrator = new LakesHydrator(),
   ) {
     this.driver = settings?.driver ?? LakesPool.driver();
     this.connectionString = settings?.connectionString ?? process.env.DATABASE_URL;
@@ -84,6 +88,16 @@ export class LakesPool {
 
   /** The error of a missing DB_DRIVER. */
   static readonly MISSING_DRIVER = "LakesORM: DB_DRIVER is not set. Add it to the project's .env: DB_DRIVER=pgsql";
+
+  /**
+   * A database connection for one table: its queries go to the shared pool of DATABASE_URL (or the open
+   * transaction), and its hydrator reads `table` (the encrypted columns and ids, the name) on every use.
+   *
+   *   protected readonly connection = LakesPool.connection(() => ({ values: this.encryptedColumns, ids: this.encryptedIds, table: this.tableName }));
+   */
+  static connection(table?: () => TableSettings): LakesPool {
+    return new LakesPool(undefined, undefined, new LakesHydrator(table));
+  }
 
   /** The pool of `connectionString`: opened on first use (with the settings of `driver`), and again after it was ended. */
   static pool(connectionString?: string, driver: string = 'pgsql'): LakesPool {

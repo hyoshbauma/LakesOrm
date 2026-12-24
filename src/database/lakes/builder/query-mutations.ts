@@ -5,7 +5,9 @@
 import type { BuiltQuery } from "../interfaces/structure";
 import type { ColumnNames, ValueOperator, Writable, WritableKeys } from "../types/type-db";
 import type { UpdateValues } from "./column-ref";
-import { Database } from "../tools/database";
+import { LakesPool } from "../tools/lakes-pool";
+import type { LakesHydrator } from "../hydrator/lakes-hydrator";
+import type { LakesOrm } from "../interfaces/driver";
 import { QueryBuilder } from "./query-builder";
 import { LakesError } from "../tools/lakes-error";
 import type { SelectSource } from '../interfaces/structure';
@@ -35,14 +37,42 @@ function rowValues(rows: Record<string, unknown>[]): { columns: string[]; values
 
 
 /** INSERT one row and return it: `userTable.createQuery().values({ ... }).execute()`. */
-export class CreateBuilder<T extends object> extends Database {
+export class CreateBuilder<T extends object> {
   private tableName: string;
   private data: Record<string, unknown> = {};
 
+  // the table's settings, read by the hydrator on every use: the encrypted columns and ids (snake_case),
+  // and whether an update sets updated_at = NOW()
+  protected encryptedColumns: string[] = [];
+  protected encryptedIds: string[] = [];
+  protected touchesUpdatedAt: boolean = true;
+
+  /** Where queries run (the pool, or the open transaction), with the hydrator of this table. */
+  protected readonly connection = LakesPool.connection(() => ({ values: this.encryptedColumns, ids: this.encryptedIds, table: this.tableName }));
+
+  /** Names, rows, encryption and the checks of what goes into the SQL. */
+  protected get hydrator(): LakesHydrator { return this.connection.hydrator; }
+
+  /** The driver and where queries run (tests replace it with a fake). */
+  protected get lakesOrm(): LakesOrm { return this.connection.lakesOrm; }
+  protected set lakesOrm(lakesOrm: LakesOrm) { this.connection.lakesOrm = lakesOrm; }
+
+  /** DB_DRIVER from .env when the builder was made. */
+  get driver(): string { return this.connection.driver; }
+
+  withTimestamps(on: boolean): this {
+    this.touchesUpdatedAt = on;
+    return this;
+  }
+
+  withEncryptedIds(columns: string[]): this {
+    this.encryptedIds = columns.map((column) => this.hydrator.camelToSnakeCase(column));
+    return this;
+  }
+
   constructor(table: string, encryptedColumns: string[]) {
-    super();
-    this.tableName = this.sqlName(table, 'table');
-    this.encryptedColumns = encryptedColumns.map(column => this.camelToSnakeCase(column));
+    this.tableName = this.hydrator.sqlName(table, 'table');
+    this.encryptedColumns = encryptedColumns.map(column => this.hydrator.camelToSnakeCase(column));
   }
 
   /** One column's value. */
@@ -59,10 +89,10 @@ export class CreateBuilder<T extends object> extends Database {
 
   build(): BuiltQuery {
     // the database cannot generate an encrypted id: it is generated here, once, so build() is repeatable
-    if (this.encryptedIds.includes('id') && this.data.id == null) this.data.id = this.newId();
+    if (this.encryptedIds.includes('id') && this.data.id == null) this.data.id = this.hydrator.newId();
 
     // encrypted columns and ids are encrypted here, like in every other write
-    const row: Record<string, unknown> = this.convertKeysToSnakeCase(definedOnly(this.data));
+    const row: Record<string, unknown> = this.hydrator.convertKeysToSnakeCase(definedOnly(this.data));
     const columns = Object.keys(row);
 
     if (columns.length === 0) {
@@ -79,22 +109,50 @@ export class CreateBuilder<T extends object> extends Database {
 
   /** Runs the INSERT: the new row, or null. */
   async execute(): Promise<T | null> {
-    const row = await this.executeOne<Record<string, unknown>>(this.build());
+    const row = await this.connection.firstRow<Record<string, unknown>>(this.build());
 
-    return row == null ? null : this.camelizeKeys(row) as T;
+    return row == null ? null : this.hydrator.hydrate(row) as T;
   }
 }
 
 
 /** INSERT several rows in one statement and return them: `orderTable.insertQuery().values([...]).execute()`. */
-export class InsertBuilder<T extends object> extends Database {
+export class InsertBuilder<T extends object> {
   private tableName: string;
   private rows: T[] = [];
 
+  // the table's settings, read by the hydrator on every use: the encrypted columns and ids (snake_case),
+  // and whether an update sets updated_at = NOW()
+  protected encryptedColumns: string[] = [];
+  protected encryptedIds: string[] = [];
+  protected touchesUpdatedAt: boolean = true;
+
+  /** Where queries run (the pool, or the open transaction), with the hydrator of this table. */
+  protected readonly connection = LakesPool.connection(() => ({ values: this.encryptedColumns, ids: this.encryptedIds, table: this.tableName }));
+
+  /** Names, rows, encryption and the checks of what goes into the SQL. */
+  protected get hydrator(): LakesHydrator { return this.connection.hydrator; }
+
+  /** The driver and where queries run (tests replace it with a fake). */
+  protected get lakesOrm(): LakesOrm { return this.connection.lakesOrm; }
+  protected set lakesOrm(lakesOrm: LakesOrm) { this.connection.lakesOrm = lakesOrm; }
+
+  /** DB_DRIVER from .env when the builder was made. */
+  get driver(): string { return this.connection.driver; }
+
+  withTimestamps(on: boolean): this {
+    this.touchesUpdatedAt = on;
+    return this;
+  }
+
+  withEncryptedIds(columns: string[]): this {
+    this.encryptedIds = columns.map((column) => this.hydrator.camelToSnakeCase(column));
+    return this;
+  }
+
   constructor(table: string, encryptedColumns: string[]) {
-    super();
-    this.tableName = this.sqlName(table, 'table');
-    this.encryptedColumns = encryptedColumns.map(column => this.camelToSnakeCase(column));
+    this.tableName = this.hydrator.sqlName(table, 'table');
+    this.encryptedColumns = encryptedColumns.map(column => this.hydrator.camelToSnakeCase(column));
   }
 
   /** The rows to insert. */
@@ -109,9 +167,9 @@ export class InsertBuilder<T extends object> extends Database {
     }
 
     // encrypted ids are generated once, so build() is repeatable
-    this.rows = this.withIds(this.rows);
+    this.rows = this.hydrator.withIds(this.rows);
 
-    const rows = this.rows.map(row => this.convertKeysToSnakeCase(definedOnly(row)) as Record<string, unknown>);
+    const rows = this.rows.map(row => this.hydrator.convertKeysToSnakeCase(definedOnly(row)) as Record<string, unknown>);
     const { columns, values, params } = rowValues(rows);
 
     return {
@@ -122,9 +180,9 @@ export class InsertBuilder<T extends object> extends Database {
 
   /** Runs the INSERT: the new rows. */
   async execute(): Promise<T[]> {
-    const rows = await this.runQuery<Record<string, unknown>>(this.build());
+    const rows = await this.connection.rows<Record<string, unknown>>(this.build());
 
-    return this.camelizeKeys(rows) as T[];
+    return this.hydrator.hydrate(rows) as T[];
   }
 }
 
@@ -134,16 +192,44 @@ export class InsertBuilder<T extends object> extends Database {
  * constraint) updates the doUpdateSet() columns of the existing row instead.
  * Without doUpdateSet(), every inserted column but id is updated.
  */
-export class UpsertQueryBuilder<T extends object> extends Database {
+export class UpsertQueryBuilder<T extends object> {
   private tableName: string;
   private rows: T[] = [];
   private conflictColumns: string[] = [];
   private updateColumns: string[] = [];
 
+  // the table's settings, read by the hydrator on every use: the encrypted columns and ids (snake_case),
+  // and whether an update sets updated_at = NOW()
+  protected encryptedColumns: string[] = [];
+  protected encryptedIds: string[] = [];
+  protected touchesUpdatedAt: boolean = true;
+
+  /** Where queries run (the pool, or the open transaction), with the hydrator of this table. */
+  protected readonly connection = LakesPool.connection(() => ({ values: this.encryptedColumns, ids: this.encryptedIds, table: this.tableName }));
+
+  /** Names, rows, encryption and the checks of what goes into the SQL. */
+  protected get hydrator(): LakesHydrator { return this.connection.hydrator; }
+
+  /** The driver and where queries run (tests replace it with a fake). */
+  protected get lakesOrm(): LakesOrm { return this.connection.lakesOrm; }
+  protected set lakesOrm(lakesOrm: LakesOrm) { this.connection.lakesOrm = lakesOrm; }
+
+  /** DB_DRIVER from .env when the builder was made. */
+  get driver(): string { return this.connection.driver; }
+
+  withTimestamps(on: boolean): this {
+    this.touchesUpdatedAt = on;
+    return this;
+  }
+
+  withEncryptedIds(columns: string[]): this {
+    this.encryptedIds = columns.map((column) => this.hydrator.camelToSnakeCase(column));
+    return this;
+  }
+
   constructor(table: string, encryptedColumns: string[]) {
-    super();
-    this.tableName = this.sqlName(table, 'table');
-    this.encryptedColumns = encryptedColumns.map(column => this.camelToSnakeCase(column));
+    this.tableName = this.hydrator.sqlName(table, 'table');
+    this.encryptedColumns = encryptedColumns.map(column => this.hydrator.camelToSnakeCase(column));
   }
 
   /** The rows to insert. Give every row the same columns: on a conflict, a column a row leaves out is updated to its DEFAULT. */
@@ -154,13 +240,13 @@ export class UpsertQueryBuilder<T extends object> extends Database {
 
   /** The columns of the unique constraint a conflict is detected on. */
   conflictOn(...columns: ColumnNames<T>[]): this {
-    this.conflictColumns = columns.map(column => this.sqlName(column));
+    this.conflictColumns = columns.map(column => this.hydrator.sqlName(column));
     return this;
   }
 
   /** The columns a conflicting row takes from the new one. */
   doUpdateSet(...columns: ColumnNames<T>[]): this {
-    this.updateColumns = columns.map(column => this.sqlName(column));
+    this.updateColumns = columns.map(column => this.hydrator.sqlName(column));
     return this;
   }
 
@@ -172,9 +258,9 @@ export class UpsertQueryBuilder<T extends object> extends Database {
       throw new LakesError("LakesORM: upsertQuery() needs the conflictOn() columns");
     }
 
-    this.rows = this.withIds(this.rows);
+    this.rows = this.hydrator.withIds(this.rows);
 
-    const rows = this.rows.map(row => this.convertKeysToSnakeCase(definedOnly(row)) as Record<string, unknown>);
+    const rows = this.rows.map(row => this.hydrator.convertKeysToSnakeCase(definedOnly(row)) as Record<string, unknown>);
     const { columns, values, params } = rowValues(rows);
 
     // the existing row keeps its id; updated_at is set to NOW() once, when the model keeps it
@@ -195,9 +281,9 @@ export class UpsertQueryBuilder<T extends object> extends Database {
 
   /** Runs the upsert: the inserted and updated rows. */
   async execute(): Promise<T[]> {
-    const rows = await this.runQuery<Record<string, unknown>>(this.build());
+    const rows = await this.connection.rows<Record<string, unknown>>(this.build());
 
-    return this.camelizeKeys(rows) as T[];
+    return this.hydrator.hydrate(rows) as T[];
   }
 }
 
@@ -208,28 +294,48 @@ export class UpsertQueryBuilder<T extends object> extends Database {
  * Without any of them the statement would touch every row, so build() refuses
  * unless all() says that is meant.
  */
-abstract class FilteredWrite<T extends object> extends Database {
+abstract class FilteredWrite<T extends object> {
   protected tableName: string;
   protected readonly query: QueryBuilder<T>;
   private filtered = false;
   private everyRow = false;
 
+  // the table's settings, read by the hydrator on every use: the encrypted columns and ids (snake_case),
+  // and whether an update sets updated_at = NOW()
+  protected encryptedColumns: string[] = [];
+  protected encryptedIds: string[] = [];
+  protected touchesUpdatedAt: boolean = true;
+
+  /** Where queries run (the pool, or the open transaction), with the hydrator of this table. */
+  protected readonly connection = LakesPool.connection(() => ({ values: this.encryptedColumns, ids: this.encryptedIds, table: this.tableName }));
+
+  /** Names, rows, encryption and the checks of what goes into the SQL. */
+  protected get hydrator(): LakesHydrator { return this.connection.hydrator; }
+
+  /** The driver and where queries run (tests replace it with a fake). */
+  protected get lakesOrm(): LakesOrm { return this.connection.lakesOrm; }
+  protected set lakesOrm(lakesOrm: LakesOrm) { this.connection.lakesOrm = lakesOrm; }
+
+  /** DB_DRIVER from .env when the builder was made. */
+  get driver(): string { return this.connection.driver; }
+
   constructor(table: string, encryptedColumns: string[], private readonly statement: 'updateQuery' | 'deleteQuery') {
-    super();
-    this.tableName = this.sqlName(table, 'table');
-    this.encryptedColumns = encryptedColumns.map(column => this.camelToSnakeCase(column));
+    this.tableName = this.hydrator.sqlName(table, 'table');
+    this.encryptedColumns = encryptedColumns.map(column => this.hydrator.camelToSnakeCase(column));
     this.query = new QueryBuilder<T>(table, encryptedColumns);
   }
 
   // the query that keeps the conditions encrypts ids and sets updated_at the same way
-  override withEncryptedIds(columns: string[]): this {
+  withEncryptedIds(columns: string[]): this {
     this.query.withEncryptedIds(columns);
-    return super.withEncryptedIds(columns);
+    this.encryptedIds = columns.map((column) => this.hydrator.camelToSnakeCase(column));
+    return this;
   }
 
-  override withTimestamps(on: boolean): this {
+  withTimestamps(on: boolean): this {
     this.query.withTimestamps(on);
-    return super.withTimestamps(on);
+    this.touchesUpdatedAt = on;
+    return this;
   }
 
   /** where('status', 'paid') means where('status', '=', 'paid'). */
@@ -298,9 +404,9 @@ export class UpdateBuilder<T extends object> extends FilteredWrite<T> {
 
   /** Runs the UPDATE: the updated rows. */
   async execute(): Promise<T[]> {
-    const rows = await this.runQuery<Record<string, unknown>>(this.build());
+    const rows = await this.connection.rows<Record<string, unknown>>(this.build());
 
-    return this.camelizeKeys(rows) as T[];
+    return this.hydrator.hydrate(rows) as T[];
   }
 }
 
@@ -320,7 +426,7 @@ export class DeleteQueryBuilder<T extends object> extends FilteredWrite<T> {
   /** Runs the DELETE: the number of rows deleted. */
   async execute(): Promise<number> {
     const query = this.build();
-    const result = await this.sendQuery(query.sql, query.params) as { rowCount?: number | null };
+    const result = await this.connection.sendQuery(query.sql, query.params) as { rowCount?: number | null };
 
     return result.rowCount ?? 0;
   }
@@ -341,16 +447,44 @@ export class DeleteQueryBuilder<T extends object> extends FilteredWrite<T> {
  * The model's insertUsing() runs this, and also checks at compile time that the
  * selected columns have the types of the columns they go into.
  */
-export class InsertUsingBuilder<T extends object> extends Database {
+export class InsertUsingBuilder<T extends object> {
   private tableName: string;
   private targetColumns: string[] = [];
   private source?: SelectSource;
   private constants: Record<string, unknown> = {};
 
+  // the table's settings, read by the hydrator on every use: the encrypted columns and ids (snake_case),
+  // and whether an update sets updated_at = NOW()
+  protected encryptedColumns: string[] = [];
+  protected encryptedIds: string[] = [];
+  protected touchesUpdatedAt: boolean = true;
+
+  /** Where queries run (the pool, or the open transaction), with the hydrator of this table. */
+  protected readonly connection = LakesPool.connection(() => ({ values: this.encryptedColumns, ids: this.encryptedIds, table: this.tableName }));
+
+  /** Names, rows, encryption and the checks of what goes into the SQL. */
+  protected get hydrator(): LakesHydrator { return this.connection.hydrator; }
+
+  /** The driver and where queries run (tests replace it with a fake). */
+  protected get lakesOrm(): LakesOrm { return this.connection.lakesOrm; }
+  protected set lakesOrm(lakesOrm: LakesOrm) { this.connection.lakesOrm = lakesOrm; }
+
+  /** DB_DRIVER from .env when the builder was made. */
+  get driver(): string { return this.connection.driver; }
+
+  withTimestamps(on: boolean): this {
+    this.touchesUpdatedAt = on;
+    return this;
+  }
+
+  withEncryptedIds(columns: string[]): this {
+    this.encryptedIds = columns.map((column) => this.hydrator.camelToSnakeCase(column));
+    return this;
+  }
+
   constructor(table: string, encryptedColumns: string[]) {
-    super();
-    this.tableName = this.sqlName(table, 'table');
-    this.encryptedColumns = encryptedColumns.map(column => this.camelToSnakeCase(column));
+    this.tableName = this.hydrator.sqlName(table, 'table');
+    this.encryptedColumns = encryptedColumns.map(column => this.hydrator.camelToSnakeCase(column));
   }
 
   /** The columns the selected values go into, in the order of the SELECT. */
@@ -383,8 +517,8 @@ export class InsertUsingBuilder<T extends object> extends Database {
     const params = [...source.params];
 
     // constants are encrypted as in any other write; undefined ones are left out
-    const constants = Object.entries(this.convertKeysToSnakeCase(definedOnly(this.constants)));
-    const target = [...this.targetColumns.map(column => this.sqlName(column)), ...constants.map(([column]) => column)];
+    const constants = Object.entries(this.hydrator.convertKeysToSnakeCase(definedOnly(this.constants)));
+    const target = [...this.targetColumns.map(column => this.hydrator.sqlName(column)), ...constants.map(([column]) => column)];
 
     // the source query keeps its own placeholders ($1..); the constants come after them
     let select = source.sql;
@@ -401,8 +535,8 @@ export class InsertUsingBuilder<T extends object> extends Database {
 
   /** Runs the INSERT ... SELECT: the inserted rows. */
   async execute(): Promise<T[]> {
-    const rows = await this.runQuery<Record<string, unknown>>(this.build());
+    const rows = await this.connection.rows<Record<string, unknown>>(this.build());
 
-    return this.camelizeKeys(rows) as T[];
+    return this.hydrator.hydrate(rows) as T[];
   }
 }
