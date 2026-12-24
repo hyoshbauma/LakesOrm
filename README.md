@@ -173,6 +173,126 @@ Without `DATABASE_URL` or `DB_DRIVER`, both throw a `ConfigurationError`.
 - A query builder's `execute()`, a model query, `DB.rawQuery()` and `DB.table()` each borrow a connection for one query; a transaction (`DB.transaction()`, `DB.beginTransaction()`, `TransactionBuilder`, a migration) keeps one for all its queries.
 - The CLI closes the pool when a command finishes, and exits with code 1 when a command fails.
 
+### The shared pool
+
+Every query of an application goes through one connection pool per `DATABASE_URL`: the shared pool. `LakesPool` creates it once and keeps it; models, query builders, `DB.table()`, `DB.rawQuery()` and transactions all use it, and none of them is ever given a pool or creates one.
+
+#### How the shared pool is created
+
+Importing a model, or creating a model or a builder, opens nothing. The pool is created by the first query:
+
+1. The query asks its `LakesPool` connection where to run. Outside a transaction, the answer is `LakesPool.pool(DATABASE_URL)`.
+2. `LakesPool` looks for the pool of that `DATABASE_URL`. The first time there is none, so `LakesPool.open()` creates it:
+   - it checks `DATABASE_URL` (a URL that can't be parsed is a `ConfigurationError`);
+   - it reads `CONNECTION_LIMIT` (the most connections open at once, 10 by default) and `CONNECTION_WAIT_TIME` (how long a query waits for a connection);
+   - it creates the pg pool with those settings: idle connections stay open, with TCP keep-alive, and they don't keep the process running once its work is done.
+3. The pool is kept, by its `DATABASE_URL`. Every later query finds it there and uses the same pool.
+
+The pool opens its connections as queries need them, up to `CONNECTION_LIMIT`, and keeps them open for the next queries. `DB.disconnect()` ends the pool; the next query creates a new one the same way.
+
+```mermaid
+flowchart LR
+  Q["<b>First query</b><br/><code>model, builder, DB.rawQuery()</code>"]
+  L["<b>LakesPool.pool()</b><br/><code>DATABASE_URL</code>"]
+  K{"Pool already<br/>open?"}
+  O["<b>LakesPool.open()</b><br/><code>CONNECTION_LIMIT, CONNECTION_WAIT_TIME</code>"]
+  R["<b>Kept by its URL</b><br/><code>for every later query</code>"]
+  P["<b>Shared pool</b><br/><code>up to CONNECTION_LIMIT connections</code>"]
+  Q --> L --> K
+  K -->|yes| P
+  K -->|"no: first query, or after DB.disconnect()"| O --> R --> P
+  style Q fill:#e8f0ff,stroke:#3b6fd4,color:#1f3d7a
+  style L fill:#eef1f5,stroke:#5b6b7c,color:#36434f
+  style K fill:#fff5dc,stroke:#c98a12,color:#7a5208
+  style O fill:#eef1f5,stroke:#5b6b7c,color:#36434f
+  style R fill:#eef1f5,stroke:#5b6b7c,color:#36434f
+  style P fill:#e4f5ec,stroke:#2f9e66,color:#1d6142
+```
+
+#### Models
+
+A model query (`userTable.where(...)`, `userTable.create(...)`, `DB.table('logs')...`) makes a query builder, which sends the SQL on the shared pool. The pool lends the query one open connection and takes it back as soon as the query is done, ready for the next one. The rows come back with camelCase keys, encrypted columns decrypted.
+
+```mermaid
+flowchart LR
+  A["<b>Model</b><br/><code>userTable.where(...).get()</code>"]
+  B["<b>Query builder</b><br/><code>its LakesPool connection</code>"]
+  C["<b>Shared pool</b><br/><code>lends one connection</code>"]
+  D["<b>PostgreSQL</b><br/><code>one query</code>"]
+  A --> B --> C --> D
+  D -.->|"connection given back; rows camelCase, decrypted"| A
+  style A fill:#e8f0ff,stroke:#3b6fd4,color:#1f3d7a
+  style B fill:#f1ebfb,stroke:#7b4fc4,color:#4b2a85
+  style C fill:#eef1f5,stroke:#5b6b7c,color:#36434f
+  style D fill:#e4f5ec,stroke:#2f9e66,color:#1d6142
+```
+
+#### Query builders
+
+A builder made with `createQuery()`, `selectQuery()`, `updateQuery()`... uses the pool only when it runs. `build()` gives the SQL and its params without touching the pool; `execute()` (or `get()` / `first()`) sends them on the shared pool, on one borrowed connection, like a model query.
+
+```mermaid
+flowchart LR
+  A["<b>Query builder</b><br/><code>createQuery().values(...)</code>"]
+  B["<b>SQL & params</b><br/><code>build(): no connection</code>"]
+  C["<b>Shared pool</b><br/><code>execute(): lends one connection</code>"]
+  D["<b>PostgreSQL</b><br/><code>one query</code>"]
+  A --> B --> C --> D
+  D -.->|"connection given back; typed rows"| A
+  style A fill:#f1ebfb,stroke:#7b4fc4,color:#4b2a85
+  style B fill:#fff5dc,stroke:#c98a12,color:#7a5208
+  style C fill:#eef1f5,stroke:#5b6b7c,color:#36434f
+  style D fill:#e4f5ec,stroke:#2f9e66,color:#1d6142
+```
+
+#### Raw queries
+
+`DB.rawQuery(sql, params)` sends the SQL and its params on the shared pool, on one borrowed connection, exactly like a builder. The rows get camelCase keys; nothing is decrypted, since raw SQL has no model to say which columns are encrypted.
+
+```mermaid
+flowchart LR
+  A["<b>DB.rawQuery()</b><br/><code>sql, params</code>"]
+  B["<b>RawQueryBuilder</b><br/><code>its LakesPool connection</code>"]
+  C["<b>Shared pool</b><br/><code>lends one connection</code>"]
+  D["<b>PostgreSQL</b><br/><code>one query</code>"]
+  A --> B --> C --> D
+  D -.->|"connection given back; rows camelCase, not decrypted"| A
+  style A fill:#fff5dc,stroke:#c98a12,color:#7a5208
+  style B fill:#f1ebfb,stroke:#7b4fc4,color:#4b2a85
+  style C fill:#eef1f5,stroke:#5b6b7c,color:#36434f
+  style D fill:#e4f5ec,stroke:#2f9e66,color:#1d6142
+```
+
+#### Transactions
+
+A transaction can't borrow a connection query by query: `BEGIN`, its queries and `COMMIT` must all run on the same connection. So it takes one connection from the shared pool and keeps it until it ends:
+
+1. `DB.transaction()` (or `DB.beginTransaction()`) takes one connection from the shared pool and sends `BEGIN` on it.
+2. Every query made inside it (models, builders, `DB.table()`, `DB.rawQuery()`), however deep the calls go, runs on that connection instead of the pool. A nested `DB.transaction()` is a savepoint on the same connection.
+3. `COMMIT` when the work succeeds, `ROLLBACK` when it throws.
+4. The connection goes back to the shared pool, open, for the next query. If `COMMIT` or `ROLLBACK` itself failed, the connection may still be inside the transaction, so it is closed instead.
+
+Meanwhile, queries made outside the transaction keep using the other connections of the pool. `TransactionBuilder` and each migration work the same way: they take their own connection from the shared pool for `BEGIN ... COMMIT` and give it back at the end.
+
+```mermaid
+sequenceDiagram
+  participant Code as Your code
+  participant Pool as Shared pool
+  participant Tx as Transaction connection
+  participant PG as PostgreSQL
+  Code->>Pool: DB.transaction(work)
+  Pool->>Tx: lends one connection, kept until the end
+  Tx->>PG: BEGIN
+  Code->>Tx: userTable.create(...) inside work
+  Tx->>PG: INSERT ...
+  Code->>Tx: DB.rawQuery(...) inside work
+  Tx->>PG: UPDATE ...
+  Tx->>PG: COMMIT (ROLLBACK if work throws)
+  Tx->>Pool: connection given back, open
+  Pool-->>Code: what work returns
+  Note over Code,Pool: a query made outside the transaction meanwhile borrows another connection of the pool
+```
+
 
 ## Folders and Files Command Setup
 
