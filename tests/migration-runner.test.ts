@@ -168,7 +168,7 @@ test("two migrations with the same name are refused", async () => {
 
 // a migration whose up() and down() use the schema builders and DB.rawQuery(), as generated migrations do
 const builderMigration = (name: string, failOn?: string) => `
-import { CreateTableBuilder } from ${JSON.stringify(join(import.meta.dir, "../src/database/lakes/builder/query-structure"))};
+import { CreateTableBuilder } from ${JSON.stringify(join(import.meta.dir, "../src/database/lakes/builder/query-schema"))};
 import { DB } from ${JSON.stringify(join(import.meta.dir, "../src/database/lakes/models/table"))};
 export class Migration {
   name = '${name}';

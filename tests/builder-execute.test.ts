@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import {
   CreateBuilder, DeleteQueryBuilder, InsertBuilder, InsertUsingBuilder, UpdateBuilder, UpsertQueryBuilder,
 } from "../src/database/lakes/builder/query-mutations";
-import { AlterTableBuilder, CreateTableBuilder, DeleteTableBuilder } from "../src/database/lakes/builder/query-structure";
+import { AlterTableBuilder, CreateTableBuilder, DeleteTableBuilder } from "../src/database/lakes/builder/query-schema";
 import { QueryBuilder } from "../src/database/lakes/builder/query-builder";
 import { QueryWithBuilder } from "../src/database/lakes/builder/query-relationship";
 
