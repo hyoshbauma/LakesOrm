@@ -126,15 +126,15 @@ export type ColumnType<T, K extends keyof T> = T[K];
 
 
 // Relationship
-export type RelationshipType = 'one' | 'many' | 'manyToMany';
+// export type RelationshipType = 'one' | 'many' | 'manyToMany';
 
-export interface belongsTo<T extends object = DatabaseSchema> {
-  type: RelationshipType; // e.g., 'one', 'many'
-  foreignKey: ColumnNames<T>;    // The actual database foreign key column name
-  isInverse?: boolean;    // True if this relationship is the "many" side of a 1:N link
-  targetModel : Object;    // The name/class of the related model
-  tableKey?: string;
-}
+//export interface belongsTo<T extends object = DatabaseSchema> {
+//  type: RelationshipType; // e.g., 'one', 'many'
+//  foreignKey: ColumnNames<T>;    // The actual database foreign key column name
+//  isInverse?: boolean;    // True if this relationship is the "many" side of a 1:N link
+//  targetModel : Object;    // The name/class of the related model
+//  tableKey?: string;
+//}
 
 
 `;
