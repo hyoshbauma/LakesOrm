@@ -157,10 +157,9 @@ ${write}
 
 ${replicas}
 
-  // Sticky sessions: a read that follows a write goes to the write database, so it sees that write
-  // (a replica receives it a little later). Wrap each request in DB.sticky(() => ...): after a write,
-  // the rest of that request reads from the write database. Outside DB.sticky(), the reads made
-  // within stickySeconds of a write do. .usePrimary() sends any single read to the write database.
+  // Sticky reads: a replica receives each write a little later, so LakesPool sends every read made
+  // within stickySeconds of a write to the write database, by itself. false: reads always go to the
+  // replicas. .usePrimary() sends any single read to the write database.
   sticky: true,
   stickySeconds: 1,
 });

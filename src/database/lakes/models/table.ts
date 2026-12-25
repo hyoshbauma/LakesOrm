@@ -3,7 +3,7 @@ import { BaseModel } from "./model";
 import { RawQueryBuilder } from "../builder/query-raw";
 import { TransactionRunner } from "../builder/transaction-runner";
 import type { ColumnNames } from "../types/type-db";
-import { LakesPool, stickySessions } from "../tools/lakes-pool";
+import { LakesPool } from "../tools/lakes-pool";
 import type { TableOptions } from '../interfaces/model';
 
 /**
@@ -60,23 +60,6 @@ export const DB = {
    */
   disconnect(): Promise<void> {
     return LakesPool.closeAll();
-  },
-
-  /**
-   * Run `work` in a sticky session and return what it returns: once `work` has written (an insert,
-   * an update, a delete, DB.rawQuery(), a transaction...), its next reads go to the write database
-   * instead of a read replica, so they see that write. Wrap each request in one:
-   *
-   *   Bun.serve({ fetch: (request) => DB.sticky(() => handle(request)) });
-   *
-   * Requests don't share their session: a write in one request does not move the reads of another.
-   * Outside DB.sticky(), a read goes to the write database for stickySeconds after any write.
-   * Without read replicas (src/database/lakes/database-config.ts), or with sticky: false, it changes nothing.
-   * A DB.sticky() inside another one shares its session.
-   */
-  sticky<R>(work: () => Promise<R> | R): Promise<R> {
-    if (stickySessions.getStore()) return Promise.resolve().then(work);
-    return stickySessions.run({ wrote: false }, async () => work());
   },
 
   /**

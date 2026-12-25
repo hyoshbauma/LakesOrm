@@ -29,12 +29,6 @@ export const transactions = new AsyncLocalStorage<TransactionContext>();
  */
 export const transactionOperations = new AsyncLocalStorage<true>();
 
-/**
- * The sticky session of the code running now (DB.sticky(work), one per request): set once `work` has
- * written, so its next reads go to the write database instead of a read replica.
- */
-export const stickySessions = new AsyncLocalStorage<{ wrote: boolean }>();
-
 /** The pg Pool calls a LakesPool uses; a pg Pool, or a fake one in tests. */
 export type PgPool = Pick<Pool, 'query' | 'connect' | 'end'> & Partial<Pick<Pool, 'ending' | 'totalCount' | 'idleCount' | 'waitingCount'>>;
 
@@ -72,7 +66,7 @@ export class LakesPool {
   /** The open pools, one per connection string. */
   private static readonly pools = new Map<string | undefined, LakesPool>();
 
-  /** When the last write made outside DB.sticky() was sent (Date.now()); 0: none yet. */
+  /** When the last write was sent (Date.now()); 0: none yet. Reads go to the write database for stickySeconds after it. */
   private static lastWrite = 0;
 
   /** How many connections a pool keeps open when CONNECTION_LIMIT is not set. */
@@ -254,7 +248,7 @@ export class LakesPool {
     return LakesPool.setting('appKey', 'APP_KEY');
   }
 
-  /** How long after a write, outside DB.sticky(), the reads go to the write database, by default. */
+  /** How long after a write the reads go to the write database, by default (stickySeconds of database-config.ts). */
   static readonly STICKY_SECONDS = 1;
 
   /** Whether a read that follows a write goes to the write database: `sticky` of the configuration, on when left out. */
@@ -682,25 +676,23 @@ export class LakesPool {
   }
 
   /**
-   * Notes a write: in a DB.sticky() session, its next reads go to the write database; elsewhere,
-   * every read for stickySeconds (database-config.ts).
+   * Notes a write (called by sendQuery() for every query but a read): with sticky on, the reads made
+   * in the next stickySeconds go to the write database. Nothing for the application to call.
    */
   static wrote(): void {
-    const session = stickySessions.getStore();
-    if (session) session.wrote = true;
-    else LakesPool.lastWrite = Date.now();
+    LakesPool.lastWrite = Date.now();
   }
 
-  /** Whether a read now follows a write, so goes to the write database (sticky sessions of database-config.ts). */
+  /**
+   * Whether a read now follows a write, so goes to the write database: with `sticky` on (database-config.ts,
+   * the default), for stickySeconds after the last write; never with `sticky: false`.
+   */
   static afterWrite(): boolean {
     if (!LakesPool.stickyReads()) return false;
-
-    const session = stickySessions.getStore();
-    if (session) return session.wrote;
     return LakesPool.lastWrite > 0 && Date.now() - LakesPool.lastWrite < LakesPool.stickySeconds() * 1000;
   }
 
-  /** Forget the writes made outside DB.sticky(); for tests. */
+  /** Forget the writes made so far; for tests. */
   static forgetWrites(): void {
     LakesPool.lastWrite = 0;
   }

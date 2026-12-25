@@ -58,13 +58,13 @@ export interface DatabaseConfig {
    */
   replicas?: DatabaseConnectionConfig[];
   /**
-   * Sticky sessions (on when left out): a read that follows a write goes to the write database, so
-   * it sees that write even if the replicas have not received it yet. Inside DB.sticky(work) (one per
-   * request), every read after a write of `work` does; elsewhere, every read for `stickySeconds` after
-   * a write. False: reads always go to the replicas (use usePrimary() where a read needs it).
+   * Sticky reads (on when left out): LakesPool sends every read made within `stickySeconds` of a write
+   * to the write database, so it sees that write even if the replicas have not received it yet; the
+   * application has nothing to call. False: reads always go to the replicas (use usePrimary() where a
+   * read needs it).
    */
   sticky?: boolean;
-  /** Outside DB.sticky(): how long after a write the reads go to the write database, in seconds; 1 when left out. */
+  /** How long after a write the reads go to the write database, in seconds; 1 when left out. */
   stickySeconds?: number;
 }
 

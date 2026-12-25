@@ -283,7 +283,7 @@ test("sticky sessions: a read that follows a write goes to the write database", 
   expect(where()).toEqual(["replica-1", "write-1", "write-1", "write-1"]);
 });
 
-test("outside DB.sticky(), reads go back to the replicas stickySeconds after the last write", async () => {
+test("reads go back to the replicas stickySeconds after the last write", async () => {
   LakesPool.useDatabaseConfig({ writes: [{ url: WRITE_1 }], replicas: [{ url: REPLICA_1 }], stickySeconds: 0.05 });
   const users = DB.table<User>("users");
 
@@ -301,67 +301,48 @@ test("outside DB.sticky(), reads go back to the replicas stickySeconds after the
   expect(LakesPool.stickySeconds()).toBe(1);
 });
 
-test("DB.sticky(): after a write, the rest of that request reads from the write database; other requests keep the replicas", async () => {
+test("sticky reads are automatic: no wrapper to call, and every read after a write goes to the write database", async () => {
   const users = DB.table<User>("users");
-  const steps: string[] = [];
+  // nothing for the application to call: DB.sticky() is gone
+  expect((DB as Record<string, unknown>).sticky).toBeUndefined();
+
+  // two concurrent requests: once one has written, the reads of both go to the write database
   let wrote!: () => void;
   const written = new Promise<void>((resolve) => { wrote = resolve; });
-
-  const writer = DB.sticky(async () => {
+  const writer = (async () => {
     await users.selectQuery().execute();
     await users.create({ email: "a@b.c", role: "vip" });
     wrote();
     await users.selectQuery().execute();
-    steps.push("writer done");
-    return "writer";
-  });
-
-  const reader = DB.sticky(async () => {
+  })();
+  const reader = (async () => {
     await written;
     await users.selectQuery().execute();
-    steps.push("reader done");
-    return "reader";
-  });
+  })();
+  await Promise.all([writer, reader]);
 
-  expect(await Promise.all([writer, reader])).toEqual(["writer", "reader"]);
-  const lines = log.map((line) => line.replace(/:.*/, ""));
-  // the writer: replica, write, then the write database; the reader, after the write: a replica
-  expect(lines.filter((target) => target === "write-1")).toHaveLength(2);
-  expect(lines.filter((target) => target.startsWith("replica"))).toHaveLength(2);
-  expect(steps.sort()).toEqual(["reader done", "writer done"]);
-
-  // a write inside DB.sticky() does not make the reads outside it sticky
-  log = [];
-  await users.selectQuery().execute();
-  expect(where()[0]).toStartWith("replica");
+  expect(where().sort()).toEqual(["replica-1", "write-1", "write-1", "write-1"]);
 });
 
 test("a read or usePrimary() is not a write: it does not make the next reads sticky", async () => {
-  await DB.sticky(async () => {
-    await DB.table<User>("users").selectQuery().usePrimary().execute();
-    await DB.table<User>("users").selectQuery().execute();
-  });
+  await DB.table<User>("users").selectQuery().usePrimary().execute();
+  await DB.table<User>("users").selectQuery().execute();
   expect(where()).toEqual(["write-1", "replica-1"]);
 });
 
-test("a transaction and DB.rawQuery() count as writes for sticky sessions", async () => {
-  await DB.sticky(async () => {
-    await DB.transaction(async () => {});
-    await DB.table<User>("users").selectQuery().execute();
-  });
-  await DB.sticky(async () => {
-    await DB.rawQuery("SELECT pg_advisory_unlock_all()");
-    await DB.table<User>("users").selectQuery().execute();
-  });
+test("a transaction and DB.rawQuery() count as writes for sticky reads", async () => {
+  await DB.transaction(async () => {});
+  await DB.table<User>("users").selectQuery().execute();
+  LakesPool.forgetWrites();
+  await DB.rawQuery("SELECT pg_advisory_unlock_all()");
+  await DB.table<User>("users").selectQuery().execute();
   expect(where()).toEqual(["write-1 client", "write-1 client", "write-1", "write-1", "write-1"]);
 });
 
 test("sticky: false sends every read to the replicas, also right after a write", async () => {
   LakesPool.useDatabaseConfig({ writes: [{ url: WRITE_1 }], replicas: [{ url: REPLICA_1 }], sticky: false });
-  await DB.sticky(async () => {
-    await DB.table<User>("users").create({ email: "a@b.c", role: "vip" });
-    await DB.table<User>("users").selectQuery().execute();
-  });
+  await DB.table<User>("users").create({ email: "a@b.c", role: "vip" });
+  await DB.table<User>("users").selectQuery().execute();
   expect(where()).toEqual(["write-1", "replica-1"]);
 });
 
