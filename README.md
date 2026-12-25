@@ -169,6 +169,17 @@ public async up(): Promise<User | null> {
 }
 ```
 
+`primaryKey: true` is for a single column. A primary key made of several columns (a composite key) is declared with `addPrimaryKeys()`, in `createTable()` and in `alterTable()`; `primaryKey: true` on several columns, or together with `addPrimaryKeys()`, is an error:
+
+```typescript
+return new OrderItemTable().createTable()
+  .addColumn('orderId', 'INT')
+  .addColumn('productId', 'INT')
+  .addColumn('quantity', 'INT', { nullable: false })
+  .addPrimaryKeys('orderId', 'productId')   // PRIMARY KEY ("order_id", "product_id")
+  .execute();
+```
+
 Later changes go in a new migration that uses `alterTable().addColumn(...)` or `.dropColumn(...)`, with its own `name` and a later `timestamp`. Each migration runs in its own transaction.
 
 ## Model queries

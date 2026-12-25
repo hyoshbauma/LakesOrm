@@ -9,6 +9,8 @@ export class CreateTableBuilder<T extends object, S extends object = DatabaseSch
   protected tableName: string;
   protected columns: ColumnType[] = [];
   protected indexes: IndexDefinition<T>[] = [];
+  // the columns of addPrimaryKeys()
+  protected primaryKeys: ColumnNames<T>[] = [];
 
   constructor(table: string,) {
     super();
@@ -88,15 +90,62 @@ export class CreateTableBuilder<T extends object, S extends object = DatabaseSch
     return this;
   }
 
+  /**
+   * A primary key made of several columns (a composite key), written after the columns as
+   * `PRIMARY KEY ("order_id", "product_id")`: `.addPrimaryKeys('orderId', 'productId')`.
+   * `primaryKey: true` is for a single column; it can't be used on several columns, nor with this.
+   */
+  addPrimaryKeys(...columns: ColumnNames<T>[]): this {
+    if (this.primaryKeys.length) {
+      throw new LakesError(`LakesORM: addPrimaryKeys() is called more than once for '${this.tableName}': a table has one primary key, pass all its columns in one call.`);
+    }
+    if (columns.length < 2) {
+      throw new LakesError(`LakesORM: addPrimaryKeys() on '${this.tableName}' needs at least two columns: for a single column, use addColumn(name, type, { primaryKey: true }).`);
+    }
+    if (new Set(columns.map(col => this.hydrator.sqlName(col))).size !== columns.length) {
+      throw new LakesError(`LakesORM: addPrimaryKeys() on '${this.tableName}' names a column more than once.`);
+    }
+    this.primaryKeys = [...columns];
+    return this;
+  }
+
+  /**
+   * The table-level `PRIMARY KEY (...)` of addPrimaryKeys(), or null. Throws when the table would
+   * have more than one primary key: `primaryKey: true` on several columns, or with addPrimaryKeys().
+   * `known`: the columns must be among the added ones (CREATE TABLE).
+   */
+  protected compositePrimaryKey(known: boolean): string | null {
+    const inline = this.columns.filter(col => col.primaryKey).map(col => String(col.name));
+
+    if (inline.length > 1) {
+      throw new LakesError(`LakesORM: '${this.tableName}' has primaryKey: true on several columns (${inline.join(', ')}): a table has one primary key; for a key made of several columns, use .addPrimaryKeys(${inline.map(name => `'${name}'`).join(', ')}).`);
+    }
+    if (inline.length && this.primaryKeys.length) {
+      throw new LakesError(`LakesORM: '${this.tableName}' has primaryKey: true on '${inline[0]}' and addPrimaryKeys(): a table has one primary key; keep only one of them.`);
+    }
+    if (!this.primaryKeys.length) return null;
+
+    const added = new Set(this.columns.map(col => this.hydrator.sqlName(col.name)));
+    const names = this.primaryKeys.map(col => this.hydrator.sqlName(col));
+    const missing = names.filter(name => !added.has(name));
+    if (known && missing.length) {
+      throw new LakesError(`LakesORM: addPrimaryKeys() on '${this.tableName}' names ${missing.join(', ')}, which is not a column of the table: add it with addColumn() first.`);
+    }
+
+    return `PRIMARY KEY (${names.map(name => `"${name}"`).join(', ')})`;
+  }
+
   build(): BuiltQuery {
     if (this.columns.length === 0) {
       throw new LakesError(`Cannot generate CREATE TABLE for '${this.tableName}' without columns.`);
     }
 
+    const composite = this.compositePrimaryKey(true);
+
     const columnDefs = this.columns.map(col => {
       const parts = [`"${this.hydrator.camelToSnakeCase(col.name)}"`, col.type];
       
-      // Primary key and Unique Constraint
+      // Primary key and Unique Constraint (the key of addPrimaryKeys() goes after the columns)
       if (col.primaryKey) parts.push('PRIMARY KEY');
       if (!col.nullable && !col.primaryKey) parts.push('NOT NULL');
       if (col.unique) parts.push('UNIQUE');
@@ -119,6 +168,8 @@ export class CreateTableBuilder<T extends object, S extends object = DatabaseSch
       
       return parts.join(' ');
     });
+
+    if (composite) columnDefs.push(composite);
 
     const tableSql : string = `CREATE TABLE "${this.hydrator.camelToSnakeCase(this.tableName)}" (\n  ${columnDefs.join(',\n  ')}  \n);`;
 
@@ -184,6 +235,9 @@ export class AlterTableBuilder<T extends object, S extends object = DatabaseSche
   /** build the sql query */
   public override build(): BuiltQuery {
 
+    // the key may name columns the table already has
+    const composite = this.compositePrimaryKey(false);
+
     const columnAddDefs = this.columns.map(col => {
       const parts = [`ADD COLUMN "${this.hydrator.camelToSnakeCase(col.name)}"`, col.type];
       
@@ -208,16 +262,18 @@ export class AlterTableBuilder<T extends object, S extends object = DatabaseSche
       return parts.join(' ');
     });
 
+    if (composite) columnAddDefs.push(`ADD ${composite}`);
+
     const columnDropDefs = this.columnsDrop.map(col => {
       const parts = [`DROP COLUMN "${this.hydrator.camelToSnakeCase(col)}"`,];
       return parts.join(' ');
     });
 
-    const addKey : string = this.columns.length ? ' ' : '';
-    const addComma : string = this.columnsDrop.length ?  (this.columns.length ?  ', \n' : ' ') : '';
+    const addKey : string = columnAddDefs.length ? ' ' : '';
+    const addComma : string = this.columnsDrop.length ?  (columnAddDefs.length ?  ', \n' : ' ') : '';
 
     // nothing to add or drop: only the indexes are emitted
-    let tableSql = (this.columns.length || this.columnsDrop.length)
+    let tableSql = (columnAddDefs.length || this.columnsDrop.length)
       ? `ALTER TABLE ${this.tableName}${addKey}${columnAddDefs.join(',\n')}${addComma}${columnDropDefs.join(',\n')};`.trim()
       : '';
 
