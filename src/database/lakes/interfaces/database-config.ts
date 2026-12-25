@@ -78,3 +78,17 @@ export interface DatabaseConfigWritten {
   /** Whether a file that was there was replaced (--force). */
   replaced: boolean;
 }
+
+/** What `lakes database --config --remove-replicas` did to an existing database-config.ts. */
+export interface DatabaseReplicasRemoved {
+  /** The file. */
+  path: string;
+  /** Whether the file was there: when it is not, nothing was changed. */
+  found: boolean;
+  /** Whether its `replicas` list held something that was removed (false: it was already empty, or left out). */
+  removed: boolean;
+  /** The environment variables the removed replicas read, which the rest of the file does not read. */
+  variables: string[];
+  /** The environment variables the rest of the file still reads: they stay in .env. */
+  used: string[];
+}

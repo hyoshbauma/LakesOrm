@@ -9,3 +9,11 @@ export interface EnvVariablesWritten {
   /** The variables .env already set: kept as they are. */
   kept: string[];
 }
+
+/** What LakesEnv.remove() took out of .env. */
+export interface EnvVariablesRemoved {
+  /** The file. */
+  path: string;
+  /** The variables removed (none when .env is not there). */
+  removed: string[];
+}

@@ -1,12 +1,12 @@
 // lakes-env.ts
 //
-// LakesEnv: adds variables to the project's .env (`bun run lakes database --config`), and the atomic
-// write that `lakes key -g` (LakesKey) uses too.
+// LakesEnv: adds variables to the project's .env (`bun run lakes database --config`), removes the
+// replica ones (`--remove-replicas`), and the atomic write that `lakes key -g` (LakesKey) uses too.
 import { chmod, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { Injectable } from '../../../../container';
 import { LakesError } from './lakes-error';
 import { envPath } from './files-location';
-import type { EnvVariablesWritten } from '../interfaces/env';
+import type { EnvVariablesRemoved, EnvVariablesWritten } from '../interfaces/env';
 
 // NAME= at the start of a line of .env, with or without `export `
 const ASSIGNMENT = /^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*=/;
@@ -42,6 +42,54 @@ export class LakesEnv {
 
     await LakesEnv.write(path, lines.join(eol), current === null ? 0o600 : undefined);
     return { path, created: current === null, added: added.map(([name]) => name), kept };
+  }
+
+  /**
+   * Removes the lines of .env that set a variable `remove` accepts (a multi-line value with all its
+   * lines), and the blank line the removal leaves doubled. Every other line is kept as it is; nothing
+   * is written when no line goes. No .env: nothing to remove. The values are never printed.
+   */
+  async remove(remove: (name: string) => boolean, path: string = envPath): Promise<EnvVariablesRemoved> {
+    const current = await readFile(path, 'utf8').catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null;
+      throw new LakesError(`LakesORM: could not read ${path}: ${error.message}`, { cause: error });
+    });
+    if (current === null) return { path, removed: [] };
+
+    const eol = current.includes('\r\n') ? '\r\n' : '\n';
+    const kept: string[] = [];
+    const removed: string[] = [];
+    let quote: string | null = null;  // inside a multi-line value
+    let dropping = false;             // that value is being removed
+    let after = false;                // a line was removed since the last line kept
+
+    for (const line of current.split(/\r?\n/)) {
+      if (quote) {
+        if (line.includes(quote)) quote = null;
+        if (!dropping) kept.push(line);
+        continue;
+      }
+
+      const assignment = ASSIGNMENT.exec(line);
+      const opened = assignment ? /^[^=]*=[ \t]*(["'`])(.*)$/.exec(line) : null;
+      if (opened && !opened[2]!.includes(opened[1]!)) quote = opened[1]!;
+
+      dropping = Boolean(assignment) && remove(assignment![1]!);
+      if (dropping) {
+        if (!removed.includes(assignment![1]!)) removed.push(assignment![1]!);
+        after = true;
+        continue;
+      }
+
+      // two blank lines where a removed block stood between them: keep one
+      if (after && line.trim() === '' && kept.length > 0 && kept[kept.length - 1]!.trim() === '') continue;
+      after = false;
+      kept.push(line);
+    }
+
+    if (removed.length === 0) return { path, removed };
+    await LakesEnv.write(path, kept.join(eol));
+    return { path, removed };
   }
 
   /** The names .env sets, outside multi-line quoted values (a PEM block, for example). */

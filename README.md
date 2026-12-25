@@ -153,10 +153,6 @@ Full variable reference: [.env.example](.env.example)
 
 Bun loads `.env` by itself.
 
-> Upgrading from 0.2.10 or earlier: `DB_CONNECTION` is now called `DB_DRIVER`, and the old name is no longer read. Rename it in your `.env`.
-
-> Upgrading from 0.3.1 or earlier: the deprecated names were removed. Use `LakesError` instead of `LakesOrmError`, `limit()` instead of `take()`, `DB_DRIVER` instead of `DB_CONNECTION`, `firstWhere(column, value)` instead of `find(column, value)` (`find()` takes only a primary key), and `LakesPool.DEFAULT_SIZE` / `LakesPool.size()` instead of `DEFAULT_CONNECTION_LIMIT` / `ConnectionRegistry.connectionLimit()`.
-
 
 ## Database connection
 
@@ -328,6 +324,7 @@ Without configuration, every query runs on `DATABASE_URL`. A project can instead
 bun run lakes database --config           # or -c: each database given by host, port, username, password, database
 bun run lakes database --config --url     # or -c -u: each database given by its URL
 bun run lakes database --config --force   # replaces a database-config.ts that is already there
+bun run lakes database --config --remove-replicas   # or -c -r: removes the read replicas from database-config.ts and .env
 ```
 
 The command does two things:
@@ -422,7 +419,7 @@ The values are checked as the variables are: `connectionLimit: 'ten'` is a `Conf
 
 #### The write database: required
 
-- With a `database-config.ts`, `writes` must give a database: `DATABASE_URL` is no longer used in its place. If `writes` is empty or left out, or the variables of its databases are not set, **every query fails** with a `ConfigurationError` that says what to set:
+- With a `database-config.ts`, `writes` must give a database: `DATABASE_URL` is not used in its place. If `writes` is empty or left out, or the variables of its databases are not set, **every query fails** with a `ConfigurationError` that says what to set:
 
   ```text
   LakesORM: ./src/database/lakes/database-config.ts has no write database: its writes are empty, or the variables
@@ -439,6 +436,17 @@ The values are checked as the variables are: `connectionLimit: 'ten'` is a `Conf
 - A replica whose host, username and database are all empty (or whose `url` is empty) is left out. **With no replica left, or `replicas` empty, every query goes to the write database.**
 - A replica set only in part, or with a wrong port or URL, is left out too, with a warning that never shows the password.
 - Each database gets a pool of its own, with the same settings (`connectionLimit`, `connectionWaitTime`); `DB.disconnect()` ends them all. `LakesPool.settings()` and `LakesPool.stats()` are those of the write database.
+
+#### Removing the replicas: `--remove-replicas`
+
+```bash
+bun run lakes database --config --remove-replicas   # or -c -r
+```
+
+- With a `database-config.ts` already there, its `replicas` list becomes `replicas: []`; the rest of the file (your settings, your write databases, your comments) is kept as it is, and `--force` is not needed. A `replicas` that is not a list written in the file (`replicas: myReplicas`) is refused: set it to `[]` by hand.
+- Without one (or with `--force`, which replaces it), the file is written as `--config` writes it, with `replicas: []`, and `.env` gets the same variables minus the replica ones.
+- Then the replica variables are removed from `.env`: `DB_READ_*`, `DATABASE_READ_URL`, `DATABASE_READ_URL_2`..., and any other variable the removed replicas read (`process.env.MY_REPLICA`). A variable that `database-config.ts` still reads elsewhere is kept. Every other line of `.env` stays as it is, and no value is printed.
+- From then on, every query goes to the write database. Restart the application to load the new configuration.
 
 #### Where each query runs
 
@@ -489,6 +497,7 @@ const withOrders = await userTable.selectWithQuery().withOnly(userTable.orders()
 | `database-config.ts` that can't be loaded, or has no default export | `ConfigurationError` that names the file |
 | `bun run lakes database --config` with a `database-config.ts` already there | Refused (exit code 1); add `--force` |
 | `bun run lakes database --config` leaving the write variables empty | A warning that names the variables to set |
+| `bun run lakes database --config --remove-replicas` on a file whose `replicas` is not a list (`replicas: myReplicas`) | Refused (exit code 1): set it to `[]` by hand and remove its variables from `.env` |
 
 ## Folders and Files Command Setup
 
@@ -552,8 +561,6 @@ const lakesCtl: LakesCtlService = lakesProvider.getLakesCtlOf();
 const OrmCtl = lakesOrmCtl(lakesCtl);
 
 ```
-
-> **Upgrading from 0.2.12 or earlier:** `LakesCtlFacade` is now `LakesCtlService`, and the old name was removed. In your `src/database/lakes/ctl.ts`, replace `LakesCtlFacade` with `LakesCtlService` (in the import and in the type), or the CLI won't start.
 
 ## Key Commands
 
@@ -632,6 +639,7 @@ Configure the databases: write `src/database/lakes/database-config.ts` (next to 
 bun run lakes database --config           # or -c: each database given by host, port, username, password, database
 bun run lakes database --config --url     # or -c -u: the write database and the read replica given by URL
 bun run lakes database --config --force   # replaces a database-config.ts that is already there
+bun run lakes database --config --remove-replicas   # or -c -r: removes the read replicas from database-config.ts and .env
 ```
 `database --config` refuses to replace a `database-config.ts` that is already there, never changes a variable `.env` already sets, and warns when the write database's variables are left empty: with that file, the write database is required.
 

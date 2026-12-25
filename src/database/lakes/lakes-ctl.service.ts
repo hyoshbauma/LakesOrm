@@ -23,15 +23,30 @@ export class LakesCtlService
      * write databases and the read replicas, each given by host, port, username, password and database;
      * with `url`, by URL. `force` replaces a file that is already there. Then adds the variables it
      * reads to .env (the write database filled from DATABASE_URL), keeping the ones already set.
+     * `removeReplicas` empties the replicas of the file that is there (the rest of it kept as it is),
+     * or writes one without replicas (no file, or `force`), then removes the replica variables from .env.
      */
-    async createDatabaseConfig(options: { config?: boolean; url?: boolean; force?: boolean } = {}){
+    async createDatabaseConfig(options: { config?: boolean; url?: boolean; force?: boolean; removeReplicas?: boolean } = {}){
         if (!options.config) return;
 
-        const style = options.url ? 'url' : 'host';
-        const written = await this.databaseConfigTemplate.writeConfig({ force: options.force, style });
-        lakesLogger().info(`${written.path} ${written.replaced ? 'replaced' : 'created'}: writes go to its writes, SELECT queries to its replicas`);
+        const replicas = !options.removeReplicas;
+        if (!replicas && !options.force) {
+            const edited = await this.databaseConfigTemplate.removeReplicas();
+            if (edited.found) {
+                lakesLogger().info(edited.removed
+                    ? `${edited.path} updated: replicas removed, every query goes to the write database`
+                    : `${edited.path}: no replicas to remove`);
+                await this.removeReplicaVariables(edited.variables, edited.used);
+                return;
+            }
+        }
 
-        const values = this.databaseConfigTemplate.envValues(style);
+        const style = options.url ? 'url' : 'host';
+        const written = await this.databaseConfigTemplate.writeConfig({ force: options.force, style, replicas });
+        lakesLogger().info(`${written.path} ${written.replaced ? 'replaced' : 'created'}: `
+            + (replicas ? 'writes go to its writes, SELECT queries to its replicas' : 'no replicas, every query goes to its write database'));
+
+        const values = this.databaseConfigTemplate.envValues(style, undefined, { replicas });
         const env = await this.lakesEnv.addMissing(values);
         if (env.added.length > 0) {
             const fromUrl = ['DB_HOST', 'DB_USERNAME', 'DB_PASSWORD', 'DB_DATABASE'];
@@ -52,8 +67,25 @@ export class LakesCtlService
             );
         }
 
+        if (!replicas) {
+            await this.removeReplicaVariables([], values.map(([name]) => name));
+            return;
+        }
+
         const replica = style === 'url' ? 'DATABASE_READ_URL' : 'DB_READ_HOST, DB_READ_USERNAME, DB_READ_PASSWORD, DB_READ_DATABASE';
         lakesLogger().info(`Fill ${replica} in .env for the read replica: while ${style === 'url' ? 'it is' : 'they are'} empty, every query goes to the write database`);
+    }
+
+    /**
+     * `--remove-replicas`: removes from .env the replica variables (DB_READ_*, DATABASE_READ_URL*) and the
+     * other ones `variables` names (read by the removed replicas), except those database-config.ts still reads (`used`).
+     */
+    private async removeReplicaVariables(variables: string[], used: string[]) {
+        const env = await this.lakesEnv.remove((name) =>
+            (DatabaseConfigTemplate.isReplicaVariable(name) || variables.includes(name)) && !used.includes(name));
+        lakesLogger().info(env.removed.length > 0
+            ? `${env.path} updated: removed ${env.removed.join(', ')}. Restart the application to use the new configuration`
+            : `${env.path}: no replica variables to remove`);
     }
 
     /**

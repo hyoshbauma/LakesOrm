@@ -71,11 +71,11 @@ program
   .option('-c, --config', 'Write database-config.ts; each database given by host, port, username, password, database')
   .option('-u, --url', 'With -c: give each database by its URL instead')
   .option('-f, --force', 'With -c: replace a database-config.ts that is already there')
+  .option('-r, --remove-replicas', 'With -c: remove the read replicas from database-config.ts (written without them when it is not there) and their variables from .env')
   .action(async (options, command: Command) => {
     if (!options.config) command.help({ error: true });
-    if ((options.url || options.force) && !options.config) command.error('error: --url and --force only go with -c (--config)');
 
-    await lakesCtl.createDatabaseConfig({ config: options.config, url: options.url, force: options.force });
+    await lakesCtl.createDatabaseConfig({ config: options.config, url: options.url, force: options.force, removeReplicas: options.removeReplicas });
 
   });
 

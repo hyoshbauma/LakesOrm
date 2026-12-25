@@ -679,7 +679,7 @@ test("LakesCtlService.createDatabaseConfig() writes the file with -c only, by ho
   await ctl.createDatabaseConfig({ config: true });
   await ctl.createDatabaseConfig({ config: true, url: true, force: true });
 
-  expect(calls).toEqual([{ force: undefined, style: "host" }, { force: true, style: "url" }]);
+  expect(calls).toEqual([{ force: undefined, style: "host", replicas: true }, { force: true, style: "url", replicas: true }]);
   expect(envCalls).toEqual([template.variables("host"), template.variables("url")]);
   expect(infos).toContain(
     ".env updated: added DB_DRIVER, APP_KEY, CONNECTION_LIMIT, CONNECTION_WAIT_TIME, DB_HOST, DB_PORT, DB_USERNAME, DB_DATABASE, "
@@ -807,9 +807,121 @@ test("lakes database -c / --config --url --force reach createDatabaseConfig; wit
 
   expect(await run(["database", "-c"])).toBeUndefined();
   expect(await run(["database", "--config", "--url", "--force"])).toBeUndefined();
+  expect(await run(["database", "--config", "--remove-replicas"])).toBeUndefined();
   expect(calls).toEqual([
-    { config: true, url: undefined, force: undefined },
-    { config: true, url: true, force: true },
+    { config: true, url: undefined, force: undefined, removeReplicas: undefined },
+    { config: true, url: true, force: true, removeReplicas: undefined },
+    { config: true, url: undefined, force: undefined, removeReplicas: true },
   ]);
   expect(await run(["database"])).toBe(1);
+});
+
+// ---- --remove-replicas ----
+
+test("--remove-replicas empties the replicas of a database-config.ts that is there and keeps the rest of it", async () => {
+  const file = path.join(dir, "database-config.ts");
+  const template = new DatabaseConfigTemplate();
+  const own = template.content("host").replace("stickySeconds: 1,", "stickySeconds: 3, // mine: replicas: [ 'not this' ]")
+    .replace('"@blm/lakesorm"', JSON.stringify(library));
+  await writeFile(file, own);
+
+  const removed = await template.removeReplicas(file);
+  expect(removed.found).toBe(true);
+  expect(removed.removed).toBe(true);
+  expect(removed.variables).toEqual(["DB_READ_HOST", "DB_READ_PORT", "DB_READ_USERNAME", "DB_READ_PASSWORD", "DB_READ_DATABASE", "DB_READ_HOST_2", "DB_READ_PORT_2"]);
+  expect(removed.used).toContain("DB_HOST");
+
+  const content = await readFile(file, "utf8");
+  expect(content).toContain("  replicas: [],\n");
+  expect(content).not.toContain("DB_READ_");
+  expect(content).toContain("stickySeconds: 3, // mine: replicas: [ 'not this' ]");
+  expect(content).toContain("host: process.env.DB_HOST,");
+
+  // the file it leaves still loads, with no replica
+  LakesPool.loadDatabaseConfig(file);
+  expect(LakesPool.databaseConfig()?.replicas).toEqual([]);
+
+  // run again: nothing to remove, nothing written
+  expect(await template.removeReplicas(file)).toMatchObject({ found: true, removed: false, variables: [] });
+  expect(await readFile(file, "utf8")).toBe(content);
+});
+
+test("--remove-replicas: no file is found: false; replicas that are not a list are left for the user", async () => {
+  const template = new DatabaseConfigTemplate();
+  expect(await template.removeReplicas(path.join(dir, "none.ts"))).toEqual({
+    path: path.join(dir, "none.ts"), found: false, removed: false, variables: [], used: [],
+  });
+
+  const file = path.join(dir, "database-config.ts");
+  await writeFile(file, "const mine = [];\nexport default defineDatabaseConfig({ replicas: mine });\n");
+  expect(template.removeReplicas(file)).rejects.toThrow("set them to [] by hand");
+
+  // a quoted key, with nested lists and a ] in a string
+  await writeFile(file, "export default { 'replicas' : [ { url: process.env.MY_REPLICA, tags: [']'] } ], writes: [] };\n");
+  expect(await template.removeReplicas(file)).toMatchObject({ removed: true, variables: ["MY_REPLICA"] });
+  expect(await readFile(file, "utf8")).toBe("export default { 'replicas' : [], writes: [] };\n");
+});
+
+test("--remove-replicas without a file (or with --force) writes database-config.ts without replicas, and .env without replica variables", () => {
+  const template = new DatabaseConfigTemplate();
+  for (const style of ["host", "url"] as const) {
+    const content = template.content(style, { replicas: false });
+    expect(content).toContain("  replicas: [],\n");
+    expect(content).toContain("--remove-replicas`");
+    expect(DatabaseConfigTemplate.envNames(content.replace(/\/\/.*$/gm, "")).filter(DatabaseConfigTemplate.isReplicaVariable)).toEqual([]);
+    expect(template.envValues(style, "postgres://x", { replicas: false }).map(([name]) => name))
+      .toEqual(template.variables(style).filter((name) => !DatabaseConfigTemplate.isReplicaVariable(name)));
+  }
+});
+
+test("LakesEnv.remove() takes out the replica variables, multi-line values included, and keeps every other line", async () => {
+  const envFile = path.join(dir, ".env");
+  await writeFile(envFile, [
+    "DATABASE_URL=postgres://x", "DB_HOST=db", "", "DB_READ_HOST=replica", "export DB_READ_PORT=5432",
+    "DB_READ_PASSWORD=\"multi", "line\"", "DATABASE_READ_URL=", "DATABASE_READ_URL_2=postgres://r2", "", "APP_KEY=k", "",
+  ].join("\n"));
+
+  const removed = await new LakesEnv().remove(DatabaseConfigTemplate.isReplicaVariable, envFile);
+  expect(removed.removed).toEqual(["DB_READ_HOST", "DB_READ_PORT", "DB_READ_PASSWORD", "DATABASE_READ_URL", "DATABASE_READ_URL_2"]);
+  expect(await readFile(envFile, "utf8")).toBe("DATABASE_URL=postgres://x\nDB_HOST=db\n\nAPP_KEY=k\n");
+
+  // nothing left to remove; no .env: nothing to do
+  expect(await new LakesEnv().remove(DatabaseConfigTemplate.isReplicaVariable, envFile)).toEqual({ path: envFile, removed: [] });
+  expect(await new LakesEnv().remove(() => true, path.join(dir, "none"))).toEqual({ path: path.join(dir, "none"), removed: [] });
+});
+
+test("LakesCtlService --remove-replicas edits the file that is there, else writes one without replicas; then cleans .env", async () => {
+  const infos: string[] = [];
+  setLakesLogger({ info: (message: string) => { infos.push(message); }, warn: () => {}, error: () => {} });
+  const writes: unknown[] = [];
+  let found = true;
+  const template = Object.assign(new DatabaseConfigTemplate(), {
+    removeReplicas: async () => ({ path: "cfg", found, removed: found, variables: ["MY_REPLICA"], used: ["DB_HOST", "DB_READ_SHARED"] }),
+    writeConfig: async (options: unknown) => { writes.push(options); return { path: "cfg", replaced: false }; },
+  });
+  const accepted: string[][] = [];
+  const env = Object.assign(new LakesEnv(), {
+    addMissing: async (variables: [string, string][]) => ({ path: ".env", created: false, added: variables.map(([n]) => n), kept: [] }),
+    remove: async (remove: (name: string) => boolean) => {
+      const names = ["DB_HOST", "DB_READ_HOST", "DB_READ_SHARED", "DATABASE_READ_URL", "MY_REPLICA", "APP_KEY"];
+      accepted.push(names.filter(remove));
+      return { path: ".env", removed: names.filter(remove) };
+    },
+  });
+  const ctl = new LakesCtlService({} as any, {} as any, undefined, template, env);
+
+  await withEnv({ DATABASE_URL: WRITE_1 }, async () => {
+    await ctl.createDatabaseConfig({ config: true, removeReplicas: true });
+    found = false;
+    await ctl.createDatabaseConfig({ config: true, removeReplicas: true });
+    await ctl.createDatabaseConfig({ config: true, removeReplicas: true, force: true, url: true });
+  });
+
+  // edited in place: no write; then a new file without replicas, twice
+  expect(writes).toEqual([{ force: undefined, style: "host", replicas: false }, { force: true, style: "url", replicas: false }]);
+  expect(accepted[0]).toEqual(["DB_READ_HOST", "DATABASE_READ_URL", "MY_REPLICA"]);
+  expect(accepted[1]).toEqual(["DB_READ_HOST", "DB_READ_SHARED", "DATABASE_READ_URL"]);
+  expect(infos).toContain("cfg updated: replicas removed, every query goes to the write database");
+  expect(infos.some((line) => line.startsWith(".env updated: added") && line.includes("DB_READ"))).toBe(false);
+  expect(infos.some((line) => line.startsWith("Fill "))).toBe(false);
 });
