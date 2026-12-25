@@ -85,7 +85,7 @@ test("a connection failure becomes a ConnectionError naming the server, never th
 
   expect(error).toBeInstanceOf(ConnectionError);
   expect(error.code).toBe("ECONNREFUSED");
-  expect(error.message).toBe("LakesORM: could not connect to PostgreSQL at db.example:5433/shop: connect ECONNREFUSED 127.0.0.1:5432. Check DATABASE_URL and that the server is running");
+  expect(error.message).toBe("LakesORM: could not connect to PostgreSQL at db.example:5433/shop: connect ECONNREFUSED 127.0.0.1:5432. Check DATABASE_URL (or src/database/lakes/database-config.ts) and that the server is running");
   expect(error.message).not.toContain("s3cret");
   expect(error.message).not.toContain("app:");
 

@@ -3,10 +3,11 @@
 // LakesKey: makes the APP_KEY of encrypted columns and ids and writes it in the project's .env
 // (`bun run lakes key -g`). LakesCrypto (lakes-crypto.ts) is what uses the key.
 import { randomBytes } from 'node:crypto';
-import { chmod, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { Injectable } from '../../../../container';
 import { LakesError } from './lakes-error';
 import { envPath } from './files-location';
+import { LakesEnv } from './lakes-env';
 import type { AppKeyWritten } from '../interfaces/app-key';
 
 // an APP_KEY line of .env: its `export ` prefix, if any, and its value
@@ -94,19 +95,9 @@ export class LakesKey {
     return { path, created: false, replaced };
   }
 
-  // written to a file next to it, then renamed over it: a crash can't leave .env half written.
-  // The file keeps its permissions; a new one gets `mode`.
-  private static async write(path: string, content: string, mode?: number): Promise<void> {
-    const temporary = `${path}.${process.pid}.tmp`;
-    try {
-      const permissions = mode ?? (await stat(path)).mode & 0o777;
-      await writeFile(temporary, content, { encoding: 'utf8', mode: permissions });
-      await chmod(temporary, permissions);
-      await rename(temporary, path);
-    } catch (error) {
-      await unlink(temporary).catch(() => undefined);
-      throw new LakesError(`LakesORM: could not write ${path}: ${(error as Error).message}`, { cause: error });
-    }
+  // written atomically, keeping the file's permissions; a new one gets `mode`
+  private static write(path: string, content: string, mode?: number): Promise<void> {
+    return LakesEnv.write(path, content, mode);
   }
 
   // the value of `APP_KEY=...`: without quotes, spaces or a trailing # comment
