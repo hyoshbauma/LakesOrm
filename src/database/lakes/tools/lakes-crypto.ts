@@ -7,6 +7,8 @@
 // LakesKey (lakes-key.ts) makes an APP_KEY and writes it in .env.
 import * as crypto from 'crypto';
 import { ConfigurationError, LakesError } from "./lakes-error";
+// only used when a value is encrypted: the import cycle (lakes-pool → hydrator → crypto) is never run at load time
+import { LakesPool } from "./lakes-pool";
 import type { EncryptionResult } from '../interfaces/encryption';
 
 // AES-256 (CBC with encrypt-then-MAC for values, CTR as SIV for ids)
@@ -32,12 +34,12 @@ export class LakesCrypto {
   }
 
   /**
-   * The cipher of the APP_KEY of the environment, read on every use (so a key set after the models
-   * were made is still used). APP_KEY is optional: a project without encrypted columns or ids does
+   * The cipher of APP_KEY (`appKey` of database-config.ts, or APP_KEY of .env: LakesPool.appKey()),
+   * read on every use (so a key set after the models were made is still used). APP_KEY is optional: a project without encrypted columns or ids does
    * not need it; without it, a ConfigurationError that says to set it.
    */
   static fromEnv(): LakesCrypto {
-    const appKey = process.env.APP_KEY;
+    const appKey = LakesPool.appKey();
     if (!appKey) throw new ConfigurationError(LakesCrypto.MISSING_APP_KEY);
 
     return LakesCrypto.forKey(appKey);

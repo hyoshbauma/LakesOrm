@@ -27,6 +27,8 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
   private foreignKeys: string[] = [];
   private tableKeys: string[] = [];
   private targets: RelatedQueryModel[] = [];
+  // usePrimary(): these queries run on the write database (DATABASE_URL, or the writes of database-config.ts), not on a read replica
+  private onPrimary = false;
 
   constructor(table: string, encryptedColumns: string[]  = []) {
     super();
@@ -243,6 +245,16 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
 
 
 
+  /**
+   * Run this query and the queries of its relations on the write database (DATABASE_URL, or the writes of database-config.ts) instead
+   * of a read replica: for a read that must see a write made just before.
+   */
+  usePrimary(): this
+  {
+    this.onPrimary = true;
+    return this;
+  }
+
   // the first row with its relations, or null
   async first(): Promise<any>
   {
@@ -262,7 +274,8 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
   {
     const queries =  this.build();
 
-    const responseOne: Row[] = await this.hydrator.hydrateAll(await this.connection.rows(queries[0])) as Row[];
+    const parents = await this.connection.readRows(queries[0], { primary: this.onPrimary });
+    const responseOne: Row[] = await this.hydrator.hydrateAll(parents) as Row[];
 
     // no relation asked or no parent found: nothing to attach
     if (this.targets.length === 0 || responseOne.length === 0) {
@@ -285,7 +298,9 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
       }
 
       // the related model loads its own rows, with its own column casing and decryption
-      const responseTwo: Row[] = await this.targets[relation].selectQuery()
+      const related = this.targets[relation].selectQuery();
+      if (this.onPrimary) related.usePrimary();
+      const responseTwo: Row[] = await related
         .whereIn(this.hydrator.camelToSnakeCase(foreignKey), keysList)
         .execute();
 

@@ -6,6 +6,8 @@ import { TableTemplate } from "./templates/table.template";
 import { LakesFilesService } from "./lakes-files.service";
 import { LakesCtlService } from "./lakes-ctl.service";
 import { LakesKey } from "./tools/lakes-key";
+import { DatabaseConfigTemplate } from "./templates/database-config.template";
+import { LakesEnv } from "./tools/lakes-env";
 
 // 
 @Injectable()
@@ -24,6 +26,8 @@ export class LakesServiceProvider extends Container
       MigrationService,
       LakesFilesService,
       LakesKey,
+      DatabaseConfigTemplate,
+      LakesEnv,
       LakesCtlService
     ]);
     

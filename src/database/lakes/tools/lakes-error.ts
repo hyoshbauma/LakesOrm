@@ -135,7 +135,7 @@ export function toLakesOrmError(error: unknown, context: { sql?: string; connect
       : driverError.code === '3D000' ? 'the database does not exist'
       : driverError.message;
     return new ConnectionError(
-      `could not connect to PostgreSQL at ${target}: ${reason}. Check DATABASE_URL and that the server is running`,
+      `could not connect to PostgreSQL at ${target}: ${reason}. Check DATABASE_URL (or src/database/lakes/database-config.ts) and that the server is running`,
       { cause: error, code: driverError.code },
     );
   }

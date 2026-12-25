@@ -8,6 +8,14 @@ import type { LakesOrm } from '../interfaces/driver';
 import type { TableSettings } from '../interfaces/encryption';
 import { LakesHydrator } from '../hydrator/lakes-hydrator';
 import type { LakesPoolSettings, LakesPoolStats, LakesPoolWaitTime } from '../interfaces/pool';
+import { existsSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { databaseConfigPath } from './files-location';
+import { warnOnce, lakesLogger } from './lakes-logger';
+import type { DatabaseConfig, DatabaseConnectionConfig } from '../interfaces/database-config';
+
+type DatabaseList = 'writes' | 'replicas';
 
 /**
  * The open transaction of the code running now (a DB.transaction() callback, or the code after
@@ -21,6 +29,12 @@ export const transactions = new AsyncLocalStorage<TransactionContext>();
  */
 export const transactionOperations = new AsyncLocalStorage<true>();
 
+/**
+ * The sticky session of the code running now (DB.sticky(work), one per request): set once `work` has
+ * written, so its next reads go to the write database instead of a read replica.
+ */
+export const stickySessions = new AsyncLocalStorage<{ wrote: boolean }>();
+
 /** The pg Pool calls a LakesPool uses; a pg Pool, or a fake one in tests. */
 export type PgPool = Pick<Pool, 'query' | 'connect' | 'end'> & Partial<Pick<Pool, 'ending' | 'totalCount' | 'idleCount' | 'waitingCount'>>;
 
@@ -28,7 +42,7 @@ export type PgPool = Pick<Pool, 'query' | 'connect' | 'end'> & Partial<Pick<Pool
  * How LakesORM reaches the database: the connection pools and every query sent on them.
  *
  * Made with no arguments (`new LakesPool()`), it is a database connection: the one each builder,
- * model and service holds. It reads DATABASE_URL and DB_DRIVER from .env when it is made, and sends
+ * model and service holds. It reads DATABASE_URL from .env when it is made (the driver on every use), and sends
  * every query (sendQuery(), rows(), firstRow()) on the shared pool of DATABASE_URL, or on the client
  * of the open transaction. Made with a pg pool (LakesPool.open()), it is that pool.
  *
@@ -45,10 +59,21 @@ export type PgPool = Pick<Pool, 'query' | 'connect' | 'end'> & Partial<Pick<Pool
  *
  * The class keeps the open pools, one per connection string, shared by every connection:
  * LakesPool.pool(), get(), set(), delete() and closeAll() (what DB.disconnect() runs).
+ *
+ * The project's configuration: LakesPool loads src/database/lakes/database-config.ts (`bun run lakes
+ * database --config`), when the project has one, the first time it needs a setting (databaseConfig()).
+ * Its driver, appKey, connectionLimit and connectionWaitTime come before DB_DRIVER, APP_KEY,
+ * CONNECTION_LIMIT and CONNECTION_WAIT_TIME of .env; its `writes` replace DATABASE_URL (the first
+ * one, or the next one once it can't be reached), and reads (readRows(), readFirstRow(): the SELECTs of
+ * the query builders) go to its `replicas` in turn. Each database gets a pool of its own, with the same
+ * settings. Every query inside a transaction runs on the transaction's client.
  */
 export class LakesPool {
   /** The open pools, one per connection string. */
   private static readonly pools = new Map<string | undefined, LakesPool>();
+
+  /** When the last write made outside DB.sticky() was sent (Date.now()); 0: none yet. */
+  private static lastWrite = 0;
 
   /** How many connections a pool keeps open when CONNECTION_LIMIT is not set. */
   static readonly DEFAULT_SIZE = 10;
@@ -59,8 +84,10 @@ export class LakesPool {
   /** The drivers whose wait time can be set with CONNECTION_WAIT_TIME. */
   static readonly WAIT_TIME_DRIVERS: readonly string[] = ['pgsql'];
 
-  /** DB_DRIVER from .env when it was made ('' when it is not set), or the driver of its settings; only pgsql is supported. */
-  readonly driver: string;
+  /** The driver of its settings, or else the driver of the project (LakesPool.driver(), read on every use); only pgsql is supported. */
+  get driver(): string {
+    return this.settings?.driver ?? LakesPool.driver();
+  }
   /** DATABASE_URL when it was made, or the connection string of its settings. */
   readonly connectionString?: string;
   /** The driver and where queries run; tests replace it with a fake. */
@@ -77,17 +104,18 @@ export class LakesPool {
     readonly settings?: LakesPoolSettings,
     readonly hydrator: LakesHydrator = new LakesHydrator(),
   ) {
-    this.driver = settings?.driver ?? LakesPool.driver();
     this.connectionString = settings?.connectionString ?? process.env.DATABASE_URL;
-    this.lakesOrm = this.connectionFor(this.driver);
+    this.lakesOrm = this.connectionFor();
   }
 
   /** The error of a missing DATABASE_URL (without it, pg would quietly try localhost:5432). */
   static readonly MISSING_URL = "LakesORM: DATABASE_URL is not set. Add it to the project's .env, for example "
-    + "DATABASE_URL=postgres://user:password@localhost:5432/my_database";
+    + "DATABASE_URL=postgres://user:password@localhost:5432/my_database, or list the database in the writes of "
+    + "src/database/lakes/database-config.ts (bun run lakes database --config)";
 
   /** The error of a missing DB_DRIVER. */
-  static readonly MISSING_DRIVER = "LakesORM: DB_DRIVER is not set. Add it to the project's .env: DB_DRIVER=pgsql";
+  static readonly MISSING_DRIVER = "LakesORM: DB_DRIVER is not set. Add it to the project's .env: DB_DRIVER=pgsql "
+    + "(or set driver in src/database/lakes/database-config.ts)";
 
   /**
    * A database connection for one table: its queries go to the shared pool of DATABASE_URL (or the open
@@ -135,10 +163,263 @@ export class LakesPool {
     await Promise.all(pools.filter((pool) => !pool.ending).map((pool) => pool.end()));
   }
 
-  /** DB_DRIVER from .env ('' when it is not set). */
+  /** The driver: `driver` of database-config.ts, or DB_DRIVER of .env ('' when neither is set). */
   static driver(): string {
-    return process.env.DB_DRIVER ?? '';
+    return LakesPool.setting('driver', 'DB_DRIVER') ?? '';
   }
+
+  // ---- the project's database configuration: src/database/lakes/database-config.ts ----
+
+  // undefined: not loaded yet; null: the project has none
+  private static databaseConfigValue: DatabaseConfig | null | undefined;
+  // the replica the next read goes to
+  private static nextRead = 0;
+  // the write database in use: the first one, until it can't be reached
+  private static writeIndex = 0;
+
+  /**
+   * The project's database configuration: src/database/lakes/database-config.ts (`bun run lakes database
+   * --config`), loaded from the working directory the first time a setting is needed (the driver,
+   * APP_KEY, the pool size, a database...); null when the project has none. A file that can't be loaded
+   * is a ConfigurationError, and is loaded again the next time, once it is fixed.
+   */
+  static databaseConfig(): DatabaseConfig | null {
+    if (LakesPool.databaseConfigValue === undefined) LakesPool.loadDatabaseConfig();
+    return LakesPool.databaseConfigValue ?? null;
+  }
+
+  /** Use `config` (null: none) instead of the file: what defineDatabaseConfig() and tests call. */
+  static useDatabaseConfig(config: DatabaseConfig | null): void {
+    LakesPool.databaseConfigValue = config;
+    LakesPool.nextRead = 0;
+    LakesPool.writeIndex = 0;
+  }
+
+  /** Forget the configuration: the next setting needed loads the file again. */
+  static resetDatabaseConfig(): void {
+    LakesPool.useDatabaseConfig(null);
+    LakesPool.databaseConfigValue = undefined;
+  }
+
+  /**
+   * Loads the configuration from `file` (relative to the working directory) and uses it: its default
+   * export. Null, and no configuration, when there is no such file. Loaded synchronously, so that the
+   * first setting needed has it, even before any query (APP_KEY to encrypt a value, for example).
+   */
+  static loadDatabaseConfig(file: string = databaseConfigPath): DatabaseConfig | null {
+    const filePath = path.resolve(process.cwd(), file);
+    if (!existsSync(filePath)) {
+      LakesPool.useDatabaseConfig(null);
+      return null;
+    }
+
+    let module: { default?: unknown };
+    try {
+      module = createRequire(import.meta.url)(filePath);
+    } catch (error) {
+      throw new ConfigurationError(`LakesORM: ${file} could not be loaded: ${(error as Error).message}`, { cause: error });
+    }
+
+    // a file that only calls defineDatabaseConfig() has set it already
+    const config = module.default ?? LakesPool.databaseConfigValue;
+    if (typeof config !== 'object' || config === null) {
+      throw new ConfigurationError(
+        `LakesORM: ${file} must export its configuration as default: export default defineDatabaseConfig({ writes: [...], replicas: [...] })`
+      );
+    }
+
+    for (const list of ['writes', 'replicas'] as const) {
+      const entries = (config as DatabaseConfig)[list];
+      if (entries !== undefined && !Array.isArray(entries)) {
+        throw new ConfigurationError(`LakesORM: ${list} in ${file} must be a list of databases`);
+      }
+    }
+
+    LakesPool.useDatabaseConfig(config as DatabaseConfig);
+    return config as DatabaseConfig;
+  }
+
+  /**
+   * A setting of database-config.ts (driver, appKey, connectionLimit, connectionWaitTime), or else the
+   * variable `env` of .env; undefined when neither is set.
+   */
+  static setting(field: 'driver' | 'appKey' | 'connectionLimit' | 'connectionWaitTime', env: string): string | undefined {
+    const value = LakesPool.databaseConfig()?.[field];
+    if (value !== undefined && value !== null && String(value).trim() !== '') return String(value);
+    return process.env[env];
+  }
+
+  /** APP_KEY, the key of encrypted columns and ids: `appKey` of database-config.ts, or APP_KEY of .env. */
+  static appKey(): string | undefined {
+    return LakesPool.setting('appKey', 'APP_KEY');
+  }
+
+  /** How long after a write, outside DB.sticky(), the reads go to the write database, by default. */
+  static readonly STICKY_SECONDS = 1;
+
+  /** Whether a read that follows a write goes to the write database: `sticky` of the configuration, on when left out. */
+  static stickyReads(): boolean {
+    return LakesPool.databaseConfig()?.sticky !== false;
+  }
+
+  /** `stickySeconds` of the configuration, STICKY_SECONDS when left out; anything but a number of 0 or more is a ConfigurationError. */
+  static stickySeconds(): number {
+    const seconds = LakesPool.databaseConfig()?.stickySeconds;
+    if (seconds === undefined) return LakesPool.STICKY_SECONDS;
+    if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) {
+      throw new ConfigurationError(`LakesORM: stickySeconds in ${databaseConfigPath} must be a number of seconds, 0 or more (it is '${seconds}')`);
+    }
+    return seconds;
+  }
+
+  /** The error of a database-config.ts whose `writes` gives no database. */
+  static readonly MISSING_WRITE = `LakesORM: ${databaseConfigPath} has no write database: its writes are empty, or the `
+    + `variables they read are not set. Set them in .env (DB_HOST, DB_USERNAME, DB_PASSWORD, DB_DATABASE, or DATABASE_URL with `
+    + `--url), or list the database in writes: { host, port, username, password, database } or { url }`;
+
+  /**
+   * The connection string of the write database in use: the first of `writes` that is set, or the next
+   * one after writeFailed(); undefined when the project has no database-config.ts (DATABASE_URL is used).
+   * With a database-config.ts, the write database is required: empty `writes` (or writes whose
+   * variables are all missing) are a ConfigurationError that says what to set.
+   */
+  static writeUrl(): string | undefined {
+    if (LakesPool.databaseConfig() === null) return undefined;
+
+    const writes = LakesPool.configured('writes');
+    if (writes.length === 0) throw new ConfigurationError(LakesPool.MISSING_WRITE);
+
+    const { entry, index } = writes[LakesPool.writeIndex % writes.length]!;
+    return LakesPool.toUrl(entry, 'writes', index);
+  }
+
+  /**
+   * `url` could not be reached: when it is the write database in use and `writes` has another one,
+   * the next queries go to the next one (back to the first after the last).
+   */
+  static writeFailed(url: string | undefined): void {
+    const writes = LakesPool.configured('writes');
+    if (writes.length < 2 || url === undefined) return;
+
+    let current: string;
+    try {
+      current = LakesPool.writeUrl()!;
+    } catch {
+      return;
+    }
+    if (current !== url) return;
+
+    const from = LakesPool.writeIndex % writes.length;
+    LakesPool.writeIndex = (from + 1) % writes.length;
+    lakesLogger().warn(
+      `LakesORM: write database ${writes[from]!.index + 1} of ${databaseConfigPath} could not be reached; `
+      + `the next queries go to write database ${writes[LakesPool.writeIndex]!.index + 1}`
+    );
+  }
+
+  /**
+   * The connection string of the replica the next read goes to, in turn; undefined when there is no
+   * replica that can be used (reads go where the writes go). A replica that is not set is left out;
+   * one set only in part, or with a wrong port or URL, is left out with a warning.
+   */
+  static nextReplica(): string | undefined {
+    const replicas: string[] = [];
+    for (const { entry, index } of LakesPool.configured('replicas')) {
+      try {
+        replicas.push(LakesPool.toUrl(entry, 'replicas', index));
+      } catch (error) {
+        if (!(error instanceof ConfigurationError)) throw error;
+        warnOnce(`${error.message.replace(/\. .*$/, '')}: reads leave it out`);
+      }
+    }
+    if (replicas.length === 0) return undefined;
+
+    const index = LakesPool.nextRead % replicas.length;
+    LakesPool.nextRead = (index + 1) % replicas.length;
+    return replicas[index];
+  }
+
+  // the databases of `list` that are set (an entry whose variables are all missing is left out), with their place in the list
+  private static configured(list: DatabaseList): { entry: DatabaseConnectionConfig | string | undefined; index: number }[] {
+    const entries: (DatabaseConnectionConfig | string | undefined)[] = LakesPool.databaseConfig()?.[list] ?? [];
+    return entries
+      .map((entry, index) => ({ entry, index }))
+      .filter(({ entry }) => !LakesPool.isUnset(entry));
+  }
+
+  /** Whether `entry` gives no database at all: no url, or none of host, username and database (port and password alone don't count). */
+  static isUnset(entry: DatabaseConnectionConfig | string | undefined | null): boolean {
+    const blank = (value: unknown) => value === undefined || value === null || (typeof value === 'string' && value.trim() === '');
+    if (blank(entry)) return true;
+    if (typeof entry !== 'object' || entry === null) return false;
+    if ('url' in entry) return blank(entry.url);
+    return blank(entry.host) && blank(entry.username) && blank(entry.database);
+  }
+
+  /**
+   * The connection string of one database of the configuration: its URL, or one made from its host,
+   * port, username, password and database (special characters percent-encoded).
+   */
+  static toUrl(entry: DatabaseConnectionConfig | string | undefined, list: DatabaseList, index: number): string {
+    const name = `${list === 'writes' ? 'write database' : 'replica'} ${index + 1} in ${databaseConfigPath}`;
+
+    if (typeof entry === 'string' || (typeof entry === 'object' && entry !== null && 'url' in entry)) {
+      const url = typeof entry === 'string' ? entry : entry.url;
+      if (typeof url !== 'string' || url.trim() === '') {
+        throw new ConfigurationError(
+          `LakesORM: ${name} has no url. Set the variable it reads in .env, `
+          + `for example postgres://user:password@host:5432/my_database, or remove it from ${list}`
+        );
+      }
+      LakesPool.checkEntryUrl(url, name);
+      return url;
+    }
+
+    if (typeof entry !== 'object' || entry === null) {
+      throw new ConfigurationError(
+        `LakesORM: ${name} must be { host, port, username, password, database } or { url }`
+      );
+    }
+
+    const missing = (['host', 'username', 'database'] as const).filter((field) => {
+      const value = entry[field];
+      return typeof value !== 'string' || value.trim() === '';
+    });
+    if (missing.length > 0) {
+      throw new ConfigurationError(
+        `LakesORM: ${name} has no ${missing.join(', ')}. Set the variables it reads in .env `
+        + `(DB_HOST, DB_USERNAME, DB_DATABASE ... in the generated file), or remove it from ${list}`
+      );
+    }
+
+    const port = entry.port === undefined || String(entry.port).trim() === '' ? 5432 : Number(entry.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new ConfigurationError(`LakesORM: the port of ${name} must be a whole number from 1 to 65535 (it is '${entry.port}')`);
+    }
+
+    const host = entry.host!.trim();
+    // an IPv6 address goes between brackets in a URL
+    const hostPart = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+    const password = entry.password ? `:${encodeURIComponent(entry.password)}` : '';
+
+    const url = `postgres://${encodeURIComponent(entry.username!)}${password}@${hostPart}:${port}/${encodeURIComponent(entry.database!)}`;
+    LakesPool.checkEntryUrl(url, name);
+    return url;
+  }
+
+  private static checkEntryUrl(url: string, name: string): void {
+    if (!/^postgres(ql)?:\/\//i.test(url)) return;
+    try {
+      new URL(url);
+    } catch {
+      // the URL holds the password: it stays out of the message
+      throw new ConfigurationError(
+        `LakesORM: ${name} is not a valid URL: percent-encode the special characters `
+        + `of the user name and password (# as %23, / as %2F, @ as %40, : as %3A), or give it as host, port, username, password, database`
+      );
+    }
+  }
+
 
   /**
    * The settings of the pool of DATABASE_URL, for the driver of DB_DRIVER: those of the open pool,
@@ -171,9 +452,9 @@ export class LakesPool {
     return { size, waitTime, open: 0, idle: 0, waiting: 0 };
   }
 
-  // DATABASE_URL and DB_DRIVER from .env; a ConfigurationError when one is missing
+  // the write database (database-config.ts, once loaded, else DATABASE_URL) and DB_DRIVER; a ConfigurationError when one is missing
   private static environment(): { connectionString: string; driver: string } {
-    const connectionString = process.env.DATABASE_URL;
+    const connectionString = LakesPool.writeUrl() ?? process.env.DATABASE_URL;
     if (!connectionString) throw new ConfigurationError(LakesPool.MISSING_URL);
 
     const driver = LakesPool.driver();
@@ -238,7 +519,7 @@ export class LakesPool {
     const fallback = LakesPool.DEFAULT_WAIT_TIME[driver] ?? LakesPool.DEFAULT_WAIT_TIME.pgsql!;
     if (!LakesPool.WAIT_TIME_DRIVERS.includes(driver)) return fallback;
 
-    const setting = process.env.CONNECTION_WAIT_TIME ?? process.env.connection_wait_time;
+    const setting = LakesPool.setting('connectionWaitTime', 'CONNECTION_WAIT_TIME') ?? process.env.connection_wait_time;
     if (setting === undefined || setting.trim() === '') return fallback;
     if (setting.trim().toLowerCase() === 'infinite') return 'infinite';
 
@@ -266,7 +547,7 @@ export class LakesPool {
    * DEFAULT_SIZE when it is not set. Anything but a whole number of 1 or more is a ConfigurationError.
    */
   static size(): number {
-    const setting = process.env.CONNECTION_LIMIT ?? process.env.connection_limit;
+    const setting = LakesPool.setting('connectionLimit', 'CONNECTION_LIMIT') ?? process.env.connection_limit;
     if (setting === undefined || setting.trim() === '') return LakesPool.DEFAULT_SIZE;
 
     const size = Number(setting);
@@ -292,7 +573,7 @@ export class LakesPool {
 
   // the pg pool: its own, or for a connection the one of the shared pool of DATABASE_URL (opened if it is not yet)
   private pgPool(): PgPool {
-    return this.pool ?? LakesPool.pool(this.connectionString, this.driver).pool!;
+    return this.pool ?? LakesPool.pool(this.primaryUrl(), this.driver).pool!;
   }
 
   /** Runs one query on an open connection, which goes back to the pool when the query is done. */
@@ -308,18 +589,18 @@ export class LakesPool {
   /** Closes every connection; the pool can't be used after. A connection ends the shared pool of its DATABASE_URL. */
   async end(): Promise<void> {
     if (this.pool) return this.pool.end();
-    await LakesPool.get(this.connectionString)?.end();
+    await LakesPool.get(this.primaryUrl())?.end();
   }
 
   /** Whether end() was called. */
   get ending(): boolean {
-    return this.pool ? this.pool.ending ?? false : LakesPool.get(this.connectionString)?.ending ?? false;
+    return this.pool ? this.pool.ending ?? false : LakesPool.get(this.primaryUrl())?.ending ?? false;
   }
 
   /** How many connections are open, idle and waited for now (for a connection, those of the shared pool; none opened). */
   stats(): LakesPoolStats {
     if (!this.pool) {
-      const shared = LakesPool.get(this.connectionString);
+      const shared = LakesPool.get(this.primaryUrl());
       if (shared && !shared.ending) return shared.stats();
     }
     return {
@@ -333,6 +614,15 @@ export class LakesPool {
 
   // ---- the database connection ----
 
+  /**
+   * The connection string of the database writes go to: its own for an open pool; for a connection,
+   * the write database of database-config.ts in use (required when the project has that file), else DATABASE_URL.
+   */
+  primaryUrl(): string | undefined {
+    if (this.pool) return this.connectionString;
+    return LakesPool.writeUrl() ?? this.connectionString;
+  }
+
   /** Where a query runs now: the client of the open DB.transaction() around it, or the shared pool. */
   queryConnection(): LakesPool | PoolClient {
     if (transactionOperations.getStore()) {
@@ -344,11 +634,11 @@ export class LakesPool {
     }
 
     const transaction = transactions.getStore();
-    if (!transaction) return LakesPool.pool(this.connectionString, this.driver);
+    if (!transaction) return LakesPool.pool(this.primaryUrl(), this.driver);
 
     if (!transaction.open) {
       // after DB.commit() / DB.rollBack(), the code that follows is back on the pool
-      if (transaction.manual) return LakesPool.pool(this.connectionString, this.driver);
+      if (transaction.manual) return LakesPool.pool(this.primaryUrl(), this.driver);
       throw new LakesError("LakesORM: a query ran after its DB.transaction() ended; await every query inside the callback");
     }
 
@@ -356,19 +646,63 @@ export class LakesPool {
   }
 
   /**
+   * Where a read runs now: the client of the open transaction (a read there must see its writes);
+   * the write database when the read follows a write (sticky session); else the pool of the next
+   * read replica of database-config.ts, else the shared pool.
+   */
+  replicaConnection(): LakesPool | PoolClient {
+    const primary = this.queryConnection();
+    if (!(primary instanceof LakesPool)) return primary;
+    // sticky session: a read that follows a write goes where the write went
+    if (LakesPool.afterWrite()) return primary;
+
+    const replica = LakesPool.nextReplica();
+    return replica === undefined ? primary : LakesPool.pool(replica, this.driver);
+  }
+
+  /**
    * Sends one query and returns pg's result: a ConnectionError when PostgreSQL can't be reached,
    * a QueryError (with the SQL, the SQLSTATE code and a readable message) when it rejects the query.
    */
   async sendQuery(sql: string, params: unknown[] = [], connection?: LakesPool | PoolClient): Promise<QueryResult | QueryResult[]> {
+    // anything but a read may write: the reads that follow it go to the write database
+    LakesPool.wrote();
+
     // on the pool, the query runs on one of its open connections, which goes back to the pool for
     // the next query; in a transaction, on the transaction's client
-    const target = connection ?? this.lakesOrm.db;
+    return this.send(sql, params, connection ?? this.lakesOrm.db);
+  }
 
+  private async send(sql: string, params: unknown[], target: LakesPool | PoolClient): Promise<QueryResult | QueryResult[]> {
     try {
       return await target.query(sql, params);
     } catch (error) {
-      throw toLakesOrmError(error, { sql, connectionString: this.connectionString });
+      throw this.failure(error, target, sql);
     }
+  }
+
+  /**
+   * Notes a write: in a DB.sticky() session, its next reads go to the write database; elsewhere,
+   * every read for stickySeconds (database-config.ts).
+   */
+  static wrote(): void {
+    const session = stickySessions.getStore();
+    if (session) session.wrote = true;
+    else LakesPool.lastWrite = Date.now();
+  }
+
+  /** Whether a read now follows a write, so goes to the write database (sticky sessions of database-config.ts). */
+  static afterWrite(): boolean {
+    if (!LakesPool.stickyReads()) return false;
+
+    const session = stickySessions.getStore();
+    if (session) return session.wrote;
+    return LakesPool.lastWrite > 0 && Date.now() - LakesPool.lastWrite < LakesPool.stickySeconds() * 1000;
+  }
+
+  /** Forget the writes made outside DB.sticky(); for tests. */
+  static forgetWrites(): void {
+    LakesPool.lastWrite = 0;
   }
 
   /** The rows of a query; of its last statement when it has several (CREATE TABLE + CREATE INDEX). */
@@ -382,6 +716,27 @@ export class LakesPool {
   /** The first row of a query, or null. */
   async firstRow<T>(query: BuiltQuery): Promise<T | null> {
     const rows = await this.rows<T>(query);
+    return rows[0] ?? null;
+  }
+
+  /**
+   * The rows of a read (a SELECT): on a read replica when the project has some (database-config.ts,
+   * loaded by the first query), else where every other query runs. Inside a transaction, on its client;
+   * after a write (sticky session), or with `primary` (usePrimary()), on the write database.
+   * A read does not make the next reads sticky.
+   */
+  async readRows<T>(query: BuiltQuery, options: { primary?: boolean } = {}): Promise<T[]> {
+    // a read is not a write: it does not make the next reads sticky
+    const target = options.primary ? this.lakesOrm.db : this.lakesOrm.read ?? this.lakesOrm.db;
+    const result = await this.send(query.sql, query.params, target);
+    const last = Array.isArray(result) ? result[result.length - 1] : result;
+
+    return last?.rows ?? [];
+  }
+
+  /** The first row of a read, or null: see readRows(). */
+  async readFirstRow<T>(query: BuiltQuery, options: { primary?: boolean } = {}): Promise<T | null> {
+    const rows = await this.readRows<T>(query, options);
     return rows[0] ?? null;
   }
 
@@ -403,44 +758,84 @@ export class LakesPool {
   }
 
   /** A client of the pool, for a transaction; a failure to connect is a ConnectionError. */
-  async connectClient(pool: LakesPool = this.sharedPool()): Promise<PoolClient> {
+  async connectClient(pool?: LakesPool): Promise<PoolClient> {
+    const target = pool ?? this.sharedPool();
+
     try {
-      return await pool.connect();
+      return await target.connect();
     } catch (error) {
-      throw toLakesOrmError(error, { connectionString: this.connectionString });
+      throw this.failure(error, target);
     }
   }
 
-  // the pool is looked up on every use, so a builder made before MigrationService.close()
-  // or before DATABASE_URL was set still works
-  private connectionFor(driver: string): LakesOrm {
+  // the LakesError of a failed query or connection, naming the database it was sent to (a replica or a
+  // write database of database-config.ts, not DATABASE_URL); a write database that can't be reached
+  // gives its place to the next one of database-config.ts
+  private failure(error: unknown, target: LakesPool | PoolClient, sql?: string): unknown {
+    const connectionString = target instanceof LakesPool ? target.connectionString ?? this.connectionString : this.connectionString;
+    const failure = toLakesOrmError(error, { sql, connectionString });
+
+    if (target instanceof LakesPool && LakesPool.unreachable(failure)) LakesPool.writeFailed(target.connectionString);
+    return failure;
+  }
+
+  /**
+   * The driver codes of a database that can't take writes now: it can't be reached, is shutting down or
+   * starting, or is read-only (a primary turned into a standby). A wrong password or a pool whose
+   * connections are all busy is not one of them.
+   */
+  static readonly UNREACHABLE_CODES: readonly string[] = [
+    'ECONNREFUSED', 'ENOTFOUND', 'EHOSTUNREACH', 'ENETUNREACH', 'ETIMEDOUT', 'ECONNRESET', 'EAI_AGAIN',
+    '57P01', '57P02', '57P03', '25006',
+  ];
+
+  // whether `failure` says the database can't take writes now (see UNREACHABLE_CODES)
+  private static unreachable(failure: unknown): boolean {
+    const code = (failure as { code?: unknown })?.code;
+    return failure instanceof LakesError && typeof code === 'string' && LakesPool.UNREACHABLE_CODES.includes(code);
+  }
+
+  // the pool and the driver are looked up on every use, so a builder made before MigrationService.close(),
+  // before DATABASE_URL was set or before database-config.ts was loaded still works; a missing or
+  // unsupported driver is an error at the first query, so that importing a model does not fail
+  private connectionFor(): LakesOrm {
     const connection = this;
-
-    if (!driver) {
-      return {
-        driver,
-        get db(): never {
-          throw new ConfigurationError(LakesPool.MISSING_DRIVER);
-        },
-      };
-    }
-
-    if (driver == 'pgsql') {
-      return {
-        driver,
-        get db() { return connection.queryConnection(); },
-      };
-    }
-
-    // any other driver (mysql included) is not supported yet: the error comes with the first query,
-    // so that importing a model does not fail
-    return {
-      driver,
-      get db(): never {
+    const supported = (): void => {
+      const driver = connection.driver;
+      if (!driver) throw new ConfigurationError(LakesPool.MISSING_DRIVER);
+      // any other driver (mysql included) is not supported yet
+      if (driver !== 'pgsql') {
         throw new ConfigurationError(
           `LakesORM: DB_DRIVER '${driver}' is not supported; LakesORM runs on PostgreSQL: set DB_DRIVER=pgsql or remove it`
         );
-      },
+      }
+    };
+
+    return {
+      get driver() { return connection.driver; },
+      get db() { supported(); return connection.queryConnection(); },
+      get read() { supported(); return connection.replicaConnection(); },
     };
   }
+}
+
+/**
+ * The database configuration of the project, in src/database/lakes/database-config.ts (made by
+ * `bun run lakes database --config`):
+ *
+ *   export default defineDatabaseConfig({
+ *     driver: process.env.DB_DRIVER,
+ *     appKey: process.env.APP_KEY,
+ *     connectionLimit: process.env.CONNECTION_LIMIT,
+ *     connectionWaitTime: process.env.CONNECTION_WAIT_TIME,
+ *     writes: [{ host: process.env.DB_HOST, port: process.env.DB_PORT, username: ..., password: ..., database: ... }],
+ *     replicas: [{ url: process.env.DATABASE_READ_URL }],
+ *   });
+ *
+ * LakesPool loads that file by itself the first time it needs a setting; importing it earlier (in
+ * the application's entry file) uses it from then on.
+ */
+export function defineDatabaseConfig(config: DatabaseConfig): DatabaseConfig {
+  LakesPool.useDatabaseConfig(config);
+  return config;
 }

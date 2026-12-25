@@ -65,6 +65,21 @@ program
   });
 
 
+program
+  .command('database')
+  .description('Configure the databases: write src/database/lakes/database-config.ts (write databases and read replicas)')
+  .option('-c, --config', 'Write database-config.ts; each database given by host, port, username, password, database')
+  .option('-u, --url', 'With -c: give each database by its URL instead')
+  .option('-f, --force', 'With -c: replace a database-config.ts that is already there')
+  .action(async (options, command: Command) => {
+    if (!options.config) command.help({ error: true });
+    if ((options.url || options.force) && !options.config) command.error('error: --url and --force only go with -c (--config)');
+
+    await lakesCtl.createDatabaseConfig({ config: options.config, url: options.url, force: options.force });
+
+  });
+
+
 program.parseAsync().catch((error) => {
   lakesLogger().error(describeFailure(error));
   // exit now: after a failure the pool can still hold idle clients, which keep the process alive

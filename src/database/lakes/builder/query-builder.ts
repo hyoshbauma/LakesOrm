@@ -24,6 +24,8 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
   private params: unknown[] = [];
   private conditions: string[] = [];
   private whereParams: number[] = [];
+  // usePrimary(): the SELECT runs on the write database (DATABASE_URL, or the writes of database-config.ts), not on a read replica
+  private onPrimary = false;
 
   // type only: the types of the selected columns, in order, once select() is called
   // (insertUsing() checks them against the columns they go into). Unknown before.
@@ -513,7 +515,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
     };
 
     // { count: "5" }: PostgreSQL returns COUNT(*) as a string
-    const data = await this.connection.firstRow(query) as { count: string | number };
+    const data = await this.readFirstRow(query) as { count: string | number };
 
     return  Number(data.count);
   }
@@ -523,7 +525,33 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
   {
     const query =  this.build();
 
-    return this.connection.rows(query);
+    return this.readRows(query);
+  }
+
+  /**
+   * Run this SELECT on the write database (DATABASE_URL, or the writes of database-config.ts) instead of a read replica: for a read
+   * that must see a write made just before, which a replica may not have received yet.
+   * Without read replicas (database-config.ts), every query already runs there.
+   *
+   *   await userTable.create({ email });
+   *   const user = await userTable.selectQuery().usePrimary().where('email', email).first();
+   */
+  usePrimary(): this
+  {
+    this.onPrimary = true;
+    return this;
+  }
+
+  // the rows of a SELECT of this builder: on a read replica, unless usePrimary()
+  private readRows<R>(query: BuiltQuery): Promise<R[]>
+  {
+    return this.connection.readRows<R>(query, { primary: this.onPrimary });
+  }
+
+  private async readFirstRow<R>(query: BuiltQuery): Promise<R | null>
+  {
+    const rows = await this.readRows<R>(query);
+    return rows[0] ?? null;
   }
 
   // run the SELECT: the rows, camelCase and decrypted; their type has the keys of the aliases too
@@ -531,7 +559,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
   {
     const query =  this.build();
 
-    const rows = this.readAliases(await this.connection.rows<Record<string, unknown>>(query));
+    const rows = this.readAliases(await this.readRows<Record<string, unknown>>(query));
 
     return this.hydrator.hydrateAll(rows) as AliasedRow<T, Q>[];
   }

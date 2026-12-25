@@ -115,12 +115,17 @@ bun add  @blm/lakesorm
 
 `DATABASE_URL` and `DB_DRIVER` must be set in the project's `.env`: LakesORM has no defaults for them. When one is missing, the first query that needs it throws a `ConfigurationError` that names it.
 
+With a `src/database/lakes/database-config.ts` (`bun run lakes database --config`), the write database comes from its `writes` instead of `DATABASE_URL` (and it is required there), and its `driver`, `appKey`, `connectionLimit` and `connectionWaitTime` come before `DB_DRIVER`, `APP_KEY`, `CONNECTION_LIMIT` and `CONNECTION_WAIT_TIME`: see [Database configuration](#database-configuration-write-databases-and-read-replicas).
+
 | Variable | Purpose |
 |---|---|
 | `DATABASE_URL` | The Postgres connection string: `postgres://user:password@localhost:5432/my_database` |
 | `DB_DRIVER` | The driver: `pgsql`, the only one supported |
 | `CONNECTION_LIMIT` | Optional. How many connections the pool keeps open and reuses at most; `10` when it is not set |
 | `CONNECTION_WAIT_TIME` | Optional, PostgreSQL only. How long a query waits for a connection before it fails, in seconds (`30`, `2.5`), or `infinite`; `infinite` (no limit) when it is not set. With `mysql` the wait is always 10 seconds |
+| `DB_HOST`, `DB_PORT`, `DB_USERNAME`, `DB_PASSWORD`, `DB_DATABASE` | Only with the `src/database/lakes/database-config.ts` that `bun run lakes database --config` writes: the write database, which then replaces `DATABASE_URL`. Required there (`DB_PORT` is 5432 when empty, `DB_PASSWORD` can be empty): without them every query fails with a `ConfigurationError`. See [Database configuration](#database-configuration-write-databases-and-read-replicas) |
+| `DB_READ_HOST`, `DB_READ_PORT`, `DB_READ_USERNAME`, `DB_READ_PASSWORD`, `DB_READ_DATABASE` | Optional, with that `database-config.ts`: the read replica. While they are empty, every query goes to the write database |
+| `DATABASE_READ_URL` | Optional, with a `database-config.ts` written by `--config --url`: the read replica's URL (the write database is `DATABASE_URL`). While it is empty, every query goes to `DATABASE_URL` |
 | `APP_KEY` | Optional: only a project with encrypted columns or ids needs it. Key for encrypted columns and ids: 32 random bytes, base64-encoded. `bun run lakes key -g` makes one and writes it in `.env`. There is no built-in key: without `APP_KEY`, writing or reading an encrypted column or id throws a `ConfigurationError`. Keep it secret, and keep the same key: values encrypted with one key can't be read with another |
 
 ```bash
@@ -130,6 +135,18 @@ DB_DRIVER=pgsql
 APP_KEY="<written by: bun run lakes key -g>"   # optional
 CONNECTION_LIMIT=10   # optional, 10 by default
 CONNECTION_WAIT_TIME=30   # optional: seconds, or infinite (the default)
+# with src/database/lakes/database-config.ts (bun run lakes database --config):
+# the write database (required there), then the read replica (optional)
+DB_HOST=127.0.0.1
+DB_PORT=5432
+DB_USERNAME=postgres
+DB_PASSWORD=secret
+DB_DATABASE=my_app
+DB_READ_HOST=replica-host
+DB_READ_PORT=5432
+DB_READ_USERNAME=postgres
+DB_READ_PASSWORD=secret
+DB_READ_DATABASE=my_app
 ```
 
 Full variable reference: [.env.example](.env.example)
@@ -153,7 +170,7 @@ Connections are managed by `LakesPool`, one per `DATABASE_URL`, which wraps the 
 | Staying open | Idle connections are never closed for being idle, and use TCP keep-alive; they don't keep a script running once its work is done |
 | Giving back | A transaction's connection goes back open when it commits or rolls back; one whose ROLLBACK or COMMIT failed is closed, since it may still be inside the transaction |
 
-Read them from the `LakesPool` class, for every driver. Its static methods read `DATABASE_URL` and `DB_DRIVER` from `.env` and never open a pool: before the first query, or with a driver that has no pool open, they give the settings the pool will get and 0 connections.
+Read them from the `LakesPool` class, for every driver. Its static methods read `DATABASE_URL` and `DB_DRIVER` (or `database-config.ts`) and never open a pool: before the first query, or with a driver that has no pool open, they give the settings the pool will get and 0 connections.
 
 ```ts
 import { LakesPool } from '@blm/lakesorm';
@@ -169,6 +186,7 @@ LakesPool.stats();      // { size: 10, waitTime: 10, open: 0, idle: 0, waiting: 
 Without `DATABASE_URL` or `DB_DRIVER`, both throw a `ConfigurationError`.
 
 - All queries share the pool of `DATABASE_URL`, opened by the first query. Models and builders are never given a pool.
+- With a `src/database/lakes/database-config.ts`, the write database of its `writes` takes the place of `DATABASE_URL`, and reads can go to its read replicas, each with a pool of its own: see [Database configuration](#database-configuration-write-databases-and-read-replicas).
 - `DATABASE_URL` is read each time a query is built, so it only has to be set before the first query, not before the models are created.
 - A query builder's `execute()`, a model query, `DB.rawQuery()` and `DB.table()` each borrow a connection for one query; a transaction (`DB.transaction()`, `DB.beginTransaction()`, `TransactionBuilder`, a migration) keeps one for all its queries.
 - The CLI closes the pool when a command finishes, and exits with code 1 when a command fails.
@@ -293,6 +311,184 @@ sequenceDiagram
   Note over Code,Pool: a query made outside the transaction meanwhile borrows another connection of the pool
 ```
 
+### Database configuration: write databases and read replicas
+
+Without configuration, every query runs on `DATABASE_URL`. A project can instead describe its databases in **`src/database/lakes/database-config.ts`**, next to `ctl.ts`:
+
+- the **write database** (`writes`), where every change goes: required;
+- the **read replicas** (`replicas`), where `SELECT` queries go: optional;
+- the settings that otherwise come from `.env`: `driver`, `appKey`, `connectionLimit`, `connectionWaitTime`;
+- **sticky sessions** (`sticky`, `stickySeconds`): a read that follows a write goes to the write database.
+
+`LakesPool` loads the file by itself, from the project's working directory (like the migrations), the first time it needs a setting: the driver, `APP_KEY`, the pool size or a database. So even an encryption made before any query has its key. The file is loaded once per process: **restart the application after changing `.env`**. Importing it earlier, in the application's entry file, also works. Delete the file to go back to `.env` alone.
+
+#### Creating it: `bun run lakes database --config`
+
+```bash
+bun run lakes database --config           # or -c: each database given by host, port, username, password, database
+bun run lakes database --config --url     # or -c -u: each database given by its URL
+bun run lakes database --config --force   # replaces a database-config.ts that is already there
+```
+
+The command does two things:
+
+1. It writes `src/database/lakes/database-config.ts`. It refuses to replace one that is already there, unless `--force` is given. By default each database is given by its parts:
+
+   ```typescript
+   // src/database/lakes/database-config.ts
+   import { defineDatabaseConfig } from "@blm/lakesorm";
+
+   export default defineDatabaseConfig({
+     driver: process.env.DB_DRIVER,                         // pgsql, the only driver supported
+     appKey: process.env.APP_KEY,                           // encrypted columns and ids: bun run lakes key -g writes it in .env
+     connectionLimit: process.env.CONNECTION_LIMIT,         // connections each pool keeps open at most: 10 when not set
+     connectionWaitTime: process.env.CONNECTION_WAIT_TIME,  // seconds a query waits for a connection, or 'infinite' (when not set)
+
+     // the write database: required
+     writes: [
+       {
+         host: process.env.DB_HOST,
+         port: process.env.DB_PORT,          // 5432 when it is not set
+         username: process.env.DB_USERNAME,
+         password: process.env.DB_PASSWORD,
+         database: process.env.DB_DATABASE,
+       },
+     ],
+
+     // the read replicas: left out while their variables are empty
+     replicas: [
+       {
+         host: process.env.DB_READ_HOST,
+         port: process.env.DB_READ_PORT,
+         username: process.env.DB_READ_USERNAME,
+         password: process.env.DB_READ_PASSWORD,
+         database: process.env.DB_READ_DATABASE,
+       },
+     ],
+
+     sticky: true,
+     stickySeconds: 1,
+   });
+   ```
+
+   With `--url`, the write database and the read replica are both given by URL:
+
+   ```typescript
+   writes:   [{ url: process.env.DATABASE_URL }],
+   replicas: [{ url: process.env.DATABASE_READ_URL }],
+   ```
+
+   Both forms can be mixed in one file, and a value can be written in the file itself instead of read from `.env` (`connectionLimit: 20`).
+
+2. It adds the variables the file reads to `.env` (and creates `.env` if there is none). A variable that `.env` already sets is never changed, and no value is printed:
+
+   | Variables | Added as |
+   |---|---|
+   | `DB_DRIVER`, `APP_KEY`, `CONNECTION_LIMIT`, `CONNECTION_WAIT_TIME` | `pgsql`, empty (fill it with `bun run lakes key -g`), `10`, `infinite` |
+   | `DB_HOST`, `DB_PORT`, `DB_USERNAME`, `DB_PASSWORD`, `DB_DATABASE` | Filled from `DATABASE_URL` when it is set (user name and password decoded), so the project keeps the same database; empty otherwise |
+   | `DB_READ_HOST`, `DB_READ_PORT`, `DB_READ_USERNAME`, `DB_READ_PASSWORD`, `DB_READ_DATABASE` | Empty (`DB_READ_PORT=5432`) |
+   | With `--url`: `DATABASE_URL`, `DATABASE_READ_URL` | `DATABASE_URL` only when it is not set; `DATABASE_READ_URL` empty |
+
+   Values are written so that Bun reads them back unchanged (`$`, `#`, quotes and spaces included). When the write database's variables end up empty, the command warns: `the write database of ./src/database/lakes/database-config.ts is empty: set DB_HOST, DB_USERNAME, DB_DATABASE in .env`.
+
+Then fill `.env`:
+
+```bash
+# the write database (filled from DATABASE_URL by the command when it was set)
+DB_HOST=127.0.0.1
+DB_PORT=5432
+DB_USERNAME=app
+DB_PASSWORD="p@ss:word"      # as it is: LakesORM percent-encodes the user name and password
+DB_DATABASE=my_app
+
+# the read replica: while these are empty, every query goes to the write database
+DB_READ_HOST=replica-host
+DB_READ_PORT=5432
+DB_READ_USERNAME=app
+DB_READ_PASSWORD="p@ss:word"
+DB_READ_DATABASE=my_app
+```
+
+#### The settings
+
+| Setting | Instead of | When it is left out or empty |
+|---|---|---|
+| `driver` | `DB_DRIVER` | `DB_DRIVER` of `.env`; with neither, a `ConfigurationError` at the first query |
+| `appKey` | `APP_KEY` | `APP_KEY` of `.env`; with neither, encrypting is a `ConfigurationError` (a project without encryption needs none) |
+| `connectionLimit` | `CONNECTION_LIMIT` | `CONNECTION_LIMIT` of `.env`, else 10 |
+| `connectionWaitTime` | `CONNECTION_WAIT_TIME` | `CONNECTION_WAIT_TIME` of `.env`, else `'infinite'` |
+
+The values are checked as the variables are: `connectionLimit: 'ten'` is a `ConfigurationError`.
+
+#### The write database: required
+
+- With a `database-config.ts`, `writes` must give a database: `DATABASE_URL` is no longer used in its place. If `writes` is empty or left out, or the variables of its databases are not set, **every query fails** with a `ConfigurationError` that says what to set:
+
+  ```text
+  LakesORM: ./src/database/lakes/database-config.ts has no write database: its writes are empty, or the variables
+  they read are not set. Set them in .env (DB_HOST, DB_USERNAME, DB_PASSWORD, DB_DATABASE, or DATABASE_URL with
+  --url), or list the database in writes: { host, port, username, password, database } or { url }
+  ```
+
+- A write database set only in part (a host but no username, for example), or with a port that is not a number, is a `ConfigurationError` that names it (`write database 1 in ./src/database/lakes/database-config.ts has no username`).
+- Every change runs on the **first** write database. When it can't be reached (connection refused, unknown host, server shutting down) or has turned read-only (a primary demoted to standby), the query fails with a `ConnectionError` (or `QueryError`) and the next queries go to the next write database: list a standby there, to be used once it is promoted. The failed query is not sent again. A wrong password or a busy pool does not move the writes. A write database whose variables are all empty is skipped.
+
+#### Read replicas
+
+- `SELECT` queries go to the replicas in turn, one query each.
+- A replica whose host, username and database are all empty (or whose `url` is empty) is left out. **With no replica left, or `replicas` empty, every query goes to the write database.**
+- A replica set only in part, or with a wrong port or URL, is left out too, with a warning that never shows the password.
+- Each database gets a pool of its own, with the same settings (`connectionLimit`, `connectionWaitTime`); `DB.disconnect()` ends them all. `LakesPool.settings()` and `LakesPool.stats()` are those of the write database.
+
+#### Where each query runs
+
+| Query | Runs on |
+|---|---|
+| `execute()`, `get()`, `first()`, `firstOrFail()`, `count()`, `exists()`, `pluck()`, `paginate()` of models, `DB.table()` and SELECT builders; `withOnly()` and its relations | A read replica |
+| `create()`, `insert()`, `update()`, `delete()`, upserts, `insertUsing()` | The write database |
+| `DB.rawQuery()` (it may write), schema builders, migrations, `TransactionBuilder` | The write database |
+| Every query inside `DB.transaction()` or after `DB.beginTransaction()`, reads included | The transaction's connection, on the write database, so the reads see its writes |
+| A SELECT that follows a write (sticky sessions) | The write database |
+| A SELECT with `usePrimary()` | The write database |
+
+#### Sticky sessions
+
+A replica receives the writes a little later (replication lag), so a read made right after a write could miss it. With sticky sessions (`sticky: true`, the default), **a read that follows a write goes to the write database**:
+
+- **Inside `DB.sticky(work)`**: once `work` has written (an insert, update, delete, upsert, `DB.rawQuery()`, a transaction...), every read that follows in `work` goes to the write database, until `work` ends. Wrap each request in one: requests don't share their session, so a write in one request does not move the reads of another.
+
+  ```typescript
+  Bun.serve({
+    fetch: (request) => DB.sticky(() => handle(request)),
+  });
+
+  // inside handle():
+  await userTable.create({ email, role: 'vip' });                    // write database
+  const user = await userTable.where('email', email).first();        // write database: it follows a write
+  ```
+
+- **Outside `DB.sticky()`** (scripts, jobs, a request that is not wrapped): every read made within `stickySeconds` (1 by default) of the last write goes to the write database; after that, the replicas again.
+- A read is not a write: reads, and `usePrimary()` reads, don't make the next reads sticky.
+- `sticky: false` sends every read to the replicas, also right after a write.
+
+`usePrimary()` sends one read to the write database, whatever the session:
+
+```typescript
+const user = await userTable.selectQuery().usePrimary().where('email', email).first();
+const withOrders = await userTable.selectWithQuery().withOnly(userTable.orders()).usePrimary().execute();
+```
+
+#### Errors and warnings
+
+| When | What you get |
+|---|---|
+| `writes` empty, or its variables not set | `ConfigurationError` at every query: `... has no write database ...` |
+| A write database set only in part, or a bad port or URL | `ConfigurationError` that names it |
+| A replica set only in part, or a bad port or URL | A warning, once; reads leave it out |
+| A database that can't be reached | `ConnectionError` that names its host (never the password) |
+| `database-config.ts` that can't be loaded, or has no default export | `ConfigurationError` that names the file |
+| `bun run lakes database --config` with a `database-config.ts` already there | Refused (exit code 1); add `--force` |
+| `bun run lakes database --config` leaving the write variables empty | A warning that names the variables to set |
 
 ## Folders and Files Command Setup
 
@@ -430,6 +626,14 @@ bun run lakes key -g --force    # replaces an APP_KEY that is already set
 bun run lakes key -s            # --show: prints a new key and writes nothing
 ```
 `key -g` refuses to replace an `APP_KEY` that is already set: everything encrypted with it would become unreadable. Add `--force` only for a key that has never encrypted real data. The key is not printed when it is written.
+
+Configure the databases: write `src/database/lakes/database-config.ts` (next to `ctl.ts`), with the settings, the write database and the read replicas, and add the variables it reads to `.env`; see [Database configuration](#database-configuration-write-databases-and-read-replicas)
+```bash
+bun run lakes database --config           # or -c: each database given by host, port, username, password, database
+bun run lakes database --config --url     # or -c -u: the write database and the read replica given by URL
+bun run lakes database --config --force   # replaces a database-config.ts that is already there
+```
+`database --config` refuses to replace a `database-config.ts` that is already there, never changes a variable `.env` already sets, and warns when the write database's variables are left empty: with that file, the write database is required.
 
 ### What `table -c User` writes
 

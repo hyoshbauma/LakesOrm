@@ -33,5 +33,8 @@ export type RelationOf<T extends object> = Relation<T, any> | Relation<any, T>;
 // the model on the other side of a relation: it loads its own rows
 export interface RelatedQueryModel {
   tableName: string;
-  selectQuery(): { whereIn(column: string, values: unknown[]): { execute(): Promise<Record<string, unknown>[]> } };
+  selectQuery(): {
+    usePrimary(): unknown;
+    whereIn(column: string, values: unknown[]): { execute(): Promise<Record<string, unknown>[]> };
+  };
 }
