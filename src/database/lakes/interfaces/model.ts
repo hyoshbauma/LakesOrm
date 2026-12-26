@@ -8,6 +8,8 @@ export interface TableOptions<T> {
   encryptedColumns?: ColumnNames<T>[];
   /** Id columns stored encrypted (needs APP_KEY). */
   encryptedIds?: ColumnNames<T>[];
+  /** Columns left out of every row read back (makeVisible() brings them back). */
+  hidden?: ColumnNames<T>[];
   /** Whether updates set updated_at = NOW(); false unless given, since the table may have no such column. */
   timestamps?: boolean;
 }

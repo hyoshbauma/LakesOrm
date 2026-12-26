@@ -13,8 +13,9 @@ import type { TableOptions } from '../interfaces/model';
  */
 export class Table<T extends object = Record<string, any>> extends BaseModel<T> {
   constructor(name: string, options: TableOptions<T> = {}) {
-    super(name);
+    super(name, false);
     if (options.primaryKey) this.primaryKey = options.primaryKey;
+    this.hidden = options.hidden ?? [];
     this.encryptedColumns = options.encryptedColumns ?? [];
     this.encryptedIds = options.encryptedIds ?? [];
     this.timestamps = options.timestamps ?? false;

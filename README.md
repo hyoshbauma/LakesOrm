@@ -162,7 +162,7 @@ export class UserTable extends BaseModel<User> {
 ```typescript
 // src/database/lakes/migration/2026_09_30_121851_create_user.ts
 public async up(): Promise<User | null> {
-  return new UserTable().createTable()
+  return new UserTable().createTable<DatabaseSchema>()
     .addColumn('id', 'SERIAL', { primaryKey: true })
     .addColumn('firstName', 'TEXT')
     .addColumn('email', 'VARCHAR(255)', { unique: true, nullable: false })
@@ -186,7 +186,7 @@ return new CommandeTable().alterTable<DatabaseSchema>()
 `primaryKey: true` is for a single column. A primary key made of several columns (a composite key) is declared with `addPrimaryKeys()`, in `createTable()` and in `alterTable()`; `primaryKey: true` on several columns, or together with `addPrimaryKeys()`, is an error:
 
 ```typescript
-return new OrderItemTable().createTable()
+return new OrderItemTable().createTable<DatabaseSchema>()
   .addColumn('orderId', 'INT')
   .addColumn('productId', 'INT')
   .addColumn('quantity', 'INT', { nullable: false })
@@ -204,7 +204,7 @@ public async up(): Promise<User | null> {
 }
 
 public async down(): Promise<User | null> {
-  return new UserTable().alterTable().dropColumn('status').execute();
+  return new UserTable().alterTable<DatabaseSchema>().dropColumn('status').execute();
 }
 ```
 
@@ -254,6 +254,19 @@ const users = await userTable.with(userTable.orders()).get();   // users[0].orde
 await orderTable.select('userId').selectSum('total', 'revenue').groupBy('userId').get();
 // SELECT user_id, SUM(total) AS revenue FROM orders GROUP BY user_id  ->  [{ userId: 1, revenue: 250.5 }]
 ```
+
+### Hidden columns
+
+The columns in a model's `hidden` never come out of a query: not from a select (even when named in `select()`), a join (the joined model's `hidden` too), a relation, an alias of the column, or the row a `create()`/`update()` returns. `makeVisible()` brings them back for one query:
+
+```typescript
+protected override hidden: ColumnNames<User>[] = ['password'];
+
+await userTable.find(1);                                               // { id: 1, email: ... }, no password
+const user = await userTable.where('email', email).makeVisible('password').first();   // with password
+```
+
+A join by table name (`leftJoin('team', ...)`) uses the `hidden` of that table's model class once it has been made (`new TeamTable()` or an injected model); `join(teamTable, ...)` always does. `pluck()` of a hidden column throws unless it is made visible. `DB.table<User>('users', { hidden: ['password'] })` takes them as an option. `DB.rawQuery()` returns what its SQL selects.
 
 ## Query builders
 

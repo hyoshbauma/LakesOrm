@@ -21,6 +21,8 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
   // aliases whose values are read back differently: COUNT/SUM/AVG as numbers, aliases of encrypted columns and ids decrypted
   private readonly aliasReaders = new Map<string, 'number' | 'value' | 'id'>();
   protected joins: string[] = [];
+  // the hidden columns (snake_case) of each joined table, by table name
+  protected joinedHidden = new Map<string, string[]>();
   private params: unknown[] = [];
   private conditions: string[] = [];
   private whereParams: number[] = [];
@@ -161,6 +163,49 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
       }
       return read;
     });
+  }
+
+  /**
+   * The keys left out of the rows: the hidden columns of this table and of the joined ones, and the
+   * aliases of hidden columns (select('users.password as pw'), selectMax('password', 'pw')), less what
+   * makeVisible() names. A joined table's hidden column is left out by its name, the key it comes back
+   * under, unless select() takes that name from a table that does not hide it ('orders.note').
+   */
+  protected override hiddenInRows(): string[] {
+    const byTable = new Map<string, string[]>([[this.tableName, this.hiddenColumns], ...this.joinedHidden]);
+    const hiddenIn = (table: string | undefined, column: string) => (byTable.get(table ?? this.tableName) ?? []).includes(column);
+    const visible = (column: string) => this.visibleColumns.includes(column);
+
+    const hidden = new Set([...byTable.values()].flat().filter((column) => !visible(column)));
+
+    for (const entry of this.selectedColumns) {
+      const match = QueryBuilder.SELECTED.exec(entry);
+      if (!match) continue;
+      const [, table, column, alias] = match as unknown as [string, string | undefined, string, string | undefined];
+      if (column === '*') continue;
+
+      if (alias) {
+        // an alias carries the value of its column: hidden with it, shown with it
+        if (hiddenIn(table, column) && !visible(column) && !visible(alias)) hidden.add(alias);
+        else hidden.delete(alias);
+      } else if (table && !hiddenIn(table, column)) {
+        // 'orders.note' asked by name, from a table that shows it: another table hiding a note does not remove it
+        hidden.delete(column);
+      }
+    }
+
+    return [...hidden];
+  }
+
+  // an entry of selectedColumns: users.email, email, users.email AS contact, MIN(users.price) AS cheapest
+  private static readonly SELECTED = /^(?:(?:MIN|MAX)\()?(?:([A-Za-z_][A-Za-z0-9_]*)\.)?([A-Za-z_][A-Za-z0-9_]*|\*)\)?(?: AS ([A-Za-z_][A-Za-z0-9_]*))?$/;
+
+  /**
+   * Put hidden columns back in the rows of this query, for the one place that needs them:
+   * `userTable.where('email', email).makeVisible('password').first()`.
+   */
+  override makeVisible(...columns: ColumnNames<T>[]): this {
+    return super.makeVisible(...columns);
   }
 
   // Select all columns
@@ -599,8 +644,14 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
   // the values of one column; 'orders.id' comes back under its column name, id
   async pluck<K extends QualifiedColumn<T>>(column: K): Promise<QualifiedType<T, K>[]>
   {
-    const rows = await this.select(column).execute();
+    const query = this.select(column);
     const key = column.slice(column.lastIndexOf('.') + 1) as keyof T;
+
+    // its values would come back without their key: say how to ask for them
+    if (query.hiddenInRows().includes(this.hydrator.camelToSnakeCase(String(key)))) {
+      throw new LakesError(`LakesORM: pluck('${column}'): ${column} is a hidden column; add makeVisible('${String(key)}') to read it`);
+    }
+    const rows = await query.execute();
 
     return rows.map((row) => (row as Record<PropertyKey, unknown>)[key] as QualifiedType<T, K>);
   }

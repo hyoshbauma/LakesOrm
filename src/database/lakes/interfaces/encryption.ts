@@ -17,4 +17,6 @@ export interface EncryptedColumns {
 export interface TableSettings extends EncryptedColumns {
   /** The table's name (snake_case), so a column can be written with it in front: users.id. */
   table?: string;
+  /** Columns (snake_case) left out of every row read back: the model's `hidden`, less what makeVisible() asked for. */
+  hidden?: string[];
 }
