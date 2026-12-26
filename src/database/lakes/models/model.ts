@@ -1,7 +1,8 @@
 import { CreateBuilder, DeleteQueryBuilder, InsertBuilder, InsertUsingBuilder, UpdateBuilder, UpsertQueryBuilder } from "../builder/query-mutations";
 import type { SelectSource } from "../interfaces/structure";
 import { QueryBuilder } from "../builder/query-builder";
-import type { UpdateValues } from "../types/type-db";
+import type { AnySchema, UpdateValues } from "../types/type-db";
+import { registerHidden } from "../tools/hidden-columns";
 import { JoinableQueryBuilder, type JoinColumn, type JoinOperator, type JoinTarget } from "../builder/query-joins";
 import { QueryWithBuilder } from "../builder/query-relationship";
 import { AlterTableBuilder, CreateTableBuilder, DeleteTableBuilder } from "../builder/query-schema";
@@ -50,29 +51,35 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
   protected primaryKey: ColumnNames<T> = 'id' as ColumnNames<T>;
   // columns to encrypt
   protected encryptedColumns: ColumnNames<T>[] = [];
-  // columns to hide
+  // columns left out of every row a query returns (selects, joins, relations, rows of writes); makeVisible() brings them back
   protected hidden: ColumnNames<T>[] = [];
   // id columns to store encrypted: the id, and foreign keys that point at an encrypted id
   protected encryptedIds: ColumnNames<T>[] = [];
   // whether updates set updated_at = NOW()
   protected timestamps: boolean = true;
 
-  constructor(tableName: string) {
+  /** @param register false for a table without a model class (DB.table()), made on every call */
+  constructor(tableName: string, register: boolean = true) {
     this.tableName = tableName;
+    // joins by table name find the hidden columns here; read when a query runs, after the subclass set them
+    if (register) registerHidden(tableName.toLowerCase(), this.constructor, () => this.hidden);
   }
 
   // ---------------------------------------------------------------------------
   // Schema builders (used in migrations)
   // ---------------------------------------------------------------------------
 
-  /** CREATE TABLE */
-  createTable(): CreateTableBuilder<T> {
-    return new CreateTableBuilder<T>(this.tableName);
+  /**
+   * CREATE TABLE. Give the project's DatabaseSchema (src/database/lakes/interfaces/schema.ts) to check
+   * the tables of foreign keys: `createTable<DatabaseSchema>()`.
+   */
+  createTable<S extends object = AnySchema>(): CreateTableBuilder<T, S> {
+    return new CreateTableBuilder<T, S>(this.tableName);
   }
 
-  /** ALTER TABLE */
-  alterTable(): AlterTableBuilder<T> {
-    return new AlterTableBuilder<T>(this.tableName);
+  /** ALTER TABLE; `alterTable<DatabaseSchema>()` checks the tables of foreign keys, as createTable() does */
+  alterTable<S extends object = AnySchema>(): AlterTableBuilder<T, S> {
+    return new AlterTableBuilder<T, S>(this.tableName);
   }
 
   /** DROP TABLE */
@@ -86,17 +93,17 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
 
   /** INSERT one row */
   createQuery(): CreateBuilder<T> {
-    return new CreateBuilder<T>(this.tableName, this.encryptedColumns).withEncryptedIds(this.encryptedIds);
+    return new CreateBuilder<T>(this.tableName, this.encryptedColumns).withEncryptedIds(this.encryptedIds).withHidden(this.hidden);
   }
 
   /** SELECT from the table */
   selectQuery(): QueryBuilder<T> {
-    return new QueryBuilder<T>(this.tableName, this.encryptedColumns).withEncryptedIds(this.encryptedIds).withTimestamps(this.timestamps);
+    return new QueryBuilder<T>(this.tableName, this.encryptedColumns).withEncryptedIds(this.encryptedIds).withHidden(this.hidden).withTimestamps(this.timestamps);
   }
 
   /** SELECT from the table, with related tables loaded through `withOnly(...)` */
   selectWithQuery(): QueryWithBuilder<T> {
-    return new QueryWithBuilder<T>(this.tableName, this.encryptedColumns).withEncryptedIds(this.encryptedIds);
+    return new QueryWithBuilder<T>(this.tableName, this.encryptedColumns).withEncryptedIds(this.encryptedIds).withHidden(this.hidden);
   }
 
 
@@ -106,32 +113,32 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
    * `orderTable.selectJoinQuery<DatabaseSchema>().innerJoin('user', 'userId', 'id')`.
    */
   selectJoinQuery<S extends object = DatabaseSchema>(): JoinableQueryBuilder<T, S> {
-    return new JoinableQueryBuilder<T, S>(this.tableName, this.encryptedColumns).withEncryptedIds(this.encryptedIds).withTimestamps(this.timestamps);
+    return new JoinableQueryBuilder<T, S>(this.tableName, this.encryptedColumns).withEncryptedIds(this.encryptedIds).withHidden(this.hidden).withTimestamps(this.timestamps);
   }
 
   /** INSERT several rows */
   insertQuery(): InsertBuilder<T> {
-    return new InsertBuilder<T>(this.tableName, this.encryptedColumns).withEncryptedIds(this.encryptedIds);
+    return new InsertBuilder<T>(this.tableName, this.encryptedColumns).withEncryptedIds(this.encryptedIds).withHidden(this.hidden);
   }
 
   /** UPDATE rows */
   updateQuery(): UpdateBuilder<T> {
-    return new UpdateBuilder<T>(this.tableName, this.encryptedColumns).withEncryptedIds(this.encryptedIds).withTimestamps(this.timestamps);
+    return new UpdateBuilder<T>(this.tableName, this.encryptedColumns).withEncryptedIds(this.encryptedIds).withHidden(this.hidden).withTimestamps(this.timestamps);
   }
 
   /** INSERT ... ON CONFLICT DO UPDATE */
   upsertQuery(): UpsertQueryBuilder<T> {
-    return new UpsertQueryBuilder<T>(this.tableName, this.encryptedColumns).withEncryptedIds(this.encryptedIds).withTimestamps(this.timestamps);
+    return new UpsertQueryBuilder<T>(this.tableName, this.encryptedColumns).withEncryptedIds(this.encryptedIds).withHidden(this.hidden).withTimestamps(this.timestamps);
   }
 
   /** DELETE rows */
   deleteQuery(): DeleteQueryBuilder<T> {
-    return new DeleteQueryBuilder<T>(this.tableName, this.encryptedColumns).withEncryptedIds(this.encryptedIds);
+    return new DeleteQueryBuilder<T>(this.tableName, this.encryptedColumns).withEncryptedIds(this.encryptedIds).withHidden(this.hidden);
   }
 
   /** INSERT ... SELECT, what insertUsing() runs */
   insertUsingQuery(): InsertUsingBuilder<T> {
-    return new InsertUsingBuilder<T>(this.tableName, this.encryptedColumns).withEncryptedIds(this.encryptedIds);
+    return new InsertUsingBuilder<T>(this.tableName, this.encryptedColumns).withEncryptedIds(this.encryptedIds).withHidden(this.hidden);
   }
 
   // ---------------------------------------------------------------------------

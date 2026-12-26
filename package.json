@@ -1,6 +1,6 @@
 {
   "name": "@blm/lakesorm",
-  "version": "0.3.4",
+  "version": "0.3.12",
   "description": "ORM with typescript",
   "module": "index.ts",
   "type": "module",
@@ -20,7 +20,7 @@
     "pg": "^8.23.0",
     "reflect-metadata": "^0.2.2"
   },
-  "author": "bauma",
+  "author": "blm",
   "license": "MIT",
   "scripts": {
     "build": "rm -rf ./dist && bun build ./index.ts --outdir ./dist --target=node && tsc "

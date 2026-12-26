@@ -1,15 +1,16 @@
 // row-mapper.ts
 import { LakesCrypto } from '../tools/lakes-crypto';
 import { naming, type LakesNamingStrategy } from '../tools/lakes-naming';
-import type { EncryptedColumns } from '../interfaces/encryption';
+import type { TableSettings } from '../interfaces/encryption';
 
 /**
  * Turns a row of the application (camelCase, plain values) into a row of the database
- * (snake_case, encrypted columns encrypted with LakesCrypto and APP_KEY), and back.
+ * (snake_case, encrypted columns encrypted with LakesCrypto and APP_KEY), and back; rows read back
+ * leave out the table's hidden columns.
  */
 export class RowMapper {
   constructor(
-    private readonly encrypted: EncryptedColumns,
+    private readonly encrypted: TableSettings,
     private readonly names: LakesNamingStrategy = naming,
   ) {}
 
@@ -46,8 +47,13 @@ export class RowMapper {
 
     if (value === null || typeof value !== 'object') return value;
 
+    // hidden columns are columns of the row: they never come out; a key with the same name inside a JSON value is not one
+    const hidden = nested ? [] : this.encrypted.hidden ?? [];
+
     return Object.fromEntries(
-      Object.entries(value).map(([key, column]) => [this.names.toCamel(key), this.readColumn(key, column, nested)]),
+      Object.entries(value)
+        .filter(([key]) => !hidden.includes(key))
+        .map(([key, column]) => [this.names.toCamel(key), this.readColumn(key, column, nested)]),
     ) as T;
   }
 

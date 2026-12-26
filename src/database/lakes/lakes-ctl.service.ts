@@ -175,6 +175,12 @@ export class LakesCtlService
 
     }
 
+    async alterTableFiles(tableName :string)
+    {
+        // a migration that changes the table with alterTable()
+        await this.lakesFilesService.alterTableFiles(tableName);
+    }
+
     async deleteTableFiles(tableName :string)
     {
         // create the table files

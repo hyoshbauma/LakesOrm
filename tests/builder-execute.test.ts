@@ -137,5 +137,52 @@ test("a generated migration runs its builders with execute()", async () => {
   expect(written).toHaveLength(1);
   expect(written[0]).toContain(".addColumn('updatedAt', 'TIMESTAMP WITH TIME ZONE', {defaultFn: 'NOW()'})\n      .execute();");
   expect(written[0]).toContain("return new UserTable().dropTable().execute();");
+  // foreignKey.table is checked against the project's schema.ts
+  expect(written[0]).toContain('import type { DatabaseSchema } from "../interfaces/schema";');
+  expect(written[0]).toContain("return new UserTable().createTable<DatabaseSchema>()");
   expect(written[0]).not.toContain(".save()");
+});
+
+test("an alter migration uses alterTable() in up() and down(), and table -d deletes it", async () => {
+  const { spyOn } = await import("bun:test");
+  const { MigrationTemplate } = await import("../src/database/lakes/templates/migration.template");
+  const { ToolLakesService } = await import("../src/database/lakes/tools/tools.service");
+
+  const written: [string, string][] = [];
+  const deleted: string[] = [];
+  const write = spyOn(Bun, "write").mockImplementation((async (path: unknown, content: unknown) => {
+    written.push([String(path), String(content)]);
+    return 0;
+  }) as any);
+  const file = spyOn(Bun, "file").mockImplementation(((path: string) => ({
+    exists: async () => true,
+    delete: async () => { deleted.push(path); },
+  })) as any);
+  const log = spyOn(console, "log").mockImplementation(() => {});
+
+  const table = { name: "commande", class: "Commande", migration: "2026_12_26_100000", alterations: ["2026_12_26_110000"] };
+  try {
+    const template = new MigrationTemplate(new ToolLakesService());
+    expect(await template.createAlterFile(table, "2026_12_26_110000")).toBe("2026_12_26_110000_alter_commande");
+    await template.deleteFile(table);
+  } finally {
+    write.mockRestore();
+    file.mockRestore();
+    log.mockRestore();
+  }
+
+  expect(written).toHaveLength(1);
+  const [path, content] = written[0]!;
+  expect(path.endsWith("/migration/2026_12_26_110000_alter_commande.ts")).toBe(true);
+  expect(content).toContain('import { CommandeTable, type Commande } from "../tables/commande";');
+  expect(content).toContain('import type { DatabaseSchema } from "../interfaces/schema";');
+  expect(content).toContain("protected name: string  = 'alter_commandes_20261226110000';");
+  expect(content).toContain("protected timestamp : number = 20261226110000;");
+  expect(content.match(/return new CommandeTable\(\)\.alterTable<DatabaseSchema>\(\)/g)).toHaveLength(2);
+  expect(content).not.toContain("createTable()");
+
+  expect(deleted.map((p) => p.split("/").pop())).toEqual([
+    "2026_12_26_110000_alter_commande.ts",
+    "2026_12_26_100000_create_commande.ts",
+  ]);
 });

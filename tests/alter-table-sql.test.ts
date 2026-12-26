@@ -33,3 +33,23 @@ test("a generated column keeps its expression", () => {
   const built = alter().addGeneratedColumn("total", "INT", ["id"], "id * 2").build();
   expect(sql(built.sql)).toBe('ALTER TABLE users ADD COLUMN "total" INT NOT NULL GENERATED ALWAYS AS (id * 2) ;');
 });
+
+test("addPrimaryKeys() adds a composite key after the new columns", () => {
+  const built = alter()
+    .addColumn("firstName", "TEXT")
+    .addColumn("lastName", "TEXT")
+    .addPrimaryKeys("firstName", "lastName")
+    .build();
+  expect(sql(built.sql)).toBe(
+    'ALTER TABLE users ADD COLUMN "first_name" TEXT, ADD COLUMN "last_name" TEXT, ADD PRIMARY KEY ("first_name", "last_name");',
+  );
+});
+
+test("addPrimaryKeys() alone may name columns the table already has", () => {
+  expect(sql(alter().addPrimaryKeys("id", "firstName").build().sql)).toBe('ALTER TABLE users ADD PRIMARY KEY ("id", "first_name");');
+});
+
+test("primaryKey: true on several added columns is refused", () => {
+  const builder = alter().addColumn("firstName", "TEXT", { primaryKey: true }).addColumn("lastName", "TEXT", { primaryKey: true });
+  expect(() => builder.build()).toThrow("use .addPrimaryKeys('firstName', 'lastName')");
+});

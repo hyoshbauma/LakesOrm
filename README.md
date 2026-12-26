@@ -37,6 +37,8 @@ npm install -g verdaccio && verdaccio
 npm config set registry http://localhost:4873/
 npm adduser --registry http://localhost:4873/
 
+# update @blm to the user you created in verdaccio
+npm config set @blm:registry http://localhost:4873/
 # in your project
 bun add @blm/lakesorm
 ```
@@ -88,6 +90,7 @@ Run it from the project root:
 ```bash
 bun run lakes --help
 bun run lakes table -c User          # model, interface and migration of a table (-d deletes the files)
+bun run lakes table -a User          # a new migration that changes the table with alterTable()
 bun run lakes migrate -i             # set up the migration system (once)
 bun run lakes migrate -u             # run the pending migrations (-d rolls back, -s shows the status)
 bun run lakes key -g                 # write APP_KEY in .env (--force replaces one; -s only prints a key)
@@ -159,7 +162,7 @@ export class UserTable extends BaseModel<User> {
 ```typescript
 // src/database/lakes/migration/2026_09_30_121851_create_user.ts
 public async up(): Promise<User | null> {
-  return new UserTable().createTable()
+  return new UserTable().createTable<DatabaseSchema>()
     .addColumn('id', 'SERIAL', { primaryKey: true })
     .addColumn('firstName', 'TEXT')
     .addColumn('email', 'VARCHAR(255)', { unique: true, nullable: false })
@@ -169,7 +172,41 @@ public async up(): Promise<User | null> {
 }
 ```
 
-Later changes go in a new migration that uses `alterTable().addColumn(...)` or `.dropColumn(...)`, with its own `name` and a later `timestamp`. Each migration runs in its own transaction.
+A foreign key names its table as `table -c` made it (`product` → `REFERENCES products`). Generated migrations import your `DatabaseSchema` from `src/database/lakes/interfaces/schema.ts` and pass it to `createTable<DatabaseSchema>()` / `alterTable<DatabaseSchema>()`, so a table that is not in it is a TypeScript error, as a column that is not in the table's interface is:
+
+```typescript
+import type { DatabaseSchema } from "../interfaces/schema";
+
+return new CommandeTable().alterTable<DatabaseSchema>()
+  .addColumn('productId', 'INT', { foreignKey: { table: 'product', column: 'id', onDelete: 'CASCADE' } })
+  .execute();
+// table: 'produit' → Type '"produit"' is not assignable to type '"product" | "commande"'
+```
+
+`primaryKey: true` is for a single column. A primary key made of several columns (a composite key) is declared with `addPrimaryKeys()`, in `createTable()` and in `alterTable()`; `primaryKey: true` on several columns, or together with `addPrimaryKeys()`, is an error:
+
+```typescript
+return new OrderItemTable().createTable<DatabaseSchema>()
+  .addColumn('orderId', 'INT')
+  .addColumn('productId', 'INT')
+  .addColumn('quantity', 'INT', { nullable: false })
+  .addPrimaryKeys('orderId', 'productId')   // PRIMARY KEY ("order_id", "product_id")
+  .execute();
+```
+
+Later changes go in a new migration: `bun run lakes table -a User` writes `<timestamp>_alter_user.ts`, with its own `name` and a later `timestamp`, for a table made with `table -c`. Fill in its `up()` and `down()` with `alterTable().addColumn(...)` or `.dropColumn(...)`, and add the new columns to the interface; `table -d User` deletes these files too. Each migration runs in its own transaction.
+
+```typescript
+public async up(): Promise<User | null> {
+  return new UserTable().alterTable<DatabaseSchema>()
+    .addColumn('status', 'VARCHAR(50)', { nullable: true })
+    .execute();
+}
+
+public async down(): Promise<User | null> {
+  return new UserTable().alterTable<DatabaseSchema>().dropColumn('status').execute();
+}
+```
 
 ## Model queries
 
@@ -217,6 +254,19 @@ const users = await userTable.with(userTable.orders()).get();   // users[0].orde
 await orderTable.select('userId').selectSum('total', 'revenue').groupBy('userId').get();
 // SELECT user_id, SUM(total) AS revenue FROM orders GROUP BY user_id  ->  [{ userId: 1, revenue: 250.5 }]
 ```
+
+### Hidden columns
+
+The columns in a model's `hidden` never come out of a query: not from a select (even when named in `select()`), a join (the joined model's `hidden` too), a relation, an alias of the column, or the row a `create()`/`update()` returns. `makeVisible()` brings them back for one query:
+
+```typescript
+protected override hidden: ColumnNames<User>[] = ['password'];
+
+await userTable.find(1);                                               // { id: 1, email: ... }, no password
+const user = await userTable.where('email', email).makeVisible('password').first();   // with password
+```
+
+A join by table name (`leftJoin('team', ...)`) uses the `hidden` of that table's model class once it has been made (`new TeamTable()` or an injected model); `join(teamTable, ...)` always does. `pluck()` of a hidden column throws unless it is made visible. `DB.table<User>('users', { hidden: ['password'] })` takes them as an option. `DB.rawQuery()` returns what its SQL selects.
 
 ## Query builders
 

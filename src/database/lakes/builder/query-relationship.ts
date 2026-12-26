@@ -44,6 +44,17 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
     return this;
   }
 
+  /** Put hidden columns back in the rows (and only those of this table): `makeVisible('password')`. */
+  override makeVisible(...columns: ColumnNames<T>[]): this {
+    return super.makeVisible(...columns);
+  }
+
+  // the parents keep the columns the relations match on until they are attached (execute() removes the hidden ones then)
+  protected override hiddenInRows(): string[] {
+    const keys = this.tableKeys.map((key) => this.hydrator.camelToSnakeCase(key));
+    return super.hiddenInRows().filter((column) => !keys.includes(column));
+  }
+
   // Select all columns
   selectAll(): this {
     this.selectedColumns = ['*'];
@@ -269,6 +280,14 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
     return this.execute();
   }
 
+  // the hidden key columns the parents kept for the relations, removed once they are attached
+  private withoutHiddenKeys(rows: Row[]): Row[] {
+    const hidden = super.hiddenInRows();
+    const keys = [...new Set(this.tableKeys)].filter((key) => hidden.includes(this.hydrator.camelToSnakeCase(key)));
+    if (keys.length > 0) for (const row of rows) for (const key of keys) delete row[key];
+    return rows;
+  }
+
   // run the queries: the rows with their relations
   async execute(): Promise<any>
   {
@@ -279,7 +298,7 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
 
     // no relation asked or no parent found: nothing to attach
     if (this.targets.length === 0 || responseOne.length === 0) {
-      return responseOne;
+      return this.withoutHiddenKeys(responseOne);
     }
 
     // loop in the relations
@@ -297,9 +316,12 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
         throw new LakesError(`withOnly() needs the ${tableKey} column of the parent table to be selected`);
       }
 
-      // the related model loads its own rows, with its own column casing and decryption
+      // the related model loads its own rows, with its own column casing, decryption and hidden columns;
+      // the foreign key stays in them until they are matched
       const related = this.targets[relation].selectQuery();
       if (this.onPrimary) related.usePrimary();
+      related.makeVisible?.(foreignKey);
+      const relatedHidden = (this.targets[relation].hidden ?? []).map((column) => this.hydrator.camelToSnakeCase(column));
       const responseTwo: Row[] = await related
         .whereIn(this.hydrator.camelToSnakeCase(foreignKey), keysList)
         .execute();
@@ -316,8 +338,13 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
         // a one-to-one relation gets only the first matching row
         element[this.tablesRelations[relation]] = this.relationshipType[relation]?.toLocaleLowerCase() == 'one' ? result[0] : result;
       }
+
+      // matched: a hidden foreign key leaves the related rows
+      if (relatedHidden.includes(this.hydrator.camelToSnakeCase(foreignKey))) {
+        for (const item of responseTwo) delete item[foreignKey];
+      }
     }
 
-    return responseOne;
+    return this.withoutHiddenKeys(responseOne);
   }
 }

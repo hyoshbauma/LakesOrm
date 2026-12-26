@@ -30,9 +30,17 @@ export abstract class BuilderCore {
   protected encryptedColumns: string[] = [];
   protected encryptedIds: string[] = [];
   protected touchesUpdatedAt: boolean = true;
+  // the model's hidden columns (snake_case), left out of the rows, and those makeVisible() brings back
+  protected hiddenColumns: string[] = [];
+  protected visibleColumns: string[] = [];
 
   /** Where queries run (the pool, or the open transaction), with the hydrator of this table. */
-  protected readonly connection = LakesPool.connection(() => ({ values: this.encryptedColumns, ids: this.encryptedIds, table: this.tableName }));
+  protected readonly connection = LakesPool.connection(() => ({ values: this.encryptedColumns, ids: this.encryptedIds, table: this.tableName, hidden: this.hiddenInRows() }));
+
+  /** The columns (snake_case) the hydrator leaves out of the rows of this builder. */
+  protected hiddenInRows(): string[] {
+    return this.hiddenColumns.filter((column) => !this.visibleColumns.includes(column));
+  }
 
   /** Names, rows, encryption and the checks of what goes into the SQL. */
   protected get hydrator(): LakesHydrator { return this.connection.hydrator; }
@@ -51,6 +59,21 @@ export abstract class BuilderCore {
 
   withEncryptedIds(columns: string[]): this {
     this.encryptedIds = columns.map((column) => this.hydrator.camelToSnakeCase(column));
+    return this;
+  }
+
+  /** The model's hidden columns: never in the rows this builder returns, unless makeVisible() names them. */
+  withHidden(columns: string[]): this {
+    this.hiddenColumns = columns.map((column) => this.hydrator.camelToSnakeCase(column));
+    return this;
+  }
+
+  /**
+   * Put hidden columns back in the rows of this query, for the one place that needs them:
+   * `userTable.where('email', email).makeVisible('password').first()`.
+   */
+  makeVisible(...columns: string[]): this {
+    this.visibleColumns.push(...columns.map((column) => this.hydrator.sqlName(column)));
     return this;
   }
 }

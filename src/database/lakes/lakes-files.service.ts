@@ -251,6 +251,38 @@ export type ColumnType<T, K extends keyof T> = T[K];
     }
 
 
+    /**
+     * `lakes table -a <name>`: a new migration that changes the table with alterTable(); the table must have
+     * been made with `table -c`. Its timestamp is kept in database.json so that `table -d` deletes the file too.
+     */
+    public async alterTableFiles(tableName : string): Promise<string>
+    {
+        const table: TableSchema | null = await this.getDatabaseTable(tableName);
+
+        if (!table) {
+            throw new LakesError(`no table named ${tableName} in database.json; create it first (bun lakes table -c ${tableName})`);
+        }
+
+        // a migration time no other migration has: in the same second, wait for the next one
+        const used = new Set((await this.databaseTables()).flatMap((t) => [t.migration, ...(t.alterations ?? [])]));
+        let timestamp = this.tableNamesFactory(tableName).migration;
+        while (used.has(timestamp)) {
+            await Bun.sleep(200);
+            timestamp = this.tableNamesFactory(tableName).migration;
+        }
+
+        // the file first: database.json names only files that were written
+        const fileName = await this.migrationTemplate.createAlterFile(table, timestamp);
+
+        const database: DatabaseJson = await this.getDbJsonSchema();
+        const stored = database.tables.find((t) => t.name === table.name);
+        if (stored) stored.alterations = [...(stored.alterations ?? []), timestamp];
+        await this.updateDbSchema(database);
+
+        return fileName;
+    }
+
+
     public async deleteTableFiles(tableName : string): Promise<string | void>
     {
         // factory of the table name
