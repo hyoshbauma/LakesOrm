@@ -32,6 +32,7 @@ export class MigrationTemplate {
 
 import { AbstractMigration } from "@blm/lakesorm";
 import { ${laketableClass}, type ${tableClass} } from "../tables/${tableName}";
+import type { DatabaseSchema } from "../interfaces/schema";
 
 export class Migration implements AbstractMigration<${tableClass}> {
 
@@ -42,7 +43,7 @@ export class Migration implements AbstractMigration<${tableClass}> {
   // Run your schema changes here
   public async up(): Promise<${tableClass} | null> {
           
-    return new ${laketableClass}().createTable()
+    return new ${laketableClass}().createTable<DatabaseSchema>()
       .addColumn('id', 'SERIAL', { primaryKey: true })
       .addColumn('createdAt', 'TIMESTAMP WITH TIME ZONE', {defaultFn: 'NOW()'})
       .addColumn('updatedAt', 'TIMESTAMP WITH TIME ZONE', {defaultFn: 'NOW()'})
@@ -74,12 +75,81 @@ export class Migration implements AbstractMigration<${tableClass}> {
 
 
   /**
-   *  delete Table Migration File 
+   * `lakes table -a <name>`: a migration that changes a table made with `table -c`, with alterTable().
+   * `timestamp` is the alteration's own (later than the table's); the migration is named
+   * alter_<table>s_<timestamp> so that each one is tracked on its own.
+   */
+  async createAlterFile(table: TableSchema, timestamp: string) : Promise<string> {
+
+    const tableClass: string = table.class;
+    const laketableClass: string = `${tableClass}Table`;
+    const digits: string = timestamp.replaceAll('_', '');
+    const fileName: string = `${timestamp}_alter_${table.name}`;
+
+    const content = `
+
+import { AbstractMigration } from "@blm/lakesorm";
+import { ${laketableClass}, type ${tableClass} } from "../tables/${table.name}";
+import type { DatabaseSchema } from "../interfaces/schema";
+
+export class Migration implements AbstractMigration<${tableClass}> {
+
+  protected name: string  = 'alter_${table.name}s_${digits}';
+
+  protected timestamp : number = ${digits};
+
+  // Run your schema changes here: add the new columns to the ${tableClass} interface too
+  public async up(): Promise<${tableClass} | null> {
+
+    return new ${laketableClass}().alterTable<DatabaseSchema>()
+      // .addColumn('status', 'VARCHAR(50)', { nullable: true })
+      // .addColumn('productId', 'INT', { foreignKey: { table: 'product', column: 'id', onDelete: 'CASCADE' } })
+      // .dropColumn('oldColumn')
+      .execute();
+  }
+
+  // Reverse your schema changes here (Rollback)
+  public async down(): Promise<${tableClass} | null> {
+
+    return new ${laketableClass}().alterTable<DatabaseSchema>()
+      // .dropColumn('status')
+      // .dropColumn('productId')
+      // .addColumn('oldColumn', 'VARCHAR(255)', { nullable: true })
+      .execute();
+  }
+}
+
+   `;
+
+    const tableMigrationPath: string = `${lakesTableMigrationPath}/migration/${fileName}.ts`;
+
+    try {
+      await Bun.write(tableMigrationPath, content);
+    } catch (error) {
+      throw new LakesError(`could not write ${tableMigrationPath}: ${(error as Error).message}`, { cause: error });
+    }
+
+    lakesLogger().info(` - table ${tableClass} alter Migration file ${fileName}.ts created successfully!`);
+
+    return fileName;
+  }
+
+
+  /**
+   *  delete Table Migration File, and the alter migrations of the table
    * **/
   async  deleteFile(table: TableSchema)
   {
+    for (const timestamp of table.alterations ?? []) {
+      await this.deleteMigrationFile(`${timestamp}_alter_${table.name}`, `table ${table.class} alter Migration file`);
+    }
 
-    const tableMigrationPath: string = `${lakesTableMigrationPath}/migration/${table.migration}_create_${table.name}.ts`;
+    await this.deleteMigrationFile(`${table.migration}_create_${table.name}`, `table ${table.class} Migration file`);
+  }
+
+  private async deleteMigrationFile(fileName: string, label: string)
+  {
+    const tableMigrationPath: string = `${lakesTableMigrationPath}/migration/${fileName}.ts`;
 
     const file = Bun.file(tableMigrationPath);
 
@@ -97,7 +167,7 @@ export class Migration implements AbstractMigration<${tableClass}> {
     // Delete the file asynchronously
     await file.delete();
 
-    lakesLogger().info(` - table ${table.class} Migration file deleted successfully!`)
+    lakesLogger().info(` - ${label} deleted successfully!`)
   
   }
 

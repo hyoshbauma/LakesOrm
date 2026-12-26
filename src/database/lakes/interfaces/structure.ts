@@ -1,5 +1,4 @@
 import type { foreignKeyAction, ColumnNames, DataType, Operator } from "../types/type-db";
-import type { DatabaseSchema } from "./schema";
 
 
 // Represents a built query ready for execution
@@ -9,7 +8,8 @@ export interface BuiltQuery {
 }
 
 export interface foreignKey {
-  table:  (keyof DatabaseSchema);
+  // checked by addColumn() against the migration's DatabaseSchema
+  table:  string;
   column:  string;
   onDelete?: foreignKeyAction, 
   onUpdate?: foreignKeyAction;
@@ -55,6 +55,8 @@ export interface TableSchema
     name: string;
     class: string;
     migration: string;
+    /** timestamps of the alter migrations made with `table -a` (files <timestamp>_alter_<name>.ts) */
+    alterations?: string[];
 }
 
 export interface DateTimeLakes {

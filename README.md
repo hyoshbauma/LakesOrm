@@ -37,6 +37,8 @@ npm install -g verdaccio && verdaccio
 npm config set registry http://localhost:4873/
 npm adduser --registry http://localhost:4873/
 
+# update @blm to the user you created in verdaccio
+npm config set @blm:registry http://localhost:4873/
 # in your project
 bun add @blm/lakesorm
 ```
@@ -88,6 +90,7 @@ Run it from the project root:
 ```bash
 bun run lakes --help
 bun run lakes table -c User          # model, interface and migration of a table (-d deletes the files)
+bun run lakes table -a User          # a new migration that changes the table with alterTable()
 bun run lakes migrate -i             # set up the migration system (once)
 bun run lakes migrate -u             # run the pending migrations (-d rolls back, -s shows the status)
 bun run lakes key -g                 # write APP_KEY in .env (--force replaces one; -s only prints a key)
@@ -169,6 +172,17 @@ public async up(): Promise<User | null> {
 }
 ```
 
+A foreign key names its table as `table -c` made it (`product` → `REFERENCES products`). Generated migrations import your `DatabaseSchema` from `src/database/lakes/interfaces/schema.ts` and pass it to `createTable<DatabaseSchema>()` / `alterTable<DatabaseSchema>()`, so a table that is not in it is a TypeScript error, as a column that is not in the table's interface is:
+
+```typescript
+import type { DatabaseSchema } from "../interfaces/schema";
+
+return new CommandeTable().alterTable<DatabaseSchema>()
+  .addColumn('productId', 'INT', { foreignKey: { table: 'product', column: 'id', onDelete: 'CASCADE' } })
+  .execute();
+// table: 'produit' → Type '"produit"' is not assignable to type '"product" | "commande"'
+```
+
 `primaryKey: true` is for a single column. A primary key made of several columns (a composite key) is declared with `addPrimaryKeys()`, in `createTable()` and in `alterTable()`; `primaryKey: true` on several columns, or together with `addPrimaryKeys()`, is an error:
 
 ```typescript
@@ -180,7 +194,19 @@ return new OrderItemTable().createTable()
   .execute();
 ```
 
-Later changes go in a new migration that uses `alterTable().addColumn(...)` or `.dropColumn(...)`, with its own `name` and a later `timestamp`. Each migration runs in its own transaction.
+Later changes go in a new migration: `bun run lakes table -a User` writes `<timestamp>_alter_user.ts`, with its own `name` and a later `timestamp`, for a table made with `table -c`. Fill in its `up()` and `down()` with `alterTable().addColumn(...)` or `.dropColumn(...)`, and add the new columns to the interface; `table -d User` deletes these files too. Each migration runs in its own transaction.
+
+```typescript
+public async up(): Promise<User | null> {
+  return new UserTable().alterTable<DatabaseSchema>()
+    .addColumn('status', 'VARCHAR(50)', { nullable: true })
+    .execute();
+}
+
+public async down(): Promise<User | null> {
+  return new UserTable().alterTable().dropColumn('status').execute();
+}
+```
 
 ## Model queries
 

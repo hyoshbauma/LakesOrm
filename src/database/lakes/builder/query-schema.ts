@@ -1,11 +1,11 @@
 import type { BuiltQuery, ColumnType, IndexDefinition } from "../interfaces/structure";
-import type { DatabaseSchema } from "@lakes/interfaces/schema";
-import type { ColumnNames, DataType, defaultFn, foreignKeyAction } from "../types/type-db";
+import type { AnySchema, ColumnNames, DataType, defaultFn, foreignKeyAction } from "../types/type-db";
 import { BuilderCore } from "../abstracts/builder-core";
 import { LakesError } from "../tools/lakes-error";
 
 // Create builder with type-safe column values
-export class CreateTableBuilder<T extends object, S extends object = DatabaseSchema> extends BuilderCore {
+// S: the project's DatabaseSchema (src/database/lakes/interfaces/schema.ts), which foreignKey.table is checked against
+export class CreateTableBuilder<T extends object, S extends object = AnySchema> extends BuilderCore {
   protected tableName: string;
   protected columns: ColumnType[] = [];
   protected indexes: IndexDefinition<T>[] = [];
@@ -30,8 +30,8 @@ export class CreateTableBuilder<T extends object, S extends object = DatabaseSch
       defaultFn?: defaultFn; 
       foreignKey? : 
       {
-        // table : Exclude<keyof DatabaseSchema, T>, 
-        table : (keyof DatabaseSchema), 
+        // a table of S, the DatabaseSchema the migration gives: createTable<DatabaseSchema>()
+        table : keyof S & string, 
         column : string, 
         onDelete?: foreignKeyAction, 
         onUpdate?: foreignKeyAction 
@@ -192,7 +192,7 @@ export class CreateTableBuilder<T extends object, S extends object = DatabaseSch
 
 
 // delete table query builder
-export class DeleteTableBuilder<T extends object, S extends object = DatabaseSchema> extends BuilderCore {
+export class DeleteTableBuilder<T extends object, S extends object = AnySchema> extends BuilderCore {
   protected tableName: string;
 
   constructor(table: string) {
@@ -213,7 +213,7 @@ export class DeleteTableBuilder<T extends object, S extends object = DatabaseSch
   }
 }
 
-export class AlterTableBuilder<T extends object, S extends object = DatabaseSchema> extends CreateTableBuilder<T> {
+export class AlterTableBuilder<T extends object, S extends object = AnySchema> extends CreateTableBuilder<T, S> {
   protected override tableName: string;
   protected override columns: ColumnType[] = [];
   private columnsDrop: string[] = [];

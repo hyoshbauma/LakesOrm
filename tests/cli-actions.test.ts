@@ -76,3 +76,41 @@ test("a table name that is not a plain identifier is refused before any file is 
   }
   expect(wrote).toBe(false);
 });
+
+test("lakes table -a reaches alterTableFiles", async () => {
+  const calls: string[] = [];
+  const facade = { alterTableFiles: async (name: string) => { calls.push(name); } };
+
+  expect(await exitCodeOf(["table", "-a", "commande"], facade)).toBeUndefined();
+  for (let i = 0; i < 40 && calls.length < 1; i++) await Bun.sleep(5);
+  expect(calls).toEqual(["commande"]);
+});
+
+test("table -a writes an alter migration with a new time, kept in database.json", async () => {
+  const files: any = Object.create(LakesFilesService.prototype);
+  const table = { name: "commande", class: "Commande", migration: "2026_12_26_100000" };
+  const database = { name: "lakes", tables: [table], tableCount: 1, migration: [] };
+  const times = ["2026_12_26_100000", "2026_12_26_100001"];
+  const written: unknown[] = [];
+
+  files.databaseTables = async () => database.tables;
+  files.getDatabaseTable = async () => table;
+  files.getDbJsonSchema = async () => database;
+  files.updateDbSchema = async () => {};
+  files.tableNamesFactory = () => ({ migration: times.shift() ?? "2026_12_26_100002" });
+  files.migrationTemplate = {
+    createAlterFile: async (t: unknown, timestamp: string) => { written.push([t, timestamp]); return `${timestamp}_alter_commande`; },
+  };
+
+  // the table's own time is taken: the next second is used
+  expect(await files.alterTableFiles("commande")).toBe("2026_12_26_100001_alter_commande");
+  expect(written).toEqual([[table, "2026_12_26_100001"]]);
+  expect((table as any).alterations).toEqual(["2026_12_26_100001"]);
+});
+
+test("table -a refuses a table that table -c did not make", async () => {
+  const files: any = Object.create(LakesFilesService.prototype);
+  files.getDatabaseTable = async () => null;
+
+  await expect(files.alterTableFiles("commande")).rejects.toThrow("bun lakes table -c commande");
+});

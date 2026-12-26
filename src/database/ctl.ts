@@ -16,14 +16,17 @@ program
 
 program
   .command('table')
-  .description('Create or delete table files')
+  .description('Create, alter or delete table files')
   .option('-c, --create <name>', 'Create Table Files (TableClass & Migration)')
-  .option('-d, --delete <name>', 'Delete Table Files (TableClass & Migration)')
+  .option('-a, --alter <name>', 'Create a Migration that changes the table with alterTable()')
+  .option('-d, --delete <name>', 'Delete Table Files (TableClass & Migrations)')
   .action(async (options, command: Command) => {
     // nothing asked: say what can be asked, and fail
-    if (!options.create && !options.delete) command.help({ error: true });
+    if (!options.create && !options.alter && !options.delete) command.help({ error: true });
 
     if(options.create) await lakesCtl.createTableFiles(options.create) ;
+
+    if(options.alter) await lakesCtl.alterTableFiles(options.alter);
 
     if(options.delete) await lakesCtl.deleteTableFiles(options.delete);
 

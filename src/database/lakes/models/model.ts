@@ -1,7 +1,7 @@
 import { CreateBuilder, DeleteQueryBuilder, InsertBuilder, InsertUsingBuilder, UpdateBuilder, UpsertQueryBuilder } from "../builder/query-mutations";
 import type { SelectSource } from "../interfaces/structure";
 import { QueryBuilder } from "../builder/query-builder";
-import type { UpdateValues } from "../types/type-db";
+import type { AnySchema, UpdateValues } from "../types/type-db";
 import { JoinableQueryBuilder, type JoinColumn, type JoinOperator, type JoinTarget } from "../builder/query-joins";
 import { QueryWithBuilder } from "../builder/query-relationship";
 import { AlterTableBuilder, CreateTableBuilder, DeleteTableBuilder } from "../builder/query-schema";
@@ -65,14 +65,17 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
   // Schema builders (used in migrations)
   // ---------------------------------------------------------------------------
 
-  /** CREATE TABLE */
-  createTable(): CreateTableBuilder<T> {
-    return new CreateTableBuilder<T>(this.tableName);
+  /**
+   * CREATE TABLE. Give the project's DatabaseSchema (src/database/lakes/interfaces/schema.ts) to check
+   * the tables of foreign keys: `createTable<DatabaseSchema>()`.
+   */
+  createTable<S extends object = AnySchema>(): CreateTableBuilder<T, S> {
+    return new CreateTableBuilder<T, S>(this.tableName);
   }
 
-  /** ALTER TABLE */
-  alterTable(): AlterTableBuilder<T> {
-    return new AlterTableBuilder<T>(this.tableName);
+  /** ALTER TABLE; `alterTable<DatabaseSchema>()` checks the tables of foreign keys, as createTable() does */
+  alterTable<S extends object = AnySchema>(): AlterTableBuilder<T, S> {
+    return new AlterTableBuilder<T, S>(this.tableName);
   }
 
   /** DROP TABLE */

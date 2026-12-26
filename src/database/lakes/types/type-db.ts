@@ -5,6 +5,12 @@ import type { DatabaseSchema } from "../interfaces/schema";
 // Create the generic helper type
 export type Table<K extends keyof DatabaseSchema> = DatabaseSchema[K];
 
+/**
+ * The schema of createTable() / alterTable() when none is given: any table name is accepted in
+ * foreignKey.table. Generated migrations give the project's own (`createTable<DatabaseSchema>()`).
+ */
+export type AnySchema = Record<string, object>;
+
 // Helper type to extract column names from a table
 // keyof User returns 'id' | 'email' | 'name' | 'created_at' | 'is_active'
 export type ColumnNames<T> = keyof T & string;
