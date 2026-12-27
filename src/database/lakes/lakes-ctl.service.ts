@@ -9,6 +9,8 @@ import { LakesEnv } from "./tools/lakes-env";
 import { LakesIntrospector } from "./tools/lakes-introspector";
 import { ImportTemplate } from "./templates/import.template";
 import type { ImportOptions } from "./interfaces/introspection";
+import { LakesCheck } from "./tools/lakes-check";
+import type { CheckResult } from "./interfaces/check";
 
 @Injectable()
 export class LakesCtlService 
@@ -20,7 +22,17 @@ export class LakesCtlService
         protected databaseConfigTemplate: DatabaseConfigTemplate = new DatabaseConfigTemplate(),
         protected lakesEnv: LakesEnv = new LakesEnv(),
         protected introspector: LakesIntrospector = new LakesIntrospector(),
+        protected lakesCheck: LakesCheck = new LakesCheck(),
     ){}
+
+    /**
+     * `lakes database --check`: checks database-config.ts (or DATABASE_URL), DB_DRIVER, CONNECTION_LIMIT,
+     * CONNECTION_WAIT_TIME and APP_KEY, connects once to every write database and replica, and prints one
+     * line for each; a ConfigurationError at the end when something fails.
+     */
+    async checkDatabases(): Promise<CheckResult[]> {
+        return this.lakesCheck.run();
+    }
 
     /**
      * `lakes database --import`: reads the tables of the database (its public schema) and writes, for each

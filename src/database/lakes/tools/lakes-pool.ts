@@ -330,6 +330,12 @@ export class LakesPool {
     return replicas;
   }
 
+  /** Every database listed in `writes` or `replicas` of the configuration, set or not, with its place in the list (what `lakes database --check` goes through). */
+  static databaseEntries(list: DatabaseList): { entry: DatabaseConnectionConfig | string | undefined; index: number }[] {
+    const entries: (DatabaseConnectionConfig | string | undefined)[] = LakesPool.databaseConfig()?.[list] ?? [];
+    return entries.map((entry, index) => ({ entry, index }));
+  }
+
   // the databases of `list` that are set (an entry whose variables are all missing is left out), with their place in the list
   private static configured(list: DatabaseList): { entry: DatabaseConnectionConfig | string | undefined; index: number }[] {
     const entries: (DatabaseConnectionConfig | string | undefined)[] = LakesPool.databaseConfig()?.[list] ?? [];

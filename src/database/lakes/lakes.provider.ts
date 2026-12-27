@@ -10,6 +10,7 @@ import { DatabaseConfigTemplate } from "./templates/database-config.template";
 import { LakesEnv } from "./tools/lakes-env";
 import { ImportTemplate } from "./templates/import.template";
 import { LakesIntrospector } from "./tools/lakes-introspector";
+import { LakesCheck } from "./tools/lakes-check";
 
 // 
 @Injectable()
@@ -32,6 +33,7 @@ export class LakesServiceProvider extends Container
       DatabaseConfigTemplate,
       LakesEnv,
       LakesIntrospector,
+      LakesCheck,
       LakesCtlService
     ]);
     

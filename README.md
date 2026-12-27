@@ -99,6 +99,7 @@ bun run lakes database -c --force    # ... replacing the file that is there
 bun run lakes database -c -r         # remove the read replicas from database-config.ts and .env
 bun run lakes database -i            # models and migrations of the tables already in the database (see below)
 bun run lakes database -i -t users,orders   # ... only these tables
+bun run lakes database -k            # check the settings and connect to every database (see below)
 ```
 
 ### Database configuration
@@ -131,6 +132,29 @@ export default defineDatabaseConfig({
 - **The write database keeps its connections for writes.** Reads never use more than half of its pool (`CONNECTION_LIMIT` 10: 5 reads at once, the other 5 kept for writes); this covers reads that overflow from the replicas, sticky reads, `usePrimary()`, and every read when there is no replica (then at least 1). A read over that limit waits for a read slot (up to `CONNECTION_WAIT_TIME`, then a `ConnectionError`); writes never wait behind reads.
 - **Sticky reads** are automatic: for `stickySeconds` after a write, reads go to the write database, so they see it. `sticky: false` turns this off; `.usePrimary()` sends one read to the write database.
 - `--remove-replicas` (`-r`) sets `replicas: []` in the file (the rest is kept) and removes the replica variables from `.env`. Restart the application after a change.
+
+### Checking the databases
+
+`bun run lakes database -k` (`--check`) checks what the project gives LakesORM and connects once to every database, then prints one line per item. It writes nothing, opens no pool and never prints a password.
+
+```
+success  ./src/database/lakes/database-config.ts: loaded: 1 write database(s), 2 replica(s) listed
+success  DB_DRIVER: pgsql
+success  CONNECTION_LIMIT: 10 connections per pool
+success  CONNECTION_WAIT_TIME: a query waits for a connection without a limit
+WARN     APP_KEY: not set: only needed for encrypted columns and ids (bun run lakes key -g writes one)
+success  sticky reads: on: reads within 1 s of a write go to the write database
+success  write database 1 (db.example.com:5432/shop): connected as app to shop, PostgreSQL 17.2, 12 ms; takes the writes
+FAIL     replica 1 (replica-1.example.com:5432/shop): could not connect to PostgreSQL at replica-1.example.com:5432/shop: the user name or password is wrong
+WARN     replica 2: not set (the variables it reads are empty): left out, reads go to the other databases
+
+6 success, 2 warning(s), 1 problem(s)
+```
+
+- **Settings:** `database-config.ts` (or `DATABASE_URL` without it), `DB_DRIVER`, `CONNECTION_LIMIT`, `CONNECTION_WAIT_TIME`, `APP_KEY` (not set is only a warning), and `stickySeconds`.
+- **Every database in `writes` and `replicas`:** set in part, a bad port or URL, unreachable (no answer within 5 s, refused), wrong user name or password, missing database.
+- **Each database's role:** a write database that is read-only (a standby in recovery) fails. A replica that accepts writes, two entries for the same database, and a server whose `max_connections` is below `CONNECTION_LIMIT` are warnings.
+- With any `FAIL` line, the command exits with code 1, so it can run in a deploy script.
 
 ## Tables and migrations
 
