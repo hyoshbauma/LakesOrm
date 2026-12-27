@@ -143,7 +143,7 @@ ${replica}
 // LakesPool loads this file by itself the first time it needs a setting (once per process: restart
 // the application after changing .env). A setting left empty takes its default; DB_DRIVER has none.
 // Each database is { host, port, username, password, database }, or { url: 'postgres://user:password@host:5432/database' }.
-import { defineDatabaseConfig } from "@blm/lakesorm";
+import { defineDatabaseConfig } from "lakesorm";
 
 export default defineDatabaseConfig({
 ${settings}

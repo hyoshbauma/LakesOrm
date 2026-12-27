@@ -3,6 +3,18 @@ import type { AnySchema, ColumnNames, DataType, defaultFn, foreignKeyAction } fr
 import { BuilderCore } from "../abstracts/builder-core";
 import { LakesError } from "../tools/lakes-error";
 
+/**
+ * A column type that DataType does not list (an enum or a domain of the project, an extension's type,
+ * an array): `.addColumn('mood', sqlType('mood'))`. The text goes into the SQL as it is: a type name,
+ * with letters, digits, _ , spaces, quotes, dots, parentheses, commas and [] only.
+ */
+export function sqlType(type: string): DataType {
+  if (!/^[A-Za-z_"][A-Za-z0-9_ ".(),\[\]]*$/.test(type)) {
+    throw new LakesError(`LakesORM: '${type}' is not a column type sqlType() takes: give a type name, such as mood, "Status", integer[] or numeric(10,2)`);
+  }
+  return type as DataType;
+}
+
 // Create builder with type-safe column values
 // S: the project's DatabaseSchema (src/database/lakes/interfaces/schema.ts), which foreignKey.table is checked against
 export class CreateTableBuilder<T extends object, S extends object = AnySchema> extends BuilderCore {

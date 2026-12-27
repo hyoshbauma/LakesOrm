@@ -1,6 +1,6 @@
 # Lakes ORM
 
-LakesORM (`@blm/lakesorm`) is a TypeScript ORM for PostgreSQL, built for Bun. It is in active development (see `version` in package.json).
+LakesORM (`lakesorm`) is a TypeScript ORM for PostgreSQL, built for Bun. It is in active development (see `version` in package.json).
 
 This README is the short guide. **Every feature in detail, with diagrams, is in [docs/lakesorm-examples.pdf](docs/lakesorm-examples.pdf).**
 
@@ -37,10 +37,8 @@ npm install -g verdaccio && verdaccio
 npm config set registry http://localhost:4873/
 npm adduser --registry http://localhost:4873/
 
-# update @blm to the user you created in verdaccio
-npm config set @blm:registry http://localhost:4873/
 # in your project
-bun add @blm/lakesorm
+bun add lakesorm
 ```
 
 Models use decorators, so your project's `tsconfig.json` needs:
@@ -73,7 +71,7 @@ A missing required variable is a `ConfigurationError` at the first query that ne
 Create `src/database/lakes/ctl.ts`:
 
 ```typescript
-import { LakesCtlService, LakesServiceProvider, lakesOrmCtl } from '@blm/lakesorm';
+import { LakesCtlService, LakesServiceProvider, lakesOrmCtl } from 'lakesorm';
 
 const lakesCtl: LakesCtlService = new LakesServiceProvider().getLakesCtlOf();
 lakesOrmCtl(lakesCtl);
@@ -91,6 +89,7 @@ Run it from the project root:
 bun run lakes --help
 bun run lakes table -c User          # model, interface and migration of a table (-d deletes the files)
 bun run lakes table -a User          # a new migration that changes the table with alterTable()
+bun run lakes table -d -a User       # delete only the alter migrations of the table (the model and create migration stay)
 bun run lakes migrate -i             # set up the migration system (once)
 bun run lakes migrate -u             # run the pending migrations (-d rolls back, -s shows the status)
 bun run lakes key -g                 # write APP_KEY in .env (--force replaces one; -s only prints a key)
@@ -98,6 +97,8 @@ bun run lakes database -c            # write database-config.ts (see below)
 bun run lakes database -c -u         # ... with each database given by URL
 bun run lakes database -c --force    # ... replacing the file that is there
 bun run lakes database -c -r         # remove the read replicas from database-config.ts and .env
+bun run lakes database -i            # models and migrations of the tables already in the database (see below)
+bun run lakes database -i -t users,orders   # ... only these tables
 ```
 
 ### Database configuration
@@ -105,7 +106,7 @@ bun run lakes database -c -r         # remove the read replicas from database-co
 `bun run lakes database --config` writes `src/database/lakes/database-config.ts` and adds the variables it reads to `.env`. It never changes a variable that is already set and never prints a value.
 
 ```typescript
-import { defineDatabaseConfig } from "@blm/lakesorm";
+import { defineDatabaseConfig } from "lakesorm";
 
 export default defineDatabaseConfig({
   driver: process.env.DB_DRIVER,
@@ -136,7 +137,7 @@ export default defineDatabaseConfig({
 
 ```typescript
 // src/database/lakes/tables/user.ts
-import { BaseModel, Injectable, Singleton, type Relation } from "@blm/lakesorm";
+import { BaseModel, Injectable, Singleton, type Relation } from "lakesorm";
 import { OrderTable, type Order } from "./order";
 
 export interface User {
@@ -194,7 +195,7 @@ return new OrderItemTable().createTable<DatabaseSchema>()
   .execute();
 ```
 
-Later changes go in a new migration: `bun run lakes table -a User` writes `<timestamp>_alter_user.ts`, with its own `name` and a later `timestamp`, for a table made with `table -c`. Fill in its `up()` and `down()` with `alterTable().addColumn(...)` or `.dropColumn(...)`, and add the new columns to the interface; `table -d User` deletes these files too. Each migration runs in its own transaction.
+Later changes go in a new migration: `bun run lakes table -a User` writes `<timestamp>_alter_user.ts`, with its own `name` and a later `timestamp`, for a table made with `table -c`. Fill in its `up()` and `down()` with `alterTable().addColumn(...)` or `.dropColumn(...)`, and add the new columns to the interface; `table -d User` deletes these files too, and `table -d -a User` deletes only them (the model and its create migration stay). Both delete files only: roll the migrations back first if they ran. Each migration runs in its own transaction.
 
 ```typescript
 public async up(): Promise<User | null> {
@@ -206,6 +207,38 @@ public async up(): Promise<User | null> {
 public async down(): Promise<User | null> {
   return new UserTable().alterTable<DatabaseSchema>().dropColumn('status').execute();
 }
+```
+
+### Importing an existing database
+
+`bun run lakes database -i` reads the tables of the database (its `public` schema, on the write database) and, for each table `database.json` doesn't have yet, writes what `table -c` writes, with the columns filled in: the model and its interface in `tables/`, and a `create` migration that builds the table as it is. `-t users,orders` (`--tables`) imports only the tables named.
+
+- Names follow `table -c`: table `users` becomes `user` / `UserTable`, `order_items` becomes `order_item` / `OrderItemTable`. A table whose name doesn't end in `s` (`person`) keeps it (`tableName = 'person'`).
+- The interface has the types pg gives back (`bigint` and `numeric` as `string`, an enum as the union of its labels, nullable columns as `?: T | null`). The model sets `primaryKey` when the key isn't `id`, and `timestamps = false` when the table has no `updated_at`.
+- The migrations are ordered so that a table comes after the tables its foreign keys reference, so `migrate -u` also builds the database from nothing. What `createTable()` can't write goes into the same migration as SQL (`DB.rawQuery()`): enum types (created before the table, dropped after it), check and multi-column unique constraints, indexes other than plain ones, foreign keys to a table whose name doesn't end in `s`, and in a cycle of foreign keys the key back to the first table (added by the later table's migration). Generated columns also go in as SQL, `STORED` and nullable as they were, so they work before PostgreSQL 18 too.
+- Identity columns (`GENERATED ... AS IDENTITY`) come back as `SERIAL` / `BIGSERIAL`: `DataType` has no identity type. Generated columns are added after the others, so they end up last in a rebuilt table.
+- The migrations are recorded as run in this database's `schema_migrations` (`migrate -i` is done for you): the tables are already there, so `migrate -u` doesn't create them again.
+- Tables already in `database.json`, LakesORM's own `schema_migrations`, a table whose model file is already there (never overwritten), and tables or columns whose names LakesORM can't use are left out, each with the reason; running the import again changes nothing. A column whose name doesn't map back to itself in camelCase (`startedAt` → `started_at`), a type the migration doesn't create (a domain, a type of another schema), or a foreign key to a table no migration creates is reported as a warning.
+- After the import, the tables are like the others: `table -a` changes them, `table -d` (or `table -d -a`) deletes their files.
+
+### Column types
+
+`addColumn()` takes a `DataType` (exported):
+
+| Kind | Types |
+| --- | --- |
+| Numbers | `INT`, `SMALLINT`, `BIGINT`, `SERIAL`, `SMALLSERIAL`, `BIGSERIAL`, `REAL`, `DOUBLE PRECISION`, `NUMERIC`, `NUMERIC(10)`, `NUMERIC(10, 2)`, `MONEY` |
+| Text | `TEXT`, `VARCHAR`, `VARCHAR(n)` (any length), `CHAR`, `CHAR(n)`, `UUID` |
+| Dates | `DATE`, `TIME`, `TIME WITH TIME ZONE`, `TIMESTAMP`, `TIMESTAMP WITH TIME ZONE`, `INTERVAL` |
+| Other | `BOOLEAN`, `JSON`, `JSONB`, `BYTEA`, `INET`, `CIDR`, `MACADDR`, `XML`, `TSVECTOR` |
+
+Any other type (an enum or a domain of your database, an extension's type, an array) is given with `sqlType()`, in an imported migration or your own. Its text goes into the SQL as it is, so it only takes a type name; anything else (`;`, `--`) is a `LakesError`:
+
+```typescript
+import { sqlType } from "lakesorm";
+
+.addColumn('status', sqlType('user_status'), { nullable: false })
+.addColumn('tags', sqlType('text[]'))
 ```
 
 ## Model queries
@@ -285,7 +318,7 @@ await sessionTable.deleteQuery().all().execute();     // an update or delete wit
 ### TransactionBuilder
 
 ```typescript
-import { TransactionBuilder } from '@blm/lakesorm';
+import { TransactionBuilder } from 'lakesorm';
 
 const tx = new TransactionBuilder();
 await tx.begin();
@@ -303,7 +336,7 @@ await tx.commit();       // BEGIN, the operations, COMMIT (ROLLBACK on failure)
 A table with no model class, typed by its interface:
 
 ```typescript
-import { DB } from '@blm/lakesorm';
+import { DB } from 'lakesorm';
 
 await DB.table<Log>('logs').where('level', 'error').get();
 ```
@@ -350,7 +383,7 @@ protected override encryptedIds: ColumnNames<User>[] = ['id'];              // d
 ### UUIDs
 
 ```typescript
-import { uuidv4, uuidv7, uuidv7Date } from '@blm/lakesorm';
+import { uuidv4, uuidv7, uuidv7Date } from 'lakesorm';
 
 const id = uuidv7();     // time-ordered; uuidv4() is random
 uuidv7Date(id);          // the Date it was made
@@ -361,7 +394,7 @@ uuidv7Date(id);          // the Date it was made
 Every error is a `LakesError` (its message starts with `LakesORM: `): `ConfigurationError`, `ConnectionError`, or `QueryError` (`sql`, `code`, `constraint`...).
 
 ```typescript
-import { QueryError } from '@blm/lakesorm';
+import { QueryError } from 'lakesorm';
 
 try {
   await userTable.create({ firstName: 'Jane', email: 'jane@doe.com' });
@@ -374,7 +407,7 @@ try {
 ### Logging
 
 ```typescript
-import { setLakesLogger } from '@blm/lakesorm';
+import { setLakesLogger } from 'lakesorm';
 
 setLakesLogger({ info: (m) => appLog.info(m), warn: (m, d) => appLog.warn(m, d), error: (m, d) => appLog.error(m, d) });
 setLakesLogger(null);    // silent

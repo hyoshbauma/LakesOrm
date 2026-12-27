@@ -114,3 +114,53 @@ test("table -a refuses a table that table -c did not make", async () => {
 
   await expect(files.alterTableFiles("commande")).rejects.toThrow("bun lakes table -c commande");
 });
+
+test("lakes table -d -a deletes only the alter migrations; table -d still deletes everything", async () => {
+  const calls: string[][] = [];
+  const facade = {
+    alterTableFiles: async (name: string) => { calls.push(["alter", name]); },
+    deleteAlterFiles: async (name: string) => { calls.push(["deleteAlter", name]); },
+    deleteTableFiles: async (name: string) => { calls.push(["delete", name]); },
+  };
+
+  for (const args of [["table", "-d", "-a", "commande"], ["table", "-a", "commande", "-d"], ["table", "-d", "commande"]]) {
+    const before = calls.length;
+    expect(await exitCodeOf(args, facade)).toBeUndefined();
+    for (let i = 0; i < 40 && calls.length === before; i++) await Bun.sleep(5);
+  }
+  expect(calls).toEqual([["deleteAlter", "commande"], ["deleteAlter", "commande"], ["delete", "commande"]]);
+
+  // -d with no name and no -a, or two different tables, is refused
+  expect(await exitCodeOf(["table", "-d"], { deleteTableFiles: async () => {} })).toBe(1);
+  expect(await exitCodeOf(["table", "-d", "users", "-a", "commande"], { deleteAlterFiles: async () => {} })).toBe(1);
+});
+
+test("table -d -a deletes the alter migration files and forgets them in database.json, keeping the table", async () => {
+  const files: any = Object.create(LakesFilesService.prototype);
+  const table = { name: "commande", class: "Commande", migration: "2026_12_26_100000", alterations: ["2026_12_26_100001", "2026_12_26_100002"] };
+  const database = { name: "lakes", tables: [table], tableCount: 1, migration: [] };
+  const deleted: string[] = [];
+  let saved = 0;
+
+  files.getDatabaseTable = async () => ({ ...table });
+  files.getDbJsonSchema = async () => database;
+  files.updateDbSchema = async () => { saved++; };
+  files.migrationTemplate = {
+    deleteAlterFiles: async (t: any) => { const names = t.alterations.map((s: string) => `${s}_alter_${t.name}`); deleted.push(...names); return names; },
+    deleteFile: async () => { throw new Error("the create migration must stay"); },
+  };
+  files.tableTemplate = { deleteFile: async () => { throw new Error("the model must stay"); } };
+
+  expect(await files.deleteAlterFiles("commande")).toEqual(["2026_12_26_100001_alter_commande", "2026_12_26_100002_alter_commande"]);
+  expect(deleted.length).toBe(2);
+  expect(database.tables).toEqual([{ name: "commande", class: "Commande", migration: "2026_12_26_100000" } as any]);
+  expect(saved).toBe(1);
+
+  // nothing to delete: nothing written
+  files.getDatabaseTable = async () => ({ name: "commande", class: "Commande", migration: "2026_12_26_100000" });
+  expect(await files.deleteAlterFiles("commande")).toEqual([]);
+  expect(saved).toBe(1);
+
+  files.getDatabaseTable = async () => null;
+  await expect(files.deleteAlterFiles("ghosts")).rejects.toThrow("no table named ghosts");
+});

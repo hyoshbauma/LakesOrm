@@ -468,7 +468,7 @@ test("database-config.ts is written next to ctl.ts, with writes and replicas giv
 
   expect(await template.writeConfig({}, file)).toEqual({ path: file, replaced: false });
   const content = await readFile(file, "utf8");
-  expect(content).toContain(`import { defineDatabaseConfig } from "@blm/lakesorm";`);
+  expect(content).toContain(`import { defineDatabaseConfig } from "lakesorm";`);
   expect(content).toContain("writes: [");
   expect(content).toContain("replicas: [");
   for (const variable of template.variables("host")) expect(content).toContain(`process.env.${variable},`);
@@ -559,7 +559,7 @@ test("LakesPool loads src/database/lakes/database-config.ts of the working direc
   const file = path.join(project, "src/database/lakes/database-config.ts");
   const configKey = randomBytes(32).toString("base64");
   await new DatabaseConfigTemplate().writeConfig({ style: "url" }, file);
-  await writeFile(file, (await readFile(file, "utf8")).replace('"@blm/lakesorm"', JSON.stringify(library)));
+  await writeFile(file, (await readFile(file, "utf8")).replace('"lakesorm"', JSON.stringify(library)));
 
   const cwd = process.cwd();
   try {
@@ -580,7 +580,7 @@ test("LakesPool loads src/database/lakes/database-config.ts of the working direc
 
 test("database --config --url: the write database and the read replica are both given by URL", async () => {
   const file = path.join(dir, "database-config.ts");
-  await writeFile(file, new DatabaseConfigTemplate().content("url").replace('"@blm/lakesorm"', JSON.stringify(library)));
+  await writeFile(file, new DatabaseConfigTemplate().content("url").replace('"lakesorm"', JSON.stringify(library)));
 
   await withEnv({ DATABASE_URL: WRITE_2, DATABASE_READ_URL: REPLICA_1 }, async () => {
     LakesPool.resetDatabaseConfig();
@@ -621,7 +621,7 @@ test("the generated database-config.ts loads as written, in both styles, and typ
   try {
     for (const style of ["host", "url"] as const) {
       const file = path.join(dir, `database-config-${style}.ts`);
-      await writeFile(file, template.content(style).replace('"@blm/lakesorm"', JSON.stringify(library)));
+      await writeFile(file, template.content(style).replace('"lakesorm"', JSON.stringify(library)));
       LakesPool.resetDatabaseConfig();
       LakesPool.loadDatabaseConfig(file);
 
@@ -803,7 +803,7 @@ test("--remove-replicas empties the replicas of a database-config.ts that is the
   const file = path.join(dir, "database-config.ts");
   const template = new DatabaseConfigTemplate();
   const own = template.content("host").replace("stickySeconds: 1,", "stickySeconds: 3, // mine: replicas: [ 'not this' ]")
-    .replace('"@blm/lakesorm"', JSON.stringify(library));
+    .replace('"lakesorm"', JSON.stringify(library));
   await writeFile(file, own);
 
   const removed = await template.removeReplicas(file);

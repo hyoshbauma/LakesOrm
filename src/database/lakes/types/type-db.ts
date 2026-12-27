@@ -95,7 +95,11 @@ export type ValueOperator = '=' | '!=' | '>' | '<' | '>=' | '<=' | 'LIKE'| 'IN' 
 export type NullOperator = 'IS NULL' | 'IS NOT NULL';
 export type Operator = ValueOperator | NullOperator;
 export type JSONValue = string | number | boolean | null | object;
-export type DataType = 'UUID'| 'SERIAL' | 'INT' | 'VARCHAR(255)' | 'TEXT' | 'DATE' | 'BOOLEAN' | 'TIMESTAMP'| 'TIMESTAMP WITH TIME ZONE' | 'JSON' | 'JSONB';
+export type DataType = 'UUID'| 'SERIAL' | 'INT' | 'VARCHAR(255)'| `VARCHAR(${number})` | 'TEXT' | 'DATE' | 'BOOLEAN' | 'TIMESTAMP'| 'TIMESTAMP WITH TIME ZONE' | 'JSON' | 'JSONB'
+  | 'SMALLINT' | 'BIGINT' | 'SMALLSERIAL' | 'BIGSERIAL' | 'REAL' | 'DOUBLE PRECISION'
+  | 'NUMERIC' | `NUMERIC(${number})` | `NUMERIC(${number}, ${number})`
+  | 'VARCHAR' | 'CHAR' | `CHAR(${number})`
+  | 'TIME' | 'TIME WITH TIME ZONE' | 'INTERVAL' | 'BYTEA' | 'MONEY' | 'INET' | 'CIDR' | 'MACADDR' | 'XML' | 'TSVECTOR';
 export type foreignKeyAction = 'NO ACTION' | 'RESTRICT' | 'CASCADE' | 'SET NULL' | 'SET DEFAULT';
 
 
