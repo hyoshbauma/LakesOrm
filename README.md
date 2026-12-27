@@ -127,7 +127,8 @@ export default defineDatabaseConfig({
 ```
 
 - **Writes** (inserts, updates, deletes, `DB.rawQuery()`, transactions, migrations) go to the first write database that can be reached.
-- **Reads** (`get()`, `first()`, `count()`, `paginate()`...) go to the replicas in turn. With no replica, every query goes to the write database.
+- **Reads** (`get()`, `first()`, `count()`, `paginate()`...) go to each replica in turn (round-robin), skipping a busy one: its connections in use plus the queries queued for one reach 60% of its connections (6 of 10). When every replica is busy, reads go to the write database, within the limit below. The standby write databases take no reads.
+- **The write database keeps its connections for writes.** Reads never use more than half of its pool (`CONNECTION_LIMIT` 10: 5 reads at once, the other 5 kept for writes); this covers reads that overflow from the replicas, sticky reads, `usePrimary()`, and every read when there is no replica (then at least 1). A read over that limit waits for a read slot (up to `CONNECTION_WAIT_TIME`, then a `ConnectionError`); writes never wait behind reads.
 - **Sticky reads** are automatic: for `stickySeconds` after a write, reads go to the write database, so they see it. `sticky: false` turns this off; `.usePrimary()` sends one read to the write database.
 - `--remove-replicas` (`-r`) sets `replicas: []` in the file (the rest is kept) and removes the replica variables from `.env`. Restart the application after a change.
 

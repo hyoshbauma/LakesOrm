@@ -1,6 +1,6 @@
 // lakes-pool.ts
 import { Pool, type PoolClient, type QueryResult } from 'pg';
-import { ConfigurationError, LakesError, toLakesOrmError } from './lakes-error';
+import { ConfigurationError, ConnectionError, LakesError, toLakesOrmError } from './lakes-error';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { TransactionContext } from '../interfaces/transaction';
 import type { BuiltQuery } from '../interfaces/structure';
@@ -59,8 +59,10 @@ export type PgPool = Pick<Pool, 'query' | 'connect' | 'end'> & Partial<Pick<Pool
  * Its driver, appKey, connectionLimit and connectionWaitTime come before DB_DRIVER, APP_KEY,
  * CONNECTION_LIMIT and CONNECTION_WAIT_TIME of .env; its `writes` replace DATABASE_URL (the first
  * one, or the next one once it can't be reached), and reads (readRows(), readFirstRow(): the SELECTs of
- * the query builders) go to its `replicas` in turn. Each database gets a pool of its own, with the same
- * settings. Every query inside a transaction runs on the transaction's client.
+ * the query builders) go to its `replicas` in turn, and to the write database only when every replica is
+ * busy (60% of its connections in use, REPLICA_BUSY); reads never take more than half of the write database's connections (readSlots()), so the
+ * rest are always kept for writes. Each database gets a pool of its own, with the same settings.
+ * Every query inside a transaction runs on the transaction's client.
  */
 export class LakesPool {
   /** The open pools, one per connection string. */
@@ -312,11 +314,10 @@ export class LakesPool {
   }
 
   /**
-   * The connection string of the replica the next read goes to, in turn; undefined when there is no
-   * replica that can be used (reads go where the writes go). A replica that is not set is left out;
-   * one set only in part, or with a wrong port or URL, is left out with a warning.
+   * The connection strings of the replicas reads can use, in the order of database-config.ts. A replica
+   * that is not set is left out; one set only in part, or with a wrong port or URL, is left out with a warning.
    */
-  static nextReplica(): string | undefined {
+  static replicaUrls(): string[] {
     const replicas: string[] = [];
     for (const { entry, index } of LakesPool.configured('replicas')) {
       try {
@@ -326,11 +327,7 @@ export class LakesPool {
         warnOnce(`${error.message.replace(/\. .*$/, '')}: reads leave it out`);
       }
     }
-    if (replicas.length === 0) return undefined;
-
-    const index = LakesPool.nextRead % replicas.length;
-    LakesPool.nextRead = (index + 1) % replicas.length;
-    return replicas[index];
+    return replicas;
   }
 
   // the databases of `list` that are set (an entry whose variables are all missing is left out), with their place in the list
@@ -641,8 +638,12 @@ export class LakesPool {
 
   /**
    * Where a read runs now: the client of the open transaction (a read there must see its writes);
-   * the write database when the read follows a write (sticky session); else the pool of the next
-   * read replica of database-config.ts, else the shared pool.
+   * the write database when the read follows a write (sticky session); else the replicas first: the next
+   * one in turn that is not busy (isBusyReplica(): connections in use and queries queued under REPLICA_BUSY,
+   * 60% of its connections). When every replica is busy, the write database, where the read runs in one of
+   * its read slots (readSlots(): at most half its connections, the rest kept for writes) or waits for one.
+   * A write database of one connection lends none: then the read waits on the least busy replica.
+   * With no replica, the write database (the shared pool).
    */
   replicaConnection(): LakesPool | PoolClient {
     const primary = this.queryConnection();
@@ -650,8 +651,105 @@ export class LakesPool {
     // sticky session: a read that follows a write goes where the write went
     if (LakesPool.afterWrite()) return primary;
 
-    const replica = LakesPool.nextReplica();
-    return replica === undefined ? primary : LakesPool.pool(replica, this.driver);
+    const replicas = LakesPool.replicaUrls().map((url) => LakesPool.pool(url, this.driver));
+    if (replicas.length === 0) return primary;
+
+    // replicas first, in turn: the next one that is not busy
+    for (let step = 0; step < replicas.length; step++) {
+      const index = (LakesPool.nextRead + step) % replicas.length;
+      if (!replicas[index]!.isBusyReplica()) {
+        LakesPool.nextRead = (index + 1) % replicas.length;
+        return replicas[index]!;
+      }
+    }
+
+    // every replica is busy: the write database, in its read slots (readRows() runs the read in one)
+    if (LakesPool.readSlots(primary.poolSize(), true) > 0) return primary;
+
+    // a write database of one connection keeps it for writes: the read waits on the least busy replica
+    return replicas.reduce((least, pool) => (pool.load() < least.load() ? pool : least));
+  }
+
+  // ---- the load of a pool, and the connections the write database lends to reads ----
+
+  // queries sent on this pool and not answered yet
+  private inFlight = 0;
+  // reads running on this pool as the write database, and the reads waiting for one of its read slots
+  private readsRunning = 0;
+  private readonly readQueue: (() => void)[] = [];
+
+  /** How busy the pool is: its open connections in use plus the queries queued for one, over its size (1 or more: no connection free). */
+  load(): number {
+    const pg = this.pool;
+    const busy = Math.max(this.inFlight, pg ? (pg.totalCount ?? 0) - (pg.idleCount ?? 0) + (pg.waitingCount ?? 0) : 0);
+    return busy / this.poolSize();
+  }
+
+  /** The share of a replica's connections in use from which it counts as busy: reads go to the next replica, or overflow to the write database. */
+  static readonly REPLICA_BUSY = 0.6;
+
+  /** Whether this pool, as a replica, is busy: REPLICA_BUSY (60%) of its connections or more are in use. */
+  isBusyReplica(): boolean {
+    return this.load() >= LakesPool.REPLICA_BUSY;
+  }
+
+  // the size of this pool: its settings, else CONNECTION_LIMIT
+  private poolSize(): number {
+    return this.settings?.size ?? LakesPool.size();
+  }
+
+  /**
+   * How many reads the write database runs at once: half of its connections (rounded down), so the other
+   * half is always kept for writes. With no replica, reads have nowhere else to go: at least 1.
+   */
+  static readSlots(size: number, hasReplicas: boolean): number {
+    const slots = Math.floor(size / 2);
+    return hasReplicas ? slots : Math.max(1, slots);
+  }
+
+  // whether `target` is the pool of the write database of database-config.ts (reads there are limited)
+  private static isWritePool(target: LakesPool | PoolClient): target is LakesPool {
+    if (!(target instanceof LakesPool) || LakesPool.databaseConfig() === null) return false;
+    const url = LakesPool.writeUrl();
+    return url !== undefined && LakesPool.get(url) === target;
+  }
+
+  /**
+   * Runs a read on this pool as the write database, in one of its read slots: when they are all taken,
+   * the read waits (up to CONNECTION_WAIT_TIME) instead of taking a connection kept for writes.
+   */
+  private async inReadSlot<T>(run: () => Promise<T>): Promise<T> {
+    const slots = LakesPool.readSlots(this.poolSize(), LakesPool.replicaUrls().length > 0);
+
+    if (this.readsRunning < slots && this.readQueue.length === 0) {
+      this.readsRunning++;
+    } else {
+      // the slot is handed over by the read that ends: readsRunning stays counted for this one
+      await new Promise<void>((resolve, reject) => {
+        const waitTime = this.settings?.waitTime ?? LakesPool.waitTime(this.driver || undefined);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const take = () => { if (timer) clearTimeout(timer); resolve(); };
+        this.readQueue.push(take);
+        if (waitTime !== 'infinite') {
+          timer = setTimeout(() => {
+            const at = this.readQueue.indexOf(take);
+            if (at >= 0) this.readQueue.splice(at, 1);
+            reject(new ConnectionError(
+              `LakesORM: a read waited ${waitTime} s for one of the ${slots} connections the write database lends to reads `
+              + `(the other ${this.poolSize() - slots} are kept for writes). Add a read replica, raise CONNECTION_LIMIT, `
+              + `or raise CONNECTION_WAIT_TIME`
+            ));
+          }, waitTime * 1000);
+        }
+      });
+    }
+
+    try {
+      return await run();
+    } finally {
+      const next = this.readQueue.shift();
+      if (next) next(); else this.readsRunning--;
+    }
   }
 
   /**
@@ -668,10 +766,14 @@ export class LakesPool {
   }
 
   private async send(sql: string, params: unknown[], target: LakesPool | PoolClient): Promise<QueryResult | QueryResult[]> {
+    const pool = target instanceof LakesPool ? target : undefined;
+    if (pool) pool.inFlight++;
     try {
       return await target.query(sql, params);
     } catch (error) {
       throw this.failure(error, target, sql);
+    } finally {
+      if (pool) pool.inFlight--;
     }
   }
 
@@ -713,14 +815,16 @@ export class LakesPool {
 
   /**
    * The rows of a read (a SELECT): on a read replica when the project has some (database-config.ts,
-   * loaded by the first query), else where every other query runs. Inside a transaction, on its client;
-   * after a write (sticky session), or with `primary` (usePrimary()), on the write database.
-   * A read does not make the next reads sticky.
+   * loaded by the first query), the write database only when they are all busy (replicaConnection()).
+   * Inside a transaction, on its client; after a write (sticky session), or with `primary` (usePrimary()),
+   * on the write database. On the write database, a read runs in one of its read slots (readSlots()), so
+   * the other connections are always free for writes. A read does not make the next reads sticky.
    */
   async readRows<T>(query: BuiltQuery, options: { primary?: boolean } = {}): Promise<T[]> {
     // a read is not a write: it does not make the next reads sticky
     const target = options.primary ? this.lakesOrm.db : this.lakesOrm.read ?? this.lakesOrm.db;
-    const result = await this.send(query.sql, query.params, target);
+    const send = () => this.send(query.sql, query.params, target);
+    const result = LakesPool.isWritePool(target) ? await target.inReadSlot(send) : await send();
     const last = Array.isArray(result) ? result[result.length - 1] : result;
 
     return last?.rows ?? [];

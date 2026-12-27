@@ -52,7 +52,10 @@ export interface DatabaseConfig {
    */
   writes?: DatabaseConnectionConfig[];
   /**
-   * The read replicas: SELECT queries are sent to them in turn, one after the other. A replica whose
+   * The read replicas: SELECT queries go to them first, in turn (one with 60% of its connections in use
+   * is busy, and skipped); to the write
+   * database only when they are all busy, and never on more than half of its connections, so the rest
+   * stay free for writes. The standby writes take no reads. A replica whose
    * host, username or database is not set is left out (with a warning when only some of them are), and
    * so is one whose port or URL is wrong: with none left, reads go where the writes go.
    */
