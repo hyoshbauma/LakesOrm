@@ -468,7 +468,7 @@ test("database-config.ts is written next to ctl.ts, with writes and replicas giv
 
   expect(await template.writeConfig({}, file)).toEqual({ path: file, replaced: false });
   const content = await readFile(file, "utf8");
-  expect(content).toContain(`import { defineDatabaseConfig } from "@blm/lakesorm";`);
+  expect(content).toContain(`import { defineDatabaseConfig } from "lakesorm";`);
   expect(content).toContain("writes: [");
   expect(content).toContain("replicas: [");
   for (const variable of template.variables("host")) expect(content).toContain(`process.env.${variable},`);
@@ -559,7 +559,7 @@ test("LakesPool loads src/database/lakes/database-config.ts of the working direc
   const file = path.join(project, "src/database/lakes/database-config.ts");
   const configKey = randomBytes(32).toString("base64");
   await new DatabaseConfigTemplate().writeConfig({ style: "url" }, file);
-  await writeFile(file, (await readFile(file, "utf8")).replace('"@blm/lakesorm"', JSON.stringify(library)));
+  await writeFile(file, (await readFile(file, "utf8")).replace('"lakesorm"', JSON.stringify(library)));
 
   const cwd = process.cwd();
   try {
@@ -580,7 +580,7 @@ test("LakesPool loads src/database/lakes/database-config.ts of the working direc
 
 test("database --config --url: the write database and the read replica are both given by URL", async () => {
   const file = path.join(dir, "database-config.ts");
-  await writeFile(file, new DatabaseConfigTemplate().content("url").replace('"@blm/lakesorm"', JSON.stringify(library)));
+  await writeFile(file, new DatabaseConfigTemplate().content("url").replace('"lakesorm"', JSON.stringify(library)));
 
   await withEnv({ DATABASE_URL: WRITE_2, DATABASE_READ_URL: REPLICA_1 }, async () => {
     LakesPool.resetDatabaseConfig();
@@ -621,16 +621,16 @@ test("the generated database-config.ts loads as written, in both styles, and typ
   try {
     for (const style of ["host", "url"] as const) {
       const file = path.join(dir, `database-config-${style}.ts`);
-      await writeFile(file, template.content(style).replace('"@blm/lakesorm"', JSON.stringify(library)));
+      await writeFile(file, template.content(style).replace('"lakesorm"', JSON.stringify(library)));
       LakesPool.resetDatabaseConfig();
       LakesPool.loadDatabaseConfig(file);
 
       if (style === "host") {
         expect(LakesPool.writeUrl()).toBe("postgres://app:pw@db:5432/shop");
-        expect(LakesPool.nextReplica()).toBe("postgres://reader@replica:6432/shop");
+        expect(LakesPool.replicaUrls()).toEqual(["postgres://reader@replica:6432/shop"]);
       } else {
         expect(LakesPool.writeUrl()).toBe(ENV_PRIMARY);
-        expect(LakesPool.nextReplica()).toBe(REPLICA_2);
+        expect(LakesPool.replicaUrls()).toEqual([REPLICA_2]);
       }
     }
   } finally {
@@ -803,7 +803,7 @@ test("--remove-replicas empties the replicas of a database-config.ts that is the
   const file = path.join(dir, "database-config.ts");
   const template = new DatabaseConfigTemplate();
   const own = template.content("host").replace("stickySeconds: 1,", "stickySeconds: 3, // mine: replicas: [ 'not this' ]")
-    .replace('"@blm/lakesorm"', JSON.stringify(library));
+    .replace('"lakesorm"', JSON.stringify(library));
   await writeFile(file, own);
 
   const removed = await template.removeReplicas(file);
@@ -905,4 +905,146 @@ test("LakesCtlService --remove-replicas edits the file that is there, else write
   expect(infos).toContain("cfg updated: replicas removed, every query goes to the write database");
   expect(infos.some((line) => line.startsWith(".env updated: added") && line.includes("DB_READ"))).toBe(false);
   expect(infos.some((line) => line.startsWith("Fill "))).toBe(false);
+});
+
+// ---- reads: replicas first, the write database only when they are busy, and never all of its connections ----
+
+// makes the pool of `url` look full: all its connections busy (a fake pg pool reports them as pg does)
+function busy(url: string, waiting = 0) {
+  Object.assign((LakesPool.get(url) as any).pool, { totalCount: LakesPool.size(), idleCount: 0, waitingCount: waiting });
+}
+
+// a fake pool whose queries wait until release() is called; counts the queries running at once
+function slowPool(name: string) {
+  const state = { running: 0, most: 0, waiting: [] as (() => void)[] };
+  const pool = {
+    ending: false,
+    query: async (sql: string) => {
+      state.running++; state.most = Math.max(state.most, state.running);
+      log.push(`${name}: ${norm(sql)}`);
+      await new Promise<void>((resolve) => state.waiting.push(resolve));
+      state.running--;
+      return { rows: [], rowCount: 0 };
+    },
+    connect: async () => ({ query: async () => ({ rows: [] }), release: () => {} }),
+    end: async () => {},
+  };
+  const release = () => { for (const go of state.waiting.splice(0)) go(); };
+  return { pool, state, release };
+}
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+test("a replica is busy from 60% of its connections in use: 5 of 10 still takes reads, 6 of 10 sends them to the next one", async () => {
+  LakesPool.useDatabaseConfig({ writes: [{ url: WRITE_1 }], replicas: [{ url: REPLICA_1 }, { url: REPLICA_2 }], sticky: false, connectionLimit: 10 });
+  const users = DB.table<User>("users");
+  const inUse = (url: string, count: number) => Object.assign((LakesPool.get(url) as any).pool, { totalCount: count, idleCount: 0, waitingCount: 0 });
+
+  inUse(REPLICA_1, 5);
+  expect(LakesPool.get(REPLICA_1)!.isBusyReplica()).toBe(false);
+  await users.where("role", "vip").execute();
+  inUse(REPLICA_1, 6);
+  expect(LakesPool.get(REPLICA_1)!.isBusyReplica()).toBe(true);
+  await users.where("role", "vip").execute();
+  await users.where("role", "vip").execute();
+  expect(where()).toEqual(["replica-1", "replica-2", "replica-2"]);
+
+  // both replicas at 60%: the read overflows to the write database, which has free connections
+  log = [];
+  inUse(REPLICA_2, 6);
+  await users.where("role", "vip").execute();
+  expect(where()).toEqual(["write-1"]);
+});
+
+test("reads stay on the replicas while one is not busy, skipping a busy one; the write database takes none", async () => {
+  LakesPool.useDatabaseConfig({ writes: [{ url: WRITE_1 }], replicas: [{ url: REPLICA_1 }, { url: REPLICA_2 }], sticky: false });
+  busy(REPLICA_1);
+  const users = DB.table<User>("users");
+
+  for (let i = 0; i < 3; i++) await users.where("role", "vip").execute();
+  expect(where()).toEqual(["replica-2", "replica-2", "replica-2"]);
+});
+
+test("when every replica is busy, reads go to the write database, even when its connections are taken: they wait for a read slot there", async () => {
+  LakesPool.useDatabaseConfig({ writes: [{ url: WRITE_1 }], replicas: [{ url: REPLICA_1 }, { url: REPLICA_2 }], sticky: false });
+  busy(REPLICA_1, 3);
+  busy(REPLICA_2, 1);
+  const users = DB.table<User>("users");
+
+  await users.where("role", "vip").execute();
+  busy(WRITE_1);
+  await users.where("role", "vip").execute();
+  expect(where()).toEqual(["write-1", "write-1"]);
+});
+
+test("busy counts the connections in use and the queries queued: 4 in use and 2 queued of 10 is 60%", () => {
+  LakesPool.useDatabaseConfig({ writes: [{ url: WRITE_1 }], replicas: [{ url: REPLICA_1 }], connectionLimit: 10 });
+  const replica = LakesPool.get(REPLICA_1)!;
+  Object.assign((replica as any).pool, { totalCount: 6, idleCount: 2, waitingCount: 1 });   // 4 in use, 1 queued
+  expect(replica.isBusyReplica()).toBe(false);
+  Object.assign((replica as any).pool, { waitingCount: 2 });                                // 4 in use, 2 queued
+  expect(replica.isBusyReplica()).toBe(true);
+});
+
+test("a write database of one connection lends none to reads: with the replicas busy, the read waits on the least busy replica", async () => {
+  LakesPool.useDatabaseConfig({ writes: [{ url: WRITE_1 }], replicas: [{ url: REPLICA_1 }, { url: REPLICA_2 }], sticky: false, connectionLimit: 1 });
+  busy(REPLICA_1, 3);
+  busy(REPLICA_2, 1);
+
+  await DB.table<User>("users").where("role", "vip").execute();
+  expect(where()).toEqual(["replica-2"]);
+});
+
+test("reads take at most half of the write database's connections: the rest stay free for writes", async () => {
+  // no replica: every read goes to the write database, in its read slots (CONNECTION_LIMIT 4: 2 slots)
+  LakesPool.useDatabaseConfig({ writes: [{ url: WRITE_1 }], replicas: [], connectionLimit: 4 });
+  const slow = slowPool("write-1");
+  LakesPool.set(WRITE_1, slow.pool as any);
+  const users = DB.table<User>("users");
+
+  const reads = Array.from({ length: 5 }, () => users.selectQuery().usePrimary().execute());
+  await settle();
+  expect(slow.state.running).toBe(2);
+
+  // a write is not held back by the waiting reads
+  const write = users.create({ email: "a@b.c", role: "vip" });
+  await settle();
+  expect(slow.state.running).toBe(3);
+
+  for (let i = 0; i < 6 && slow.state.waiting.length; i++) { slow.release(); await settle(); }
+  await Promise.all([...reads, write]);
+  expect(slow.state.most).toBe(3);   // 2 reads + 1 write, never more reads than the slots
+  expect(where().length).toBe(6);
+});
+
+test("with replicas, the write database lends half its connections to reads, and none when it has one connection", () => {
+  expect(LakesPool.readSlots(10, true)).toBe(5);
+  expect(LakesPool.readSlots(3, true)).toBe(1);
+  expect(LakesPool.readSlots(1, true)).toBe(0);
+  // with no replica, reads need somewhere to run
+  expect(LakesPool.readSlots(1, false)).toBe(1);
+});
+
+test("a read that waits longer than CONNECTION_WAIT_TIME for a read slot of the write database is a ConnectionError", async () => {
+  LakesPool.useDatabaseConfig({ writes: [{ url: WRITE_1 }], replicas: [], connectionLimit: 2, connectionWaitTime: 0.02 });
+  const slow = slowPool("write-1");
+  LakesPool.set(WRITE_1, slow.pool as any);
+  const users = DB.table<User>("users");
+
+  const first = users.selectQuery().usePrimary().execute();
+  await expect(users.selectQuery().usePrimary().execute()).rejects.toThrow("lends to reads (the other 1 are kept for writes)");
+  slow.release();
+  await first;
+});
+
+test("the standby write databases take no reads; after a failover, the new write database is the one reads overflow to", async () => {
+  LakesPool.useDatabaseConfig({ writes: [{ url: WRITE_1 }, { url: WRITE_2 }], replicas: [{ url: REPLICA_1 }], sticky: false });
+  const users = DB.table<User>("users");
+
+  await users.where("role", "vip").execute();
+  busy(REPLICA_1);
+  await users.where("role", "vip").execute();
+  LakesPool.writeFailed(WRITE_1);
+  await users.where("role", "vip").execute();
+  expect(where()).toEqual(["replica-1", "write-1", "write-2"]);
 });

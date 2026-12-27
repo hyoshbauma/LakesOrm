@@ -18,7 +18,7 @@ export class TableTemplate {
 
 
   const content = `
-import { BaseModel, Injectable, Singleton } from "@blm/lakesorm";
+import { BaseModel, Injectable, Singleton } from "lakesorm";
 import type { ColumnNames } from "../interfaces/schema";
 
 // These types mirror your actual database tables

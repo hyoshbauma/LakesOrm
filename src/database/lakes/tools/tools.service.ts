@@ -40,4 +40,10 @@ export class ToolLakesService
 
         return dateTime;
     }
+
+    /** The time of a migration, as its file name starts with: 2026_12_27_101500. */
+    migrationTimestamp(date: Date = new Date()): string {
+        const t = this.getDateTime(date);
+        return `${t.yeah}_${t.month}_${t.day}_${t.hours}${t.minutes}${t.seconds}`;
+    }
 }

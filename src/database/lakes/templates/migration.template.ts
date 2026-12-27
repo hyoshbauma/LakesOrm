@@ -30,7 +30,7 @@ export class MigrationTemplate {
 
   const content = `
 
-import { AbstractMigration } from "@blm/lakesorm";
+import { AbstractMigration } from "lakesorm";
 import { ${laketableClass}, type ${tableClass} } from "../tables/${tableName}";
 import type { DatabaseSchema } from "../interfaces/schema";
 
@@ -88,7 +88,7 @@ export class Migration implements AbstractMigration<${tableClass}> {
 
     const content = `
 
-import { AbstractMigration } from "@blm/lakesorm";
+import { AbstractMigration } from "lakesorm";
 import { ${laketableClass}, type ${tableClass} } from "../tables/${table.name}";
 import type { DatabaseSchema } from "../interfaces/schema";
 
@@ -140,11 +140,19 @@ export class Migration implements AbstractMigration<${tableClass}> {
    * **/
   async  deleteFile(table: TableSchema)
   {
-    for (const timestamp of table.alterations ?? []) {
-      await this.deleteMigrationFile(`${timestamp}_alter_${table.name}`, `table ${table.class} alter Migration file`);
-    }
+    await this.deleteAlterFiles(table);
 
     await this.deleteMigrationFile(`${table.migration}_create_${table.name}`, `table ${table.class} Migration file`);
+  }
+
+  /** delete the alter migrations `table -a` made for the table; returns their file names */
+  async deleteAlterFiles(table: TableSchema): Promise<string[]>
+  {
+    const names = (table.alterations ?? []).map((timestamp) => `${timestamp}_alter_${table.name}`);
+    for (const name of names) {
+      await this.deleteMigrationFile(name, `table ${table.class} alter Migration file ${name}.ts`);
+    }
+    return names;
   }
 
   private async deleteMigrationFile(fileName: string, label: string)

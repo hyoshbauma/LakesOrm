@@ -6,6 +6,9 @@ import { lakesLogger } from "./tools/lakes-logger";
 import { LakesKey } from "./tools/lakes-key";
 import { DatabaseConfigTemplate } from "./templates/database-config.template";
 import { LakesEnv } from "./tools/lakes-env";
+import { LakesIntrospector } from "./tools/lakes-introspector";
+import { ImportTemplate } from "./templates/import.template";
+import type { ImportOptions } from "./interfaces/introspection";
 
 @Injectable()
 export class LakesCtlService 
@@ -16,7 +19,34 @@ export class LakesCtlService
         protected lakesKey: LakesKey = new LakesKey(),
         protected databaseConfigTemplate: DatabaseConfigTemplate = new DatabaseConfigTemplate(),
         protected lakesEnv: LakesEnv = new LakesEnv(),
+        protected introspector: LakesIntrospector = new LakesIntrospector(),
     ){}
+
+    /**
+     * `lakes database --import`: reads the tables of the database (its public schema) and writes, for each
+     * table database.json doesn't have, its model and a migration that creates it as it is; then records
+     * those migrations as run, since their tables are already there. `tables` keeps only the ones named.
+     */
+    async importDatabase(options: ImportOptions = {}){
+        await this.withMigrations(async () => {
+            const schema = await this.introspector.readSchema();
+            const plan = await this.lakesFilesService.importDatabase(schema, options);
+
+            for (const { table, reason } of plan.skipped) lakesLogger().info(` - ${table} left out: ${reason}`);
+            for (const warning of plan.warnings) lakesLogger().warn(`LakesORM: ${warning}`);
+
+            if (plan.tables.length === 0) {
+                lakesLogger().info('No table to import');
+                return;
+            }
+
+            await this.migrationService.initialize();
+            const names = plan.tables.map((table) => ImportTemplate.migrationName(table));
+            const recorded = await this.migrationService.markExecuted(names);
+
+            lakesLogger().info(`\n${plan.tables.length} table(s) imported; ${recorded.length} migration(s) recorded as run in this database (on a new database, bun lakes migrate -u creates the tables)`);
+        });
+    }
 
     /**
      * `lakes database --config`: writes src/database/lakes/database-config.ts (next to ctl.ts) with the
@@ -179,6 +209,12 @@ export class LakesCtlService
     {
         // a migration that changes the table with alterTable()
         await this.lakesFilesService.alterTableFiles(tableName);
+    }
+
+    async deleteAlterFiles(tableName :string)
+    {
+        // table -d -a: the alter migrations of the table, not its model nor its create migration
+        await this.lakesFilesService.deleteAlterFiles(tableName);
     }
 
     async deleteTableFiles(tableName :string)

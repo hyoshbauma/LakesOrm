@@ -385,6 +385,29 @@ export class MigrationService {
     return new LakesError(`migration ${name} ${action}: ${reason}`, { cause: lakesError });
   }
 
+  /**
+   * Records migrations as run without running them (`lakes database --import`: their tables are already
+   * in the database). Returns the names recorded now; one recorded before is left as it is.
+   */
+  async markExecuted(names: string[]): Promise<string[]> {
+    const migrations = (await this.loadMigrations()).filter((m) => names.includes(m.name));
+    const missing = names.filter((name) => !migrations.some((m) => m.name === name));
+    if (missing.length) {
+      throw new LakesError(`migration ${missing.join(', ')} not found in the migration folder, so it can't be recorded as run`);
+    }
+
+    const recorded: string[] = [];
+    for (const migration of migrations) {
+      const checksum = await this.calculateChecksum(migration);
+      const result = await this.connection.sendQuery(
+        `INSERT INTO ${this.tableName} (name, timestamp, checksum) VALUES ($1, $2, $3) ON CONFLICT (name) DO NOTHING`,
+        [migration.name, migration.timestamp, checksum]
+      ) as QueryResult;
+      if ((result.rowCount ?? 0) > 0) recorded.push(migration.name);
+    }
+    return recorded;
+  }
+
   // Get migration status
   async status(): Promise<{ pending: string[]; executed: string[] }> {
     const migrations = await this.loadMigrations();

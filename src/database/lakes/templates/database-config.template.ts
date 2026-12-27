@@ -127,11 +127,11 @@ export class DatabaseConfigTemplate {
       .join('\n');
 
     const replicas = options.replicas === false
-      ? `  // The read replicas: SELECT queries are sent to them in turn. None: every query goes to the write
+      ? `  // The read replicas: SELECT queries go to them first, and to the write database when they are busy. None: every query goes to the write
   // database. Add one as ${another}.
   replicas: [],`
-      : `  // The read replicas: SELECT queries are sent to them in turn. A replica whose variables are empty is
-  // left out: with none left, every query goes to the write database.
+      : `  // The read replicas: SELECT queries go to them first, and to the write database only when they are all
+  // busy. A replica whose variables are empty is left out: with none left, every query goes to the write database.
   replicas: [
 ${replica}
     // ${another},
@@ -143,7 +143,7 @@ ${replica}
 // LakesPool loads this file by itself the first time it needs a setting (once per process: restart
 // the application after changing .env). A setting left empty takes its default; DB_DRIVER has none.
 // Each database is { host, port, username, password, database }, or { url: 'postgres://user:password@host:5432/database' }.
-import { defineDatabaseConfig } from "@blm/lakesorm";
+import { defineDatabaseConfig } from "lakesorm";
 
 export default defineDatabaseConfig({
 ${settings}

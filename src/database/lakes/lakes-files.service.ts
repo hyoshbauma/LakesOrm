@@ -4,8 +4,12 @@ import { TableTemplate } from "./templates/table.template";
 import { ToolLakesService } from "./tools/tools.service";
 import { MigrationTemplate } from "./templates/migration.template";
 import { databaseDataPath, schemaPath } from "./tools/files-location";
-import type {  DatabaseJson, DateTimeLakes, TableSchema } from "./interfaces/structure";
+import type {  DatabaseJson, TableSchema } from "./interfaces/structure";
 import { LakesError } from "./tools/lakes-error";
+import { ImportTemplate } from "./templates/import.template";
+import type { DbSchema, ImportOptions, ImportPlan } from "./interfaces/introspection";
+import { lakesTablePath } from "./tools/files-location";
+import { lakesLogger } from "./tools/lakes-logger";
 
 const structure = databaseDataPath + '/database.json';
 
@@ -17,7 +21,8 @@ export class LakesFilesService
     constructor(
         private toolService: ToolLakesService,
         private tableTemplate: TableTemplate,  
-        private migrationTemplate : MigrationTemplate) {}
+        private migrationTemplate : MigrationTemplate,
+        private importTemplate: ImportTemplate) {}
 
     
     // set the name
@@ -26,9 +31,7 @@ export class LakesFilesService
         const tableName = name.toLowerCase();
         const tableClass:string = this.toolService.capitalizeFirstLetter(tableName);
     
-        const dateTime : DateTimeLakes = this.toolService.getDateTime();
-    
-        const timestamp: string = `${dateTime.yeah}_${dateTime.month}_${dateTime.day}_${dateTime.hours}${dateTime.minutes}${dateTime.seconds}`;
+        const timestamp: string = this.toolService.migrationTimestamp();
         
         const tableNames: TableSchema = {name: tableName,  class:tableClass, migration: timestamp }
         
@@ -280,6 +283,66 @@ export type ColumnType<T, K extends keyof T> = T[K];
         await this.updateDbSchema(database);
 
         return fileName;
+    }
+
+
+    /**
+     * `lakes database --import`: the model and the migration of each table of `schema` that database.json
+     * doesn't have yet, then the tables added to database.json (and schema.ts) at once. A table whose model
+     * file is already there is left out, never overwritten.
+     */
+    public async importDatabase(schema: DbSchema, options: ImportOptions = {}): Promise<ImportPlan>
+    {
+        const database: DatabaseJson = await this.getDbJsonSchema();
+        const used = new Set(database.tables.flatMap((t) => [t.migration, ...(t.alterations ?? [])]));
+
+        const fileExists = new Set<string>();
+        for (const table of schema.tables) {
+            const key = ImportTemplate.tableKey(table.name);
+            if (key && await Bun.file(`${lakesTablePath}/${key}.ts`).exists()) fileExists.add(key);
+        }
+
+        const plan = this.importTemplate.plan(schema, database.tables, { ...options, used, fileExists });
+
+        // the files first: database.json names only files that were written
+        for (const table of plan.tables) await this.importTemplate.writeFiles(table, schema.enums);
+
+        if (plan.tables.length) {
+            database.tables.push(...plan.tables.map((t) => t.schema));
+            database.tableCount = database.tables.length;
+            await this.updateDbSchema(database);
+        }
+
+        return plan;
+    }
+
+
+    /**
+     * `lakes table -d -a <name>`: deletes the alter migrations `table -a` made for the table and forgets them in
+     * database.json; the model and the create migration stay. Like `table -d`, it deletes files only: roll back first.
+     * Returns the file names deleted.
+     */
+    public async deleteAlterFiles(tableName : string): Promise<string[]>
+    {
+        const table: TableSchema | null = await this.getDatabaseTable(tableName);
+
+        if (!table) {
+            throw new LakesError(`no table named ${tableName} in database.json; the tables created with "table -c" are listed there`);
+        }
+
+        if (!table.alterations?.length) {
+            lakesLogger().info(`table ${table.name} has no alter migrations to delete`);
+            return [];
+        }
+
+        const deleted = await this.migrationTemplate.deleteAlterFiles(table);
+
+        const database: DatabaseJson = await this.getDbJsonSchema();
+        const stored = database.tables.find((t) => t.name === table.name);
+        if (stored) delete stored.alterations;
+        await this.updateDbSchema(database);
+
+        return deleted;
     }
 
 

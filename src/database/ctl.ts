@@ -19,10 +19,21 @@ program
   .description('Create, alter or delete table files')
   .option('-c, --create <name>', 'Create Table Files (TableClass & Migration)')
   .option('-a, --alter <name>', 'Create a Migration that changes the table with alterTable()')
-  .option('-d, --delete <name>', 'Delete Table Files (TableClass & Migrations)')
+  .option('-d, --delete [name]', 'Delete Table Files (TableClass & Migrations); with -a <name>: only its alter migrations')
   .action(async (options, command: Command) => {
     // nothing asked: say what can be asked, and fail
     if (!options.create && !options.alter && !options.delete) command.help({ error: true });
+
+    // table -d -a User: delete only the alter migrations of the table
+    if (options.delete && options.alter) {
+      if (options.delete !== true && options.delete !== options.alter) {
+        command.error(`error: -d ${options.delete} -a ${options.alter} names two tables: run table -d -a ${options.alter} to delete the alter migrations of ${options.alter}`);
+      }
+      if (options.create) command.error('error: -c (--create) does not go with -d -a');
+      await lakesCtl.deleteAlterFiles(options.alter);
+      return;
+    }
+    if (options.delete === true) command.error('error: -d (--delete) needs a table name: table -d User, or table -d -a User for its alter migrations only');
 
     if(options.create) await lakesCtl.createTableFiles(options.create) ;
 
@@ -75,8 +86,18 @@ program
   .option('-u, --url', 'With -c: give each database by its URL instead')
   .option('-f, --force', 'With -c: replace a database-config.ts that is already there')
   .option('-r, --remove-replicas', 'With -c: remove the read replicas from database-config.ts (written without them when it is not there) and their variables from .env')
+  .option('-i, --import', 'Read the tables of the database and write their models and migrations (recorded as run)')
+  .option('-t, --tables <names>', 'With -i: only these tables, separated by commas (users,orders)')
   .action(async (options, command: Command) => {
-    if (!options.config) command.help({ error: true });
+    if (!options.config && !options.import) command.help({ error: true });
+    if (options.config && options.import) command.error('error: -c (--config) and -i (--import) are separate commands: run one, then the other');
+    if (options.tables && !options.import) command.error('error: --tables only goes with -i (--import)');
+
+    if (options.import) {
+      const tables = options.tables ? String(options.tables).split(',').map((name: string) => name.trim()).filter(Boolean) : undefined;
+      await lakesCtl.importDatabase({ tables });
+      return;
+    }
 
     await lakesCtl.createDatabaseConfig({ config: options.config, url: options.url, force: options.force, removeReplicas: options.removeReplicas });
 
