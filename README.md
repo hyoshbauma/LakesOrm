@@ -135,26 +135,40 @@ export default defineDatabaseConfig({
 
 ### Checking the databases
 
-`bun run lakes database -k` (`--check`) checks what the project gives LakesORM and connects once to every database, then prints one line per item. It writes nothing, opens no pool and never prints a password.
+`bun run lakes database -k` (`--check`) checks what the project gives LakesORM and connects once to every database, then prints one line per item. Every step goes through `LakesPool`, as the application's queries do: the settings are the ones it reads, and each connection is made by a pool opened with `LakesPool.open()` (same `CONNECTION_LIMIT`, keep-alive and URL check), which waits at most 5 seconds (less if `CONNECTION_WAIT_TIME` is shorter) and is ended after. It writes nothing and never prints a password.
+
+```mermaid
+flowchart LR
+  cli["bun run lakes database -k"] --> s1
+  subgraph check["LakesCheck (every step through LakesPool)"]
+    direction TB
+    s1["1. Settings<br/>databaseConfig() · driver() · size()<br/>waitTime() · appKey()"] --> s2["2. Databases<br/>databaseEntries() · isUnset() · toUrl()"]
+    s2 --> s3["3. Connect<br/>LakesPool.open(url, { waitTime })<br/>connectClient() · SELECT · end()"]
+  end
+  s3 --> w[("Write database<br/>writes[0]")]
+  s3 --> sb[("Standby<br/>writes[1]")]
+  s3 --> r[("Read replica<br/>replicas[0]")]
+  s3 --> report["Report: ✅ SUCCESS / ⚠️ WARN / ❌ FAIL<br/>exit code 1 on a FAIL"]
+```
 
 ```
-success  ./src/database/lakes/database-config.ts: loaded: 1 write database(s), 2 replica(s) listed
-success  DB_DRIVER: pgsql
-success  CONNECTION_LIMIT: 10 connections per pool
-success  CONNECTION_WAIT_TIME: a query waits for a connection without a limit
-WARN     APP_KEY: not set: only needed for encrypted columns and ids (bun run lakes key -g writes one)
-success  sticky reads: on: reads within 1 s of a write go to the write database
-success  write database 1 (db.example.com:5432/shop): connected as app to shop, PostgreSQL 17.2, 12 ms; takes the writes
-FAIL     replica 1 (replica-1.example.com:5432/shop): could not connect to PostgreSQL at replica-1.example.com:5432/shop: the user name or password is wrong
-WARN     replica 2: not set (the variables it reads are empty): left out, reads go to the other databases
+✅ SUCCESS  ./src/database/lakes/database-config.ts: loaded: 1 write database(s), 2 replica(s) listed
+✅ SUCCESS  DB_DRIVER: pgsql
+✅ SUCCESS  CONNECTION_LIMIT: 10 connections per pool
+✅ SUCCESS  CONNECTION_WAIT_TIME: a query waits for a connection without a limit
+⚠️ WARN     APP_KEY: not set: only needed for encrypted columns and ids (bun run lakes key -g writes one)
+✅ SUCCESS  sticky reads: on: reads within 1 s of a write go to the write database
+✅ SUCCESS  write database 1 (db.example.com:5432/shop): connected as app to shop, PostgreSQL 17.2, 12 ms; takes the writes
+❌ FAIL     replica 1 (replica-1.example.com:5432/shop): could not connect to PostgreSQL at replica-1.example.com:5432/shop: the user name or password is wrong
+⚠️ WARN     replica 2: not set (the variables it reads are empty): left out, reads go to the other databases
 
-6 success, 2 warning(s), 1 problem(s)
+✅ 6 success, ⚠️ 2 warning(s), ❌ 1 problem(s)
 ```
 
 - **Settings:** `database-config.ts` (or `DATABASE_URL` without it), `DB_DRIVER`, `CONNECTION_LIMIT`, `CONNECTION_WAIT_TIME`, `APP_KEY` (not set is only a warning), and `stickySeconds`.
 - **Every database in `writes` and `replicas`:** set in part, a bad port or URL, unreachable (no answer within 5 s, refused), wrong user name or password, missing database.
 - **Each database's role:** a write database that is read-only (a standby in recovery) fails. A replica that accepts writes, two entries for the same database, and a server whose `max_connections` is below `CONNECTION_LIMIT` are warnings.
-- With any `FAIL` line, the command exits with code 1, so it can run in a deploy script.
+- With any `❌ FAIL` line, the command exits with code 1, so it can run in a deploy script.
 
 ## Tables and migrations
 
@@ -428,6 +442,8 @@ try {
   throw error;
 }
 ```
+
+For a `ConfigurationError` or a `ConnectionError`, `bun run lakes database -k` checks every setting and every database at once and says which one is wrong (see [Checking the databases](#checking-the-databases)).
 
 ### Logging
 

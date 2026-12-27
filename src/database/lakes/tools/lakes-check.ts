@@ -2,10 +2,10 @@
 //
 // `bun run lakes database --check`: goes through the settings the project gives LakesORM (database-config.ts
 // or DATABASE_URL, DB_DRIVER, CONNECTION_LIMIT, CONNECTION_WAIT_TIME, APP_KEY) and connects once to every
-// database (each write database, standbys included, and each replica), then prints one line per item: success, a
-// warning, or a failure with what to fix. Nothing is written and no pool is opened; a password is never printed.
+// database (each write database, standbys included, and each replica), then prints one line per item: ✅ SUCCESS, ⚠️ WARN (it
+// works, look at it) or ❌ FAIL (with what to fix). Every setting is read by LakesPool and every connection goes through a
+// LakesPool, as the application's queries do. Nothing is written; a password is never printed.
 
-import { Client } from 'pg';
 import { Injectable } from '../../../../container';
 import { LakesPool } from './lakes-pool';
 import { LakesCrypto } from './lakes-crypto';
@@ -14,21 +14,31 @@ import { lakesLogger } from './lakes-logger';
 import { databaseConfigPath } from './files-location';
 import type { CheckResult, CheckStatus, DatabaseProbe, ProbeDatabase } from '../interfaces/check';
 
-/** Opens one pg connection to `url`, reads what the check needs and closes it. */
+/**
+ * Connects to `url` through a LakesPool, reads what the check needs and ends the pool. The pool is opened
+ * as the application's would be (LakesPool.open(): CONNECTION_LIMIT, keep-alive, URL check), but waits at
+ * most `waitSeconds` for a connection and is not the shared one, so ending it leaves the application's pools alone.
+ */
 export const probeDatabase: ProbeDatabase = async (url, waitSeconds) => {
   const started = Date.now();
-  const client = new Client({ connectionString: url, connectionTimeoutMillis: Math.round(waitSeconds * 1000) });
+  const pool = LakesPool.open(url, LakesPool.driver() || 'pgsql', { waitTime: waitSeconds });
   try {
-    await client.connect();
-    const { rows } = await client.query(
+    // connectClient() turns a driver failure into a ConnectionError, as for a query
+    const client = await LakesPool.connection().connectClient(pool);
+    let rows;
+    try {
+      ({ rows } = await client.query(
       `SELECT current_database() AS database, current_user AS "user", pg_is_in_recovery() AS "readOnly",
               current_setting('server_version') AS version, current_setting('max_connections')::int AS "maxConnections"`
-    );
+      ));
+    } finally {
+      LakesPool.release(client);
+    }
     const row = rows[0];
     // server_version can carry the build: "17.2 (Debian 17.2-1.pgdg120+1)"
     return { ...row, version: String(row.version).split(" ")[0], ms: Date.now() - started } as DatabaseProbe;
   } finally {
-    await client.end().catch(() => undefined);
+    await pool.end().catch(() => undefined);
   }
 };
 
@@ -41,6 +51,8 @@ export class LakesCheck {
   probe: ProbeDatabase = probeDatabase;
 
   private results: CheckResult[] = [];
+  // how long each connection test waits: CONNECTION_WAIT_TIME, at most WAIT_SECONDS
+  private waitSeconds = LakesCheck.WAIT_SECONDS;
 
   /**
    * Checks every setting and database, prints the report and returns its lines. Any failure is a
@@ -68,8 +80,10 @@ export class LakesCheck {
 
     const driver = this.checkDriver();
     const size = this.attempt('CONNECTION_LIMIT', () => `${LakesPool.size()} connections per pool`, LakesPool.size);
+    this.waitSeconds = LakesCheck.WAIT_SECONDS;
     this.attempt('CONNECTION_WAIT_TIME', () => {
       const wait = LakesPool.waitTime(driver || 'pgsql');
+      if (wait !== 'infinite') this.waitSeconds = Math.min(wait, LakesCheck.WAIT_SECONDS);
       return wait === 'infinite' ? 'a query waits for a connection without a limit' : `a query waits at most ${wait} s for a connection`;
     });
     this.checkAppKey();
@@ -108,19 +122,13 @@ export class LakesCheck {
   // ---- databases ----
 
   private async checkDatabaseUrl(size: number | undefined): Promise<void> {
+    // without database-config.ts, LakesPool's shared pool is the one of DATABASE_URL
     const url = process.env.DATABASE_URL;
     if (!url || url.trim() === '') {
-      this.add('fail', 'DATABASE_URL', 'not set: add it to .env (postgres://user:password@host:5432/my_database), or write database-config.ts with bun run lakes database -c');
+      this.add('fail', 'DATABASE_URL', this.text(LakesPool.MISSING_URL));
       return;
     }
-    if (/^postgres(ql)?:\/\//i.test(url)) {
-      try {
-        new URL(url);
-      } catch {
-        this.add('fail', 'DATABASE_URL', 'not a valid URL: percent-encode the special characters of the user name and password (# as %23, / as %2F, @ as %40, : as %3A)');
-        return;
-      }
-    }
+    // a URL LakesPool can't parse fails when it opens the pool, with its own message
     await this.connect('DATABASE_URL', url, 'write', size);
   }
 
@@ -186,13 +194,14 @@ export class LakesCheck {
     const item = `${name} (${describeDatabase(url)})`;
     let probe: DatabaseProbe;
     try {
-      probe = await this.probe(url, LakesCheck.WAIT_SECONDS);
+      probe = await this.probe(url, this.waitSeconds);
     } catch (error) {
       const failure = toLakesOrmError(error, { connectionString: url });
       const reason = failure instanceof Error ? failure.message : String(failure);
-      const timedOut = /timeout|timed out/i.test(reason);
+      const cause = failure instanceof Error && failure.cause instanceof Error ? failure.cause.message : '';
+      const timedOut = /timeout|timed out/i.test(`${reason} ${cause}`);
       this.add('fail', item, timedOut
-        ? `no answer within ${LakesCheck.WAIT_SECONDS} s: check the host and port, and that the server is running and reachable from here`
+        ? `no answer within ${this.waitSeconds} s: check the host and port, and that the server is running and reachable from here`
         // the advice of the error is for a query; this one says what the check found
         : this.text(reason).replace(/\. Check DATABASE_URL \(or [^)]*\) and that the server is running$/, ''));
       return;
@@ -240,12 +249,14 @@ export class LakesCheck {
     const count = (status: CheckStatus) => this.results.filter((result) => result.status === status).length;
     const failed = count('fail');
     const warned = count('warn');
-    lakesLogger().info(`\n${count('success')} success, ${warned} warning(s), ${failed} problem(s)`);
+    lakesLogger().info(`\n${CHECK_EMOJI.success} ${count('success')} success, ${CHECK_EMOJI.warn}  ${warned} warning(s), ${CHECK_EMOJI.fail} ${failed} problem(s)`);
     if (failed > 0) {
-      throw new ConfigurationError(`LakesORM: ${failed} problem(s) found in the database settings: fix the lines marked FAIL above`);
+      throw new ConfigurationError(`LakesORM: ${failed} problem(s) found in the database settings: fix the lines marked ❌ FAIL above`);
     }
     return this.results;
   }
 }
 
-const CHECK_MARKS: Record<CheckStatus, string> = { success: 'success', warn: 'WARN   ', fail: 'FAIL   ' };
+const CHECK_EMOJI: Record<CheckStatus, string> = { success: '✅', warn: '⚠️', fail: '❌' };
+// padded to the length of SUCCESS, so the items line up
+const CHECK_MARKS: Record<CheckStatus, string> = { success: '✅ SUCCESS', warn: '⚠️ WARN ', fail: '❌ FAIL ' };

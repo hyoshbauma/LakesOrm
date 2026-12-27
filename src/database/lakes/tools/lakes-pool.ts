@@ -460,10 +460,13 @@ export class LakesPool {
     return { connectionString, driver };
   }
 
-  /** A new pool for `connectionString`, with the settings of .env. */
-  static open(connectionString: string, driver: string = 'pgsql'): LakesPool {
+  /**
+   * A new pool for `connectionString`, with the settings of .env; `overrides` changes some of them
+   * (`lakes database --check` gives its own wait time). The pool is not kept: pool() keeps the shared ones.
+   */
+  static open(connectionString: string, driver: string = 'pgsql', overrides: Partial<Pick<LakesPoolSettings, 'size' | 'waitTime'>> = {}): LakesPool {
     LakesPool.checkUrl(connectionString);
-    const settings = LakesPool.settingsFor(connectionString, driver);
+    const settings = { ...LakesPool.settingsFor(connectionString, driver), ...overrides };
 
     return new LakesPool(new Pool({
       connectionString: settings.connectionString,
