@@ -284,6 +284,64 @@ import { sqlType } from "lakesorm";
 
 TypeScript names are camelCase and SQL names snake_case (`firstName` → `first_name`). Rows come back camelCased, with encrypted columns decrypted.
 
+### Models, dependency injection and LakesPool
+
+A model is a `@Singleton` and `@Injectable()` class: the process has one `UserTable`, which the container injects into your services and which `new UserTable()` also returns. The model holds only the table's settings (name, encrypted and hidden columns, relations). Each query started on it makes a new builder, and the builder asks `LakesPool` for a connection only when it runs:
+
+```mermaid
+flowchart LR
+  subgraph code["Your code"]
+    C["new Container().register([UserService])"] -->|builds, injects| S1["UserService<br/>users: UserTable"]
+    C --> S2["ReportService<br/>users: UserTable"]
+    M["migration, script, test<br/>new UserTable()"]
+  end
+  S1 --> U
+  S2 --> U
+  M -.->|the same instance| U
+  U["UserTable<br/>@Singleton @Injectable()<br/>settings only, no connection"]
+  U -->|"where().get()"| B1["QueryBuilder"]
+  U -->|"create()"| B2["CreateBuilder"]
+  U -->|"with().get()"| B3["QueryWithBuilder"]
+  B1 & B2 & B3 -->|"execute(): LakesPool.connection()"| P{"LakesPool<br/>one pool per database"}
+  P -->|in DB.transaction| T["the transaction's client"]
+  P -->|write| W[("write database")]
+  P -->|"read: replicas first"| R[("replica")]
+  P -.->|"read: every replica busy"| W
+```
+
+```typescript
+import { Container, DB, Injectable } from 'lakesorm';
+
+@Injectable()
+export class UserService {
+  constructor(private readonly users: UserTable, private readonly orders: OrderTable) {}
+
+  signUp(email: string, firstName: string) {
+    return DB.transaction(async () => {            // both models join it: nothing is passed to them
+      const user = await this.users.create({ email, firstName });
+      await this.orders.create({ userId: user!.id!, total: 0 });
+      return user;
+    });
+  }
+}
+
+const container = new Container().register([UserService]);   // builds UserTable and OrderTable once
+const service = container.get(UserService);
+new UserTable() === container.get(UserTable);                // true
+```
+
+| Benefit | Why |
+|---|---|
+| One instance, injected anywhere | Services, controllers, jobs and migrations share one `UserTable`: no factory to write, and `new UserTable()` costs nothing. |
+| No connection in the model | Making or injecting a model opens nothing: the pool opens at the first query, and a test can build models and services with no database. |
+| Bounded connections | Every model and builder uses the same pool per database, so connections stay under `CONNECTION_LIMIT` however many models and services you have. |
+| Transactions follow the code | Inside `DB.transaction()`, any injected model joins the transaction: no client passed through constructors. |
+| Reads and writes routed for you | Writes go to the write database, reads to a replica first, a read right after a write to the write database. |
+| Safe under concurrency | The model is shared but holds no query state: each `where()` starts a new builder, so two requests never mix their conditions. |
+| Settings read when the query runs | `database-config.ts` and `.env` are read at the first query, not when the model is made. |
+
+Keep both decorators on every model (the CLI writes them). A constructor parameter must be an `@Injectable()` class: an interface or a primitive can't be built and throws. Your `tsconfig.json` needs `experimentalDecorators` and `emitDecoratorMetadata`.
+
 ### Read
 
 ```typescript
