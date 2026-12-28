@@ -3,7 +3,7 @@ import { LakesPool } from "../src/database/lakes/tools/lakes-pool";
 import { RowMapper } from "../src/database/lakes/hydrator/row-mapper";
 import { LakesHydrator } from "../src/database/lakes/hydrator/lakes-hydrator";
 import { LakesCrypto } from "../src/database/lakes/tools/lakes-crypto";
-import { LakesNamingStrategy } from "../src/database/lakes/tools/lakes-naming";
+import { LakesNamingStrategy } from "../src/database/lakes/hydrator/lakes-naming";
 import { TransactionBuilder } from "../src/database/lakes/builder/query-transaction";
 import { QueryBuilder } from "../src/database/lakes/builder/query-builder";
 import { DB } from "../src/database/lakes/models/table";

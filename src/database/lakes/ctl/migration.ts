@@ -1,24 +1,24 @@
 import * as crypto from 'crypto';
 import * as path from 'path';
 import { readdir } from "node:fs/promises";
-import type { Migration, MigrationContext, MigrationRecord, MigrationResult } from './interfaces/migration';
-import { LakesPool, transactions } from './tools/lakes-pool';
-import type { TransactionContext } from './interfaces/transaction';
-import { Injectable } from '../../../container';
-import { ormPaths, type OrmPath } from '../path-registry';
-import { lakesLogger } from './tools/lakes-logger';
-import { ConfigurationError, LakesError, toLakesOrmError } from "./tools/lakes-error";
+import type { Migration, MigrationContext, MigrationRecord, MigrationResult } from '../interfaces/migration';
+import { LakesPool, transactions } from '../tools/lakes-pool';
+import type { TransactionContext } from '../interfaces/transaction';
+import { Injectable } from '../../../../container';
+import { lakesTableMigrationPath } from '../tools/files-location';
+import { lakesLogger } from '../tools/lakes-logger';
+import { ConfigurationError, LakesError, toLakesOrmError } from "../tools/lakes-error";
 import type { PoolClient, QueryResult } from 'pg';
 
 @Injectable()
-export class MigrationService {
-  private migrationsPaths: OrmPath;
+export class MigrationCtl {
+  // the project's migration folder (relative to the working directory): where `lakes table -c` writes them
+  private migrationsPath = `${lakesTableMigrationPath}/migration`;
   private tableName: string;
   // where the migrations' queries run: not a constructor parameter, so the container does not inject one
   private readonly connection = new LakesPool();
 
   constructor() {
-    this.migrationsPaths = ormPaths;
     this.tableName = 'schema_migrations';
   }
 
@@ -54,21 +54,10 @@ export class MigrationService {
     `);
   }
 
-  // Wrapper function to process multiple migration folders
+  // the migrations of the project's migration folder, oldest first
   async loadMigrations() : Promise<Migration[]> {
 
-    let migrationsAll: Migration[] = [];
-
-    for (let index = 0; index < this.migrationsPaths.length; index++) {
-
-      // get the paths
-      const migrationPath = this.migrationsPaths[index]!.path;
-      // get the migration from the folder
-      const migrations: Migration[] =  await this.loadMigrationsPath(migrationPath+'/migration');
-      // inset all the data
-      migrationsAll.push(...migrations);
-      
-    }
+    const migrationsAll: Migration[] = await this.loadMigrationsPath(this.migrationsPath);
 
     // two migrations with the same name would be tracked as one
     const names = new Set<string>();

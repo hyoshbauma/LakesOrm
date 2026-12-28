@@ -1,4 +1,4 @@
-import { naming as defaultNaming, type LakesNamingStrategy } from '../tools/lakes-naming';
+import { naming as defaultNaming, type LakesNamingStrategy } from './lakes-naming';
 import { RowMapper } from './row-mapper';
 import { LakesCrypto } from '../tools/lakes-crypto';
 import { LakesError } from '../tools/lakes-error';

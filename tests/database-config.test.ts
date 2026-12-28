@@ -5,13 +5,13 @@ import path from "node:path";
 import { DB } from "../src/database/lakes/models/table";
 import { LakesPool, defineDatabaseConfig } from "../src/database/lakes/tools/lakes-pool";
 import { DatabaseConfigTemplate } from "../src/database/lakes/templates/database-config.template";
-import { LakesCtlService } from "../src/database/lakes/lakes-ctl.service";
-import { MigrationService } from "../src/database/lakes/migration.service";
+import { LakesCtlService } from "../src/database/lakes/ctl/lakes-ctl.service";
+import { MigrationCtl } from "../src/database/lakes/ctl/migration";
 import { lakesOrmCtl } from "../src/database/ctl";
 import { ConfigurationError, ConnectionError } from "../src/database/lakes/tools/lakes-error";
 import { forgetWarnings, setLakesLogger } from "../src/database/lakes/tools/lakes-logger";
 import { databaseConfigPath } from "../src/database/lakes/tools/files-location";
-import { LakesEnv } from "../src/database/lakes/tools/lakes-env";
+import { EnvTemplate } from "../src/database/lakes/templates/env.template";
 import { LakesCrypto } from "../src/database/lakes/tools/lakes-crypto";
 import { randomBytes } from "node:crypto";
 
@@ -122,7 +122,7 @@ test("transactions and migrations take their client from the write database; rea
   ]);
 
   log = [];
-  await new MigrationService().initialize();
+  await new MigrationCtl().initialize();
   expect(where().every((target) => target === "write-1")).toBe(true);
 });
 
@@ -647,7 +647,7 @@ test("LakesCtlService.createDatabaseConfig() writes the file with -c only, by ho
     writeConfig: async (options: unknown) => { calls.push(options); return { path: "x", replaced: false }; },
   });
   // a .env that already sets DB_PASSWORD; nothing is written to the repository's .env
-  const env = Object.assign(new LakesEnv(), {
+  const env = Object.assign(new EnvTemplate(), {
     addMissing: async (variables: [string, string][]) => {
       envCalls.push(variables.map(([name]) => name));
       const added = variables.map(([name]) => name).filter((name) => name !== "DB_PASSWORD");
@@ -678,7 +678,7 @@ test("lakes database --config warns when the write database it leaves in .env is
     writeConfig: async () => ({ path: "./src/database/lakes/database-config.ts", replaced: false }),
   });
   // a .env without the variables: all of them are added
-  const env = Object.assign(new LakesEnv(), {
+  const env = Object.assign(new EnvTemplate(), {
     addMissing: async (variables: [string, string][]) => ({ path: ".env", created: false, added: variables.map(([name]) => name), kept: [] }),
   });
   const ctl = new LakesCtlService({} as any, {} as any, undefined, template, env);
@@ -723,7 +723,7 @@ test("lakes database --config adds the variables .env does not set, filled from 
     ["DB_READ_HOST", ""], ["DB_READ_PORT", "5432"], ["DB_READ_USERNAME", ""], ["DB_READ_PASSWORD", ""], ["DB_READ_DATABASE", ""],
   ]);
 
-  const written = await new LakesEnv().addMissing(values, envFile);
+  const written = await new EnvTemplate().addMissing(values, envFile);
   expect(written.created).toBe(false);
   expect(written.kept).toEqual(["DB_DRIVER", "DB_PASSWORD"]);
   expect(written.added).toEqual(template.variables("host").filter((name) => name !== "DB_PASSWORD" && name !== "DB_DRIVER"));
@@ -738,7 +738,7 @@ test("lakes database --config adds the variables .env does not set, filled from 
   });
 
   // run again: nothing to add, nothing written
-  expect(await new LakesEnv().addMissing(values, envFile)).toEqual({ path: envFile, created: false, added: [], kept: template.variables("host") });
+  expect(await new EnvTemplate().addMissing(values, envFile)).toEqual({ path: envFile, created: false, added: [], kept: template.variables("host") });
   expect(await readFile(envFile, "utf8")).toBe(content);
 });
 
@@ -747,11 +747,11 @@ test("values with $, #, quotes and spaces are written so that Bun reads them bac
   const tricky: [string, string][] = [
     ["P1", "p@ss$HOME#w"], ["P2", "it's \"quoted\""], ["P3", "back`tick 'single'"], ["P4", "a\\b c"], ["P5", ""],
   ];
-  expect((await new LakesEnv().addMissing(tricky, envFile)).created).toBe(true);
+  expect((await new EnvTemplate().addMissing(tricky, envFile)).created).toBe(true);
   expect((await Bun.file(envFile).stat()).mode & 0o777).toBe(0o600);
   expect(await bunReads(dir, tricky.map(([name]) => name))).toEqual(Object.fromEntries(tricky));
 
-  expect(() => LakesEnv.quote("P6", "`'\"")).toThrow("Set P6 in .env by hand");
+  expect(() => EnvTemplate.quote("P6", "`'\"")).toThrow("Set P6 in .env by hand");
 });
 
 test("with --url, .env gets DATABASE_URL (when it is not set) and an empty DATABASE_READ_URL", () => {
@@ -855,20 +855,20 @@ test("--remove-replicas without a file (or with --force) writes database-config.
   }
 });
 
-test("LakesEnv.remove() takes out the replica variables, multi-line values included, and keeps every other line", async () => {
+test("EnvTemplate.remove() takes out the replica variables, multi-line values included, and keeps every other line", async () => {
   const envFile = path.join(dir, ".env");
   await writeFile(envFile, [
     "DATABASE_URL=postgres://x", "DB_HOST=db", "", "DB_READ_HOST=replica", "export DB_READ_PORT=5432",
     "DB_READ_PASSWORD=\"multi", "line\"", "DATABASE_READ_URL=", "DATABASE_READ_URL_2=postgres://r2", "", "APP_KEY=k", "",
   ].join("\n"));
 
-  const removed = await new LakesEnv().remove(DatabaseConfigTemplate.isReplicaVariable, envFile);
+  const removed = await new EnvTemplate().remove(DatabaseConfigTemplate.isReplicaVariable, envFile);
   expect(removed.removed).toEqual(["DB_READ_HOST", "DB_READ_PORT", "DB_READ_PASSWORD", "DATABASE_READ_URL", "DATABASE_READ_URL_2"]);
   expect(await readFile(envFile, "utf8")).toBe("DATABASE_URL=postgres://x\nDB_HOST=db\n\nAPP_KEY=k\n");
 
   // nothing left to remove; no .env: nothing to do
-  expect(await new LakesEnv().remove(DatabaseConfigTemplate.isReplicaVariable, envFile)).toEqual({ path: envFile, removed: [] });
-  expect(await new LakesEnv().remove(() => true, path.join(dir, "none"))).toEqual({ path: path.join(dir, "none"), removed: [] });
+  expect(await new EnvTemplate().remove(DatabaseConfigTemplate.isReplicaVariable, envFile)).toEqual({ path: envFile, removed: [] });
+  expect(await new EnvTemplate().remove(() => true, path.join(dir, "none"))).toEqual({ path: path.join(dir, "none"), removed: [] });
 });
 
 test("LakesCtlService --remove-replicas edits the file that is there, else writes one without replicas; then cleans .env", async () => {
@@ -881,7 +881,7 @@ test("LakesCtlService --remove-replicas edits the file that is there, else write
     writeConfig: async (options: unknown) => { writes.push(options); return { path: "cfg", replaced: false }; },
   });
   const accepted: string[][] = [];
-  const env = Object.assign(new LakesEnv(), {
+  const env = Object.assign(new EnvTemplate(), {
     addMissing: async (variables: [string, string][]) => ({ path: ".env", created: false, added: variables.map(([n]) => n), kept: [] }),
     remove: async (remove: (name: string) => boolean) => {
       const names = ["DB_HOST", "DB_READ_HOST", "DB_READ_SHARED", "DATABASE_READ_URL", "MY_REPLICA", "APP_KEY"];

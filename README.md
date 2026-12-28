@@ -140,7 +140,7 @@ export default defineDatabaseConfig({
 ```mermaid
 flowchart LR
   cli["bun run lakes database -k"] --> s1
-  subgraph check["LakesCheck (every step through LakesPool)"]
+  subgraph check["LakesPoolCheckCtl (every step through LakesPool)"]
     direction TB
     s1["1. Settings<br/>databaseConfig() · driver() · size()<br/>waitTime() · appKey()"] --> s2["2. Databases<br/>databaseEntries() · isUnset() · toUrl()"]
     s2 --> s3["3. Connect<br/>LakesPool.open(url, { waitTime })<br/>connectClient() · SELECT · end()"]
@@ -156,13 +156,13 @@ flowchart LR
 ✅ SUCCESS  DB_DRIVER: pgsql
 ✅ SUCCESS  CONNECTION_LIMIT: 10 connections per pool
 ✅ SUCCESS  CONNECTION_WAIT_TIME: a query waits for a connection without a limit
-⚠️ WARN     APP_KEY: not set: only needed for encrypted columns and ids (bun run lakes key -g writes one)
+⚠️ WARN   APP_KEY: not set: only needed for encrypted columns and ids (bun run lakes key -g writes one)
 ✅ SUCCESS  sticky reads: on: reads within 1 s of a write go to the write database
 ✅ SUCCESS  write database 1 (db.example.com:5432/shop): connected as app to shop, PostgreSQL 17.2, 12 ms; takes the writes
-❌ FAIL     replica 1 (replica-1.example.com:5432/shop): could not connect to PostgreSQL at replica-1.example.com:5432/shop: the user name or password is wrong
-⚠️ WARN     replica 2: not set (the variables it reads are empty): left out, reads go to the other databases
+❌ FAIL   replica 1 (replica-1.example.com:5432/shop): could not connect to PostgreSQL at replica-1.example.com:5432/shop: the user name or password is wrong
+⚠️ WARN   replica 2: not set (the variables it reads are empty): left out, reads go to the other databases
 
-✅ 6 success, ⚠️ 2 warning(s), ❌ 1 problem(s)
+✅ 6 success, ⚠️  2 warning(s), ❌ 1 problem(s)
 ```
 
 - **Settings:** `database-config.ts` (or `DATABASE_URL` without it), `DB_DRIVER`, `CONNECTION_LIMIT`, `CONNECTION_WAIT_TIME`, `APP_KEY` (not set is only a warning), and `stickySeconds`.
@@ -418,6 +418,30 @@ Set `APP_KEY` first (`bun run lakes key -g`), then list the columns in the model
 protected override encryptedColumns: ColumnNames<User>[] = ['telephone'];   // TEXT columns, random IV: can't be searched
 protected override encryptedIds: ColumnNames<User>[] = ['id'];              // deterministic: lookups and joins still work
 ```
+
+### Hashing passwords
+
+`LakesCrypto.hash()` makes a one-way hash to save in place of a password (or any secret you only need to check). `LakesCrypto.checkHash()` tells whether a text matches it:
+
+```typescript
+import { LakesCrypto } from 'lakesorm';
+
+// sign-up: save the hash, never the password
+const passwordHash = await LakesCrypto.hash(password);
+await userTable.create({ email, passwordHash });
+
+// login
+const user = await userTable.where('email', email).makeVisible('passwordHash').first();   // passwordHash is hidden
+if (!user || !await LakesCrypto.checkHash(password, user.passwordHash)) {
+  throw new Error('wrong email or password');
+}
+```
+
+- argon2id by default, with a random salt: hashing the same password twice gives two different hashes, so the column can't be searched; find the row by another column (email) and check the password against its hash.
+- The settings are stored in the hash, so `checkHash()` needs none. To choose them: `LakesCrypto.hash(password, { algorithm: 'bcrypt', cost: 12 })` or `{ memoryCost: 65536, timeCost: 3 }` for argon2 (`HashOptions`).
+- `checkHash()` is `false` for an empty text or no saved hash (`null`, `undefined`, `''`); a saved value that isn't a hash (plain text) is a `LakesError`.
+- It doesn't use `APP_KEY`: changing `APP_KEY` never breaks saved hashes. Don't put a hash in `encryptedColumns`.
+- Use a `VARCHAR(255)` or `TEXT` column (an argon2id hash is about 100 characters), and add it to the model's `hidden` so it never leaves in a row.
 
 ### UUIDs
 

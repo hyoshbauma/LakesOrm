@@ -1,5 +1,5 @@
 import { Command } from 'commander';
-import { LakesCtlService } from './lakes/lakes-ctl.service';
+import { LakesCtlService } from './lakes/ctl/lakes-ctl.service';
 import { describeFailure } from './lakes/tools/lakes-error';
 import { lakesLogger } from './lakes/tools/lakes-logger';
 

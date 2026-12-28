@@ -1,3 +1,18 @@
+/**
+ * How LakesCrypto.hash() hashes a text (Bun.password). Every field is optional: the default is argon2id
+ * with Bun's settings (64 MiB, 2 passes). The settings are kept in the hash, so checkHash() needs none.
+ */
+export interface HashOptions {
+  /** argon2id (default; recommended), argon2i, argon2d, or bcrypt. */
+  algorithm?: 'argon2id' | 'argon2i' | 'argon2d' | 'bcrypt';
+  /** argon2 only: memory used, in KiB (default 65536, 64 MiB). */
+  memoryCost?: number;
+  /** argon2 only: number of passes (default 2). */
+  timeCost?: number;
+  /** bcrypt only: cost, 4 to 31 (default 10). */
+  cost?: number;
+}
+
 export interface EncryptionResult {
   iv: string;
   encryptedData: string;

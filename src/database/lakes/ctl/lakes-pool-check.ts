@@ -7,11 +7,11 @@
 // LakesPool, as the application's queries do. Nothing is written; a password is never printed.
 
 import { Injectable } from '../../../../container';
-import { LakesPool } from './lakes-pool';
-import { LakesCrypto } from './lakes-crypto';
-import { ConfigurationError, describeDatabase, toLakesOrmError } from './lakes-error';
-import { lakesLogger } from './lakes-logger';
-import { databaseConfigPath } from './files-location';
+import { LakesPool } from '../tools/lakes-pool';
+import { LakesCrypto } from '../tools/lakes-crypto';
+import { ConfigurationError, describeDatabase, toLakesOrmError } from '../tools/lakes-error';
+import { lakesLogger } from '../tools/lakes-logger';
+import { databaseConfigPath } from '../tools/files-location';
 import type { CheckResult, CheckStatus, DatabaseProbe, ProbeDatabase } from '../interfaces/check';
 
 /**
@@ -43,7 +43,7 @@ export const probeDatabase: ProbeDatabase = async (url, waitSeconds) => {
 };
 
 @Injectable()
-export class LakesCheck {
+export class LakesPoolCheckCtl {
   /** How long a connection test waits for a database, in seconds. */
   static readonly WAIT_SECONDS = 5;
 
@@ -52,7 +52,7 @@ export class LakesCheck {
 
   private results: CheckResult[] = [];
   // how long each connection test waits: CONNECTION_WAIT_TIME, at most WAIT_SECONDS
-  private waitSeconds = LakesCheck.WAIT_SECONDS;
+  private waitSeconds = LakesPoolCheckCtl.WAIT_SECONDS;
 
   /**
    * Checks every setting and database, prints the report and returns its lines. Any failure is a
@@ -80,10 +80,10 @@ export class LakesCheck {
 
     const driver = this.checkDriver();
     const size = this.attempt('CONNECTION_LIMIT', () => `${LakesPool.size()} connections per pool`, LakesPool.size);
-    this.waitSeconds = LakesCheck.WAIT_SECONDS;
+    this.waitSeconds = LakesPoolCheckCtl.WAIT_SECONDS;
     this.attempt('CONNECTION_WAIT_TIME', () => {
       const wait = LakesPool.waitTime(driver || 'pgsql');
-      if (wait !== 'infinite') this.waitSeconds = Math.min(wait, LakesCheck.WAIT_SECONDS);
+      if (wait !== 'infinite') this.waitSeconds = Math.min(wait, LakesPoolCheckCtl.WAIT_SECONDS);
       return wait === 'infinite' ? 'a query waits for a connection without a limit' : `a query waits at most ${wait} s for a connection`;
     });
     this.checkAppKey();

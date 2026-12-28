@@ -2,7 +2,7 @@ import { CreateBuilder, DeleteQueryBuilder, InsertBuilder, InsertUsingBuilder, U
 import type { SelectSource } from "../interfaces/structure";
 import { QueryBuilder } from "../builder/query-builder";
 import type { AnySchema, UpdateValues } from "../types/type-db";
-import { registerHidden } from "../tools/hidden-columns";
+import { registerHidden } from "../hydrator/hidden-columns";
 import { JoinableQueryBuilder, type JoinColumn, type JoinOperator, type JoinTarget } from "../builder/query-joins";
 import { QueryWithBuilder } from "../builder/query-relationship";
 import { AlterTableBuilder, CreateTableBuilder, DeleteTableBuilder } from "../builder/query-schema";

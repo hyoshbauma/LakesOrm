@@ -2,8 +2,7 @@ import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MigrationService } from "../src/database/lakes/migration.service";
-import { ormPaths } from "../src/database/path-registry";
+import { MigrationCtl } from "../src/database/lakes/ctl/migration";
 import { LakesPool } from "../src/database/lakes/tools/lakes-pool";
 
 process.env.DB_DRIVER = "pgsql";
@@ -12,7 +11,7 @@ process.env.DB_DRIVER = "pgsql";
 spyOn(console, "log").mockImplementation(() => {});
 spyOn(console, "error").mockImplementation(() => {});
 
-// a MigrationService whose driver is a fake that records every statement
+// a MigrationCtl whose driver is a fake that records every statement
 function service(lockIsFree: boolean) {
   const statements: string[] = [];
   const run = async (text: string) => {
@@ -20,9 +19,15 @@ function service(lockIsFree: boolean) {
     const acquiring = /SET locked_at = NOW\(\)/.test(text);
     return { rows: [], rowCount: acquiring && lockIsFree ? 1 : 0 };
   };
-  const svc = new MigrationService();
+  const svc = new MigrationCtl();
   (svc as any).connection.lakesOrm = { driver: "pgsql", db: { query: run, connect: async () => ({ query: run, release() {} }) } };
   return { svc, statements };
+}
+
+// the service reads its migrations from `folder` instead of the project's
+function inFolder(svc: MigrationCtl, folder: string): MigrationCtl {
+  (svc as any).migrationsPath = folder;
+  return svc;
 }
 
 const released = (statements: string[]) => statements.some((text) => /locked_at = NULL/.test(text));
@@ -39,11 +44,9 @@ export class Migration {
 `;
 
 let dir = "";
-const extraPath = { path: "", referencesPath: "" };
 
 beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), "lakes-migrations-"));
-  extraPath.path = dir;
   await mkdir(join(dir, "migration"), { recursive: true });
 });
 
@@ -86,7 +89,7 @@ test("the client goes back to the pool even when releasing the lock fails", asyn
     if (/locked_at = NULL/.test(text)) throw new Error("connection lost");
     return { rows: [], rowCount: /SET locked_at = NOW\(\)/.test(text) ? 1 : 0 };
   };
-  const svc = new MigrationService();
+  const svc = new MigrationCtl();
   (svc as any).connection.lakesOrm = { driver: "pgsql", db: { query: run, connect: async () => ({ query: run, release() { releases++; } }) } };
 
   await expect(svc.up()).rejects.toThrow("connection lost");
@@ -99,13 +102,10 @@ async function loadFrom(files: Record<string, string>) {
   await mkdir(join(own, "migration"), { recursive: true });
   for (const [name, source] of Object.entries(files)) await writeFile(join(own, "migration", name), source);
 
-  const paths = { path: own, referencesPath: "" };
-  ormPaths.push(paths);
   try {
-    const svc = service(true).svc;
+    const svc = inFolder(service(true).svc, join(own, "migration"));
     return { svc, migrations: await svc.loadMigrations() };
   } finally {
-    ormPaths.pop();
     await rm(own, { recursive: true, force: true });
   }
 }
@@ -143,27 +143,15 @@ test("a missing migration folder means no migrations", async () => {
 
 test("up and down keep their instance", async () => {
   await writeFile(join(dir, "migration", "1_first.ts"), migrationFile("first"));
-  ormPaths.push(extraPath);
+  const [loaded] = await inFolder(service(true).svc, join(dir, "migration")).loadMigrations();
 
-  try {
-    const [loaded] = await service(true).svc.loadMigrations();
-
-    expect(await (loaded as any).up({})).toBe("kept");
-    expect(await (loaded as any).down({})).toBe("kept");
-  } finally {
-    ormPaths.pop();
-  }
+  expect(await (loaded as any).up({})).toBe("kept");
+  expect(await (loaded as any).down({})).toBe("kept");
 });
 
 test("two migrations with the same name are refused", async () => {
   await writeFile(join(dir, "migration", "2_first_again.ts"), migrationFile("first"));
-  ormPaths.push(extraPath);
-
-  try {
-    await expect(service(true).svc.loadMigrations()).rejects.toThrow("Duplicate migration name: first");
-  } finally {
-    ormPaths.pop();
-  }
+  await expect(inFolder(service(true).svc, join(dir, "migration")).loadMigrations()).rejects.toThrow("Duplicate migration name: first");
 });
 
 // a migration whose up() and down() use the schema builders and DB.rawQuery(), as generated migrations do
@@ -206,7 +194,7 @@ async function runWith(file: string, action: "up" | "down") {
   const original = pools.get(key);
   pools.set(key, { ending: false, query: record("pool"), connect: async () => { throw new Error("no pool connections"); } });
 
-  const svc = new MigrationService();
+  const svc = new MigrationCtl();
   // the lock queries each borrow a connection of their own ("lock"); the migrations' client starts with BEGIN
   const connection = () => {
     let where: string | undefined;
@@ -217,12 +205,11 @@ async function runWith(file: string, action: "up" | "down") {
   };
   (svc as any).connection.lakesOrm = { driver: "pgsql", db: { query: record("lock"), connect: async () => connection() } };
 
-  ormPaths.push({ path: own, referencesPath: "" });
+  inFolder(svc, join(own, "migration"));
   try {
     const outcome = await svc[action]().then(() => "done", (error: Error) => error.message);
     return { outcome, log: log.filter((line) => !line.startsWith("lock:")) };
   } finally {
-    ormPaths.pop();
     if (original) pools.set(key, original); else pools.delete(key);
     await rm(own, { recursive: true, force: true });
   }

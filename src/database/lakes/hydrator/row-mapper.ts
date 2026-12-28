@@ -1,6 +1,6 @@
 // row-mapper.ts
 import { LakesCrypto } from '../tools/lakes-crypto';
-import { naming, type LakesNamingStrategy } from '../tools/lakes-naming';
+import { naming, type LakesNamingStrategy } from './lakes-naming';
 import type { TableSettings } from '../interfaces/encryption';
 
 /**

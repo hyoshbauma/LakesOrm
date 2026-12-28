@@ -28,8 +28,3 @@ export interface MigrationResult {
   error?: string;
 }
 
-export interface MigrationPath { 
-    path : string,
-    referencesPath: string
-    
-}

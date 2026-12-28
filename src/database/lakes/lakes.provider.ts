@@ -1,16 +1,16 @@
 import { Container, Injectable } from "../../../container";
 import { ToolLakesService } from "./tools/tools.service";
-import { MigrationService } from "./migration.service";
+import { MigrationCtl } from "./ctl/migration";
 import { MigrationTemplate } from "./templates/migration.template";
 import { TableTemplate } from "./templates/table.template";
 import { LakesFilesService } from "./lakes-files.service";
-import { LakesCtlService } from "./lakes-ctl.service";
-import { LakesKey } from "./tools/lakes-key";
+import { LakesCtlService } from "./ctl/lakes-ctl.service";
+import { DatabaseKeyCtl } from "./ctl/database-key";
 import { DatabaseConfigTemplate } from "./templates/database-config.template";
-import { LakesEnv } from "./tools/lakes-env";
+import { EnvTemplate } from "./templates/env.template";
 import { ImportTemplate } from "./templates/import.template";
 import { LakesIntrospector } from "./tools/lakes-introspector";
-import { LakesCheck } from "./tools/lakes-check";
+import { LakesPoolCheckCtl } from "./ctl/lakes-pool-check";
 
 // 
 @Injectable()
@@ -27,13 +27,13 @@ export class LakesServiceProvider extends Container
       TableTemplate, 
       MigrationTemplate,
       ImportTemplate,
-      MigrationService,
+      MigrationCtl,
       LakesFilesService,
-      LakesKey,
+      DatabaseKeyCtl,
       DatabaseConfigTemplate,
-      LakesEnv,
+      EnvTemplate,
       LakesIntrospector,
-      LakesCheck,
+      LakesPoolCheckCtl,
       LakesCtlService
     ]);
     
@@ -43,7 +43,7 @@ export class LakesServiceProvider extends Container
    * GET the Migration 
    * */
   getMigration(){
-    return this.get(MigrationService);
+    return this.get(MigrationCtl);
   }
 
   getLakesCtlOf(){

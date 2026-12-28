@@ -6,7 +6,7 @@ import { lakesOrmCtl } from "../src/database/ctl";
 import { ImportTemplate } from "../src/database/lakes/templates/import.template";
 import { ToolLakesService } from "../src/database/lakes/tools/tools.service";
 import { LakesIntrospector } from "../src/database/lakes/tools/lakes-introspector";
-import { MigrationService } from "../src/database/lakes/migration.service";
+import { MigrationCtl } from "../src/database/lakes/ctl/migration";
 import { sqlType } from "../src/database/lakes/builder/query-schema";
 import type { DbColumn, DbConstraint, DbSchema, DbTable } from "../src/database/lakes/interfaces/introspection";
 
@@ -236,11 +236,9 @@ test("the introspector reads the public schema and groups the catalog rows by ta
 // ------------------------------------------------------------ recording the migrations as run
 
 let dir = "";
-const extraPath = { path: "", referencesPath: "" };
 
 beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), "lakes-import-"));
-  extraPath.path = dir;
   await mkdir(join(dir, "migration"), { recursive: true });
   for (const name of ["users", "orders"]) {
     await writeFile(join(dir, "migration", `${name}.ts`),
@@ -254,8 +252,8 @@ afterAll(async () => {
 
 test("markExecuted records the imported migrations as run, once, without running them", async () => {
   const statements: [string, unknown[]][] = [];
-  const svc = new MigrationService();
-  (svc as any).migrationsPaths = [extraPath];
+  const svc = new MigrationCtl();
+  (svc as any).migrationsPath = join(dir, "migration");
   (svc as any).connection.lakesOrm = {
     driver: "pgsql",
     db: { query: async (text: string, params: unknown[]) => { statements.push([text, params]); return { rows: [], rowCount: params[0] === "orders" ? 0 : 1 }; } },

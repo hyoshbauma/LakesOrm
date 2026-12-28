@@ -5,9 +5,9 @@
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { Injectable } from '../../../../container';
-import { LakesError } from './lakes-error';
-import { envPath } from './files-location';
-import { LakesEnv } from './lakes-env';
+import { LakesError } from '../tools/lakes-error';
+import { envPath } from '../tools/files-location';
+import { EnvTemplate } from '../templates/env.template';
 import type { AppKeyWritten } from '../interfaces/app-key';
 
 // an APP_KEY line of .env: its `export ` prefix, if any, and its value
@@ -40,7 +40,7 @@ function appKeyLines(lines: string[]): number[] {
  * `openssl rand -base64 32` prints them) and writes it in the project's .env.
  */
 @Injectable()
-export class LakesKey {
+export class DatabaseKeyCtl {
 
   /** A new key: 32 random bytes, base64-encoded. */
   generate(): string {
@@ -61,7 +61,7 @@ export class LakesKey {
     const key = `APP_KEY="${this.generate()}"`;
     if (current === null) {
       // a new .env holds a secret: only its owner can read it
-      await LakesKey.write(path, `${key}\n`, 0o600);
+      await DatabaseKeyCtl.write(path, `${key}\n`, 0o600);
       return { path, created: true, replaced: false };
     }
 
@@ -72,7 +72,7 @@ export class LakesKey {
     // Bun reads the last APP_KEY of .env: that is the one in use, and the one replaced
     const last = found[found.length - 1];
     const match = last === undefined ? null : APP_KEY_LINE.exec(lines[last]!);
-    const replaced = match !== null && LakesKey.valueOf(match[2]!) !== '';
+    const replaced = match !== null && DatabaseKeyCtl.valueOf(match[2]!) !== '';
 
     if (replaced && !options.force) {
       throw new LakesError(
@@ -91,13 +91,13 @@ export class LakesKey {
       for (const index of found.slice(0, -1)) lines[index] = `# ${lines[index]}`;
     }
 
-    await LakesKey.write(path, lines.join(eol));
+    await DatabaseKeyCtl.write(path, lines.join(eol));
     return { path, created: false, replaced };
   }
 
   // written atomically, keeping the file's permissions; a new one gets `mode`
   private static write(path: string, content: string, mode?: number): Promise<void> {
-    return LakesEnv.write(path, content, mode);
+    return EnvTemplate.write(path, content, mode);
   }
 
   // the value of `APP_KEY=...`: without quotes, spaces or a trailing # comment
