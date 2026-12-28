@@ -99,6 +99,7 @@ bun run lakes database -c --force    # ... replacing the file that is there
 bun run lakes database -c -r         # remove the read replicas from database-config.ts and .env
 bun run lakes database -i            # models and migrations of the tables already in the database (see below)
 bun run lakes database -i -t users,orders   # ... only these tables
+bun run lakes database -k            # check the settings and connect to every database (see below)
 ```
 
 ### Database configuration
@@ -131,6 +132,43 @@ export default defineDatabaseConfig({
 - **The write database keeps its connections for writes.** Reads never use more than half of its pool (`CONNECTION_LIMIT` 10: 5 reads at once, the other 5 kept for writes); this covers reads that overflow from the replicas, sticky reads, `usePrimary()`, and every read when there is no replica (then at least 1). A read over that limit waits for a read slot (up to `CONNECTION_WAIT_TIME`, then a `ConnectionError`); writes never wait behind reads.
 - **Sticky reads** are automatic: for `stickySeconds` after a write, reads go to the write database, so they see it. `sticky: false` turns this off; `.usePrimary()` sends one read to the write database.
 - `--remove-replicas` (`-r`) sets `replicas: []` in the file (the rest is kept) and removes the replica variables from `.env`. Restart the application after a change.
+
+### Checking the databases
+
+`bun run lakes database -k` (`--check`) checks what the project gives LakesORM and connects once to every database, then prints one line per item. Every step goes through `LakesPool`, as the application's queries do: the settings are the ones it reads, and each connection is made by a pool opened with `LakesPool.open()` (same `CONNECTION_LIMIT`, keep-alive and URL check), which waits at most 5 seconds (less if `CONNECTION_WAIT_TIME` is shorter) and is ended after. It writes nothing and never prints a password.
+
+```mermaid
+flowchart LR
+  cli["bun run lakes database -k"] --> s1
+  subgraph check["LakesPoolCheckCtl (every step through LakesPool)"]
+    direction TB
+    s1["1. Settings<br/>databaseConfig() · driver() · size()<br/>waitTime() · appKey()"] --> s2["2. Databases<br/>databaseEntries() · isUnset() · toUrl()"]
+    s2 --> s3["3. Connect<br/>LakesPool.open(url, { waitTime })<br/>connectClient() · SELECT · end()"]
+  end
+  s3 --> w[("Write database<br/>writes[0]")]
+  s3 --> sb[("Standby<br/>writes[1]")]
+  s3 --> r[("Read replica<br/>replicas[0]")]
+  s3 --> report["Report: ✅ SUCCESS / ⚠️ WARN / ❌ FAIL<br/>exit code 1 on a FAIL"]
+```
+
+```
+✅ SUCCESS  ./src/database/lakes/database-config.ts: loaded: 1 write database(s), 2 replica(s) listed
+✅ SUCCESS  DB_DRIVER: pgsql
+✅ SUCCESS  CONNECTION_LIMIT: 10 connections per pool
+✅ SUCCESS  CONNECTION_WAIT_TIME: a query waits for a connection without a limit
+⚠️ WARN   APP_KEY: not set: only needed for encrypted columns and ids (bun run lakes key -g writes one)
+✅ SUCCESS  sticky reads: on: reads within 1 s of a write go to the write database
+✅ SUCCESS  write database 1 (db.example.com:5432/shop): connected as app to shop, PostgreSQL 17.2, 12 ms; takes the writes
+❌ FAIL   replica 1 (replica-1.example.com:5432/shop): could not connect to PostgreSQL at replica-1.example.com:5432/shop: the user name or password is wrong
+⚠️ WARN   replica 2: not set (the variables it reads are empty): left out, reads go to the other databases
+
+✅ 6 success, ⚠️  2 warning(s), ❌ 1 problem(s)
+```
+
+- **Settings:** `database-config.ts` (or `DATABASE_URL` without it), `DB_DRIVER`, `CONNECTION_LIMIT`, `CONNECTION_WAIT_TIME`, `APP_KEY` (not set is only a warning), and `stickySeconds`.
+- **Every database in `writes` and `replicas`:** set in part, a bad port or URL, unreachable (no answer within 5 s, refused), wrong user name or password, missing database.
+- **Each database's role:** a write database that is read-only (a standby in recovery) fails. A replica that accepts writes, two entries for the same database, and a server whose `max_connections` is below `CONNECTION_LIMIT` are warnings.
+- With any `❌ FAIL` line, the command exits with code 1, so it can run in a deploy script.
 
 ## Tables and migrations
 
@@ -245,6 +283,64 @@ import { sqlType } from "lakesorm";
 ## Model queries
 
 TypeScript names are camelCase and SQL names snake_case (`firstName` → `first_name`). Rows come back camelCased, with encrypted columns decrypted.
+
+### Models, dependency injection and LakesPool
+
+A model is a `@Singleton` and `@Injectable()` class: the process has one `UserTable`, which the container injects into your services and which `new UserTable()` also returns. The model holds only the table's settings (name, encrypted and hidden columns, relations). Each query started on it makes a new builder, and the builder asks `LakesPool` for a connection only when it runs:
+
+```mermaid
+flowchart LR
+  subgraph code["Your code"]
+    C["new Container().register([UserService])"] -->|builds, injects| S1["UserService<br/>users: UserTable"]
+    C --> S2["ReportService<br/>users: UserTable"]
+    M["migration, script, test<br/>new UserTable()"]
+  end
+  S1 --> U
+  S2 --> U
+  M -.->|the same instance| U
+  U["UserTable<br/>@Singleton @Injectable()<br/>settings only, no connection"]
+  U -->|"where().get()"| B1["QueryBuilder"]
+  U -->|"create()"| B2["CreateBuilder"]
+  U -->|"with().get()"| B3["QueryWithBuilder"]
+  B1 & B2 & B3 -->|"execute(): LakesPool.connection()"| P{"LakesPool<br/>one pool per database"}
+  P -->|in DB.transaction| T["the transaction's client"]
+  P -->|write| W[("write database")]
+  P -->|"read: replicas first"| R[("replica")]
+  P -.->|"read: every replica busy"| W
+```
+
+```typescript
+import { Container, DB, Injectable } from 'lakesorm';
+
+@Injectable()
+export class UserService {
+  constructor(private readonly users: UserTable, private readonly orders: OrderTable) {}
+
+  signUp(email: string, firstName: string) {
+    return DB.transaction(async () => {            // both models join it: nothing is passed to them
+      const user = await this.users.create({ email, firstName });
+      await this.orders.create({ userId: user!.id!, total: 0 });
+      return user;
+    });
+  }
+}
+
+const container = new Container().register([UserService]);   // builds UserTable and OrderTable once
+const service = container.get(UserService);
+new UserTable() === container.get(UserTable);                // true
+```
+
+| Benefit | Why |
+|---|---|
+| One instance, injected anywhere | Services, controllers, jobs and migrations share one `UserTable`: no factory to write, and `new UserTable()` costs nothing. |
+| No connection in the model | Making or injecting a model opens nothing: the pool opens at the first query, and a test can build models and services with no database. |
+| Bounded connections | Every model and builder uses the same pool per database, so connections stay under `CONNECTION_LIMIT` however many models and services you have. |
+| Transactions follow the code | Inside `DB.transaction()`, any injected model joins the transaction: no client passed through constructors. |
+| Reads and writes routed for you | Writes go to the write database, reads to a replica first, a read right after a write to the write database. |
+| Safe under concurrency | The model is shared but holds no query state: each `where()` starts a new builder, so two requests never mix their conditions. |
+| Settings read when the query runs | `database-config.ts` and `.env` are read at the first query, not when the model is made. |
+
+Keep both decorators on every model (the CLI writes them). A constructor parameter must be an `@Injectable()` class: an interface or a primitive can't be built and throws. Your `tsconfig.json` needs `experimentalDecorators` and `emitDecoratorMetadata`.
 
 ### Read
 
@@ -381,6 +477,30 @@ protected override encryptedColumns: ColumnNames<User>[] = ['telephone'];   // T
 protected override encryptedIds: ColumnNames<User>[] = ['id'];              // deterministic: lookups and joins still work
 ```
 
+### Hashing passwords
+
+`LakesCrypto.hash()` makes a one-way hash to save in place of a password (or any secret you only need to check). `LakesCrypto.checkHash()` tells whether a text matches it:
+
+```typescript
+import { LakesCrypto } from 'lakesorm';
+
+// sign-up: save the hash, never the password
+const passwordHash = await LakesCrypto.hash(password);
+await userTable.create({ email, passwordHash });
+
+// login
+const user = await userTable.where('email', email).makeVisible('passwordHash').first();   // passwordHash is hidden
+if (!user || !await LakesCrypto.checkHash(password, user.passwordHash)) {
+  throw new Error('wrong email or password');
+}
+```
+
+- argon2id by default, with a random salt: hashing the same password twice gives two different hashes, so the column can't be searched; find the row by another column (email) and check the password against its hash.
+- The settings are stored in the hash, so `checkHash()` needs none. To choose them: `LakesCrypto.hash(password, { algorithm: 'bcrypt', cost: 12 })` or `{ memoryCost: 65536, timeCost: 3 }` for argon2 (`HashOptions`).
+- `checkHash()` is `false` for an empty text or no saved hash (`null`, `undefined`, `''`); a saved value that isn't a hash (plain text) is a `LakesError`.
+- It doesn't use `APP_KEY`: changing `APP_KEY` never breaks saved hashes. Don't put a hash in `encryptedColumns`.
+- Use a `VARCHAR(255)` or `TEXT` column (an argon2id hash is about 100 characters), and add it to the model's `hidden` so it never leaves in a row.
+
 ### UUIDs
 
 ```typescript
@@ -404,6 +524,8 @@ try {
   throw error;
 }
 ```
+
+For a `ConfigurationError` or a `ConnectionError`, `bun run lakes database -k` checks every setting and every database at once and says which one is wrong (see [Checking the databases](#checking-the-databases)).
 
 ### Logging
 

@@ -1,11 +1,11 @@
 // lakes-env.ts
 //
-// LakesEnv: adds variables to the project's .env (`bun run lakes database --config`), removes the
+// EnvTemplate: adds variables to the project's .env (`bun run lakes database --config`), removes the
 // replica ones (`--remove-replicas`), and the atomic write that `lakes key -g` (LakesKey) uses too.
 import { chmod, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { Injectable } from '../../../../container';
-import { LakesError } from './lakes-error';
-import { envPath } from './files-location';
+import { LakesError } from '../tools/lakes-error';
+import { envPath } from '../tools/files-location';
 import type { EnvVariablesRemoved, EnvVariablesWritten } from '../interfaces/env';
 
 // NAME= at the start of a line of .env, with or without `export `
@@ -13,7 +13,7 @@ const ASSIGNMENT = /^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*=/;
 
 /** The project's .env: adds the variables it does not set yet, never changing a line that is there. */
 @Injectable()
-export class LakesEnv {
+export class EnvTemplate {
 
   /**
    * Adds each of `variables` that .env does not set yet, with its value, at the end; the ones it sets
@@ -28,19 +28,19 @@ export class LakesEnv {
 
     const eol = current?.includes('\r\n') ? '\r\n' : '\n';
     const lines = current === null ? [] : current.split(/\r?\n/);
-    const set = LakesEnv.assigned(lines);
+    const set = EnvTemplate.assigned(lines);
 
     const added = variables.filter(([name]) => !set.has(name));
     const kept = variables.filter(([name]) => set.has(name)).map(([name]) => name);
     if (added.length === 0) return { path, created: false, added: [], kept };
 
-    const text = added.map(([name, value]) => `${name}=${LakesEnv.quote(name, value)}`);
+    const text = added.map(([name, value]) => `${name}=${EnvTemplate.quote(name, value)}`);
     // after a blank line, at the end; the file keeps its last line break
     if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
     if (lines.length > 0 && lines[lines.length - 1]!.trim() !== '') lines.push('');
     lines.push(...text, '');
 
-    await LakesEnv.write(path, lines.join(eol), current === null ? 0o600 : undefined);
+    await EnvTemplate.write(path, lines.join(eol), current === null ? 0o600 : undefined);
     return { path, created: current === null, added: added.map(([name]) => name), kept };
   }
 
@@ -88,7 +88,7 @@ export class LakesEnv {
     }
 
     if (removed.length === 0) return { path, removed };
-    await LakesEnv.write(path, kept.join(eol));
+    await EnvTemplate.write(path, kept.join(eol));
     return { path, removed };
   }
 

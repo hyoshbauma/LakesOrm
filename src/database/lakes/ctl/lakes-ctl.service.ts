@@ -1,26 +1,38 @@
 
-import { Injectable } from "../../../container";
-import { LakesFilesService } from "./lakes-files.service";
-import { MigrationService } from "./migration.service";
-import { lakesLogger } from "./tools/lakes-logger";
-import { LakesKey } from "./tools/lakes-key";
-import { DatabaseConfigTemplate } from "./templates/database-config.template";
-import { LakesEnv } from "./tools/lakes-env";
-import { LakesIntrospector } from "./tools/lakes-introspector";
-import { ImportTemplate } from "./templates/import.template";
-import type { ImportOptions } from "./interfaces/introspection";
+import { Injectable } from "../../../../container";
+import { LakesFilesService } from "../lakes-files.service";
+import { MigrationCtl } from "./migration";
+import { lakesLogger } from "../tools/lakes-logger";
+import { DatabaseKeyCtl } from "./database-key";
+import { DatabaseConfigTemplate } from "../templates/database-config.template";
+import { EnvTemplate } from "../templates/env.template";
+import { LakesIntrospector } from "../tools/lakes-introspector";
+import { ImportTemplate } from "../templates/import.template";
+import type { ImportOptions } from "../interfaces/introspection";
+import { LakesPoolCheckCtl } from "./lakes-pool-check";
+import type { CheckResult } from "../interfaces/check";
 
 @Injectable()
 export class LakesCtlService 
 {
     constructor( 
-        protected migrationService : MigrationService,
+        protected migrationCtl : MigrationCtl,
         protected lakesFilesService:  LakesFilesService,
-        protected lakesKey: LakesKey = new LakesKey(),
+        protected lakesKey: DatabaseKeyCtl = new DatabaseKeyCtl(),
         protected databaseConfigTemplate: DatabaseConfigTemplate = new DatabaseConfigTemplate(),
-        protected lakesEnv: LakesEnv = new LakesEnv(),
+        protected envTemplate: EnvTemplate = new EnvTemplate(),
         protected introspector: LakesIntrospector = new LakesIntrospector(),
+        protected lakesCheck: LakesPoolCheckCtl = new LakesPoolCheckCtl(),
     ){}
+
+    /**
+     * `lakes database --check`: checks database-config.ts (or DATABASE_URL), DB_DRIVER, CONNECTION_LIMIT,
+     * CONNECTION_WAIT_TIME and APP_KEY, connects once to every write database and replica, and prints one
+     * line for each; a ConfigurationError at the end when something fails.
+     */
+    async checkDatabases(): Promise<CheckResult[]> {
+        return this.lakesCheck.run();
+    }
 
     /**
      * `lakes database --import`: reads the tables of the database (its public schema) and writes, for each
@@ -40,9 +52,9 @@ export class LakesCtlService
                 return;
             }
 
-            await this.migrationService.initialize();
+            await this.migrationCtl.initialize();
             const names = plan.tables.map((table) => ImportTemplate.migrationName(table));
-            const recorded = await this.migrationService.markExecuted(names);
+            const recorded = await this.migrationCtl.markExecuted(names);
 
             lakesLogger().info(`\n${plan.tables.length} table(s) imported; ${recorded.length} migration(s) recorded as run in this database (on a new database, bun lakes migrate -u creates the tables)`);
         });
@@ -77,7 +89,7 @@ export class LakesCtlService
             + (replicas ? 'writes go to its writes, SELECT queries to its replicas' : 'no replicas, every query goes to its write database'));
 
         const values = this.databaseConfigTemplate.envValues(style, undefined, { replicas });
-        const env = await this.lakesEnv.addMissing(values);
+        const env = await this.envTemplate.addMissing(values);
         if (env.added.length > 0) {
             const fromUrl = ['DB_HOST', 'DB_USERNAME', 'DB_PASSWORD', 'DB_DATABASE'];
             const filled = values.filter(([name, value]) => env.added.includes(name) && value !== '' && fromUrl.includes(name));
@@ -111,7 +123,7 @@ export class LakesCtlService
      * other ones `variables` names (read by the removed replicas), except those database-config.ts still reads (`used`).
      */
     private async removeReplicaVariables(variables: string[], used: string[]) {
-        const env = await this.lakesEnv.remove((name) =>
+        const env = await this.envTemplate.remove((name) =>
             (DatabaseConfigTemplate.isReplicaVariable(name) || variables.includes(name)) && !used.includes(name));
         lakesLogger().info(env.removed.length > 0
             ? `${env.path} updated: removed ${env.removed.join(', ')}. Restart the application to use the new configuration`
@@ -140,7 +152,7 @@ export class LakesCtlService
 
     async migrationInit(){
         await this.withMigrations(async () => {
-            await this.migrationService.initialize();
+            await this.migrationCtl.initialize();
             lakesLogger().info('Migration system initialized');
         });
     }
@@ -148,9 +160,9 @@ export class LakesCtlService
     async migrationStatus()
     {
         await this.withMigrations(async () => {
-            await this.migrationService.initialize();
+            await this.migrationCtl.initialize();
 
-            const status = await this.migrationService.status();
+            const status = await this.migrationCtl.status();
 
             lakesLogger().info('\nExecuted migrations:');
             status.executed.forEach((name) => lakesLogger().info(`  [x] ${name}`));
@@ -162,26 +174,26 @@ export class LakesCtlService
 
     async migrationUp(options: { steps?: number } = {}){
         await this.withMigrations(async () => {
-            await this.migrationService.initialize();
+            await this.migrationCtl.initialize();
 
-            const results = await this.migrationService.up(options);
+            const results = await this.migrationCtl.up(options);
 
             lakesLogger().info('\nMigration summary:');
             results.forEach((r) => {
-                lakesLogger().info(`  ${r.status === 'success' ? 'OK' : 'FAIL'} ${r.name} (${r.duration}ms)`);
+                lakesLogger().info(`  ${r.status === 'success' ? 'OK' : 'FAIL'} ${r.name} (${r.duration} ms)`);
             });
         });
     }
 
     async migrationDown(options: { steps?: number } = {}){
         await this.withMigrations(async () => {
-            await this.migrationService.initialize();
+            await this.migrationCtl.initialize();
 
-            const results = await this.migrationService.down(options);
+            const results = await this.migrationCtl.down(options);
 
             lakesLogger().info('\nRollback summary:');
             results.forEach((r) => {
-                lakesLogger().info(`  ${r.status === 'success' ? 'OK' : 'FAIL'} ${r.name} (${r.duration}ms)`);
+                lakesLogger().info(`  ${r.status === 'success' ? 'OK' : 'FAIL'} ${r.name} (${r.duration} ms)`);
             });
         });
     }
@@ -192,7 +204,7 @@ export class LakesCtlService
         try {
             await command();
         } finally {
-            await this.migrationService.close().catch((error) => {
+            await this.migrationCtl.close().catch((error) => {
                 lakesLogger().error('LakesORM: closing the connection pool failed', error);
             });
         }

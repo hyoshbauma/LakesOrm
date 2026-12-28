@@ -1,5 +1,5 @@
 import { Command } from 'commander';
-import { LakesCtlService } from './lakes/lakes-ctl.service';
+import { LakesCtlService } from './lakes/ctl/lakes-ctl.service';
 import { describeFailure } from './lakes/tools/lakes-error';
 import { lakesLogger } from './lakes/tools/lakes-logger';
 
@@ -81,17 +81,25 @@ program
 
 program
   .command('database')
-  .description('Configure the databases: write src/database/lakes/database-config.ts (write databases and read replicas)')
+  .description('Configure the databases: write src/database/lakes/database-config.ts (write databases and read replicas), import a database, or check the connections')
   .option('-c, --config', 'Write database-config.ts; each database given by host, port, username, password, database')
   .option('-u, --url', 'With -c: give each database by its URL instead')
   .option('-f, --force', 'With -c: replace a database-config.ts that is already there')
   .option('-r, --remove-replicas', 'With -c: remove the read replicas from database-config.ts (written without them when it is not there) and their variables from .env')
   .option('-i, --import', 'Read the tables of the database and write their models and migrations (recorded as run)')
   .option('-t, --tables <names>', 'With -i: only these tables, separated by commas (users,orders)')
+  .option('-k, --check', 'Check the database settings and connect to every write database and replica')
   .action(async (options, command: Command) => {
-    if (!options.config && !options.import) command.help({ error: true });
-    if (options.config && options.import) command.error('error: -c (--config) and -i (--import) are separate commands: run one, then the other');
+    if (!options.config && !options.import && !options.check) command.help({ error: true });
+    if ([options.config, options.import, options.check].filter(Boolean).length > 1) {
+      command.error('error: -c (--config), -i (--import) and -k (--check) are separate commands: run one, then the other');
+    }
     if (options.tables && !options.import) command.error('error: --tables only goes with -i (--import)');
+
+    if (options.check) {
+      await lakesCtl.checkDatabases();
+      return;
+    }
 
     if (options.import) {
       const tables = options.tables ? String(options.tables).split(',').map((name: string) => name.trim()).filter(Boolean) : undefined;

@@ -4,7 +4,7 @@ import type { TableSchema } from "../interfaces/structure";
 import { lakesTablePath, lakesTableMigrationPath } from "../tools/files-location";
 import { LakesError } from "../tools/lakes-error";
 import { lakesLogger } from "../tools/lakes-logger";
-import { naming } from "../tools/lakes-naming";
+import { naming } from "../hydrator/lakes-naming";
 import { ToolLakesService } from "../tools/tools.service";
 
 // the schema the importer reads (LakesIntrospector): foreign keys to other schemas are written as SQL

@@ -133,7 +133,9 @@ export function toLakesOrmError(error: unknown, context: { sql?: string; connect
     }
     const reason = driverError.code === '28P01' ? 'the user name or password is wrong'
       : driverError.code === '3D000' ? 'the database does not exist'
-      : driverError.message;
+      : driverError.code === 'ECONNREFUSED' ? 'the connection was refused (no server listening on that host and port)'
+      // a host with several addresses (localhost: ::1 and 127.0.0.1) fails with an AggregateError without a message
+      : driverError.message || (error instanceof AggregateError ? (error.errors[0] as Error | undefined)?.message : undefined) || driverError.code || 'unknown error';
     return new ConnectionError(
       `could not connect to PostgreSQL at ${target}: ${reason}. Check DATABASE_URL (or src/database/lakes/database-config.ts) and that the server is running`,
       { cause: error, code: driverError.code },

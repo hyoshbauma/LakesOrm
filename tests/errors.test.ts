@@ -85,7 +85,7 @@ test("a connection failure becomes a ConnectionError naming the server, never th
 
   expect(error).toBeInstanceOf(ConnectionError);
   expect(error.code).toBe("ECONNREFUSED");
-  expect(error.message).toBe("LakesORM: could not connect to PostgreSQL at db.example:5433/shop: connect ECONNREFUSED 127.0.0.1:5432. Check DATABASE_URL (or src/database/lakes/database-config.ts) and that the server is running");
+  expect(error.message).toBe("LakesORM: could not connect to PostgreSQL at db.example:5433/shop: the connection was refused (no server listening on that host and port). Check DATABASE_URL (or src/database/lakes/database-config.ts) and that the server is running");
   expect(error.message).not.toContain("s3cret");
   expect(error.message).not.toContain("app:");
 
@@ -242,4 +242,11 @@ test("the deprecated names are gone: LakesOrmError, LakesCtlFacade, take()", asy
   // LakesCtlFacade was removed: getLakesCtlOf() gives a LakesCtlService
   expect(new lakes.LakesServiceProvider().getLakesCtlOf()).toBeInstanceOf(lakes.LakesCtlService);
   expect("LakesCtlFacade" in lakes).toBe(false);
+});
+
+test("a refused connection to a host with several addresses (an AggregateError without a message) still says why", () => {
+  const aggregate = Object.assign(new AggregateError([new Error("connect ECONNREFUSED ::1:5432")], ""), { code: "ECONNRESET" });
+  const error = toLakesOrmError(aggregate, { connectionString: "postgres://u:p@localhost:5432/shop" }) as Error;
+
+  expect(error.message).toContain("at localhost:5432/shop: connect ECONNREFUSED ::1:5432.");
 });

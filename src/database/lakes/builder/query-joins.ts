@@ -4,7 +4,7 @@ import type { ColumnNames, ColumnType, CompatibleColumnNames, JoinedTables, Null
 import { QueryBuilder } from "./query-builder";
 import type { UpdateValues } from "../types/type-db";
 import { LakesError } from "../tools/lakes-error";
-import { hiddenOf } from "../tools/hidden-columns";
+import { hiddenOf } from "../hydrator/hidden-columns";
 
 /** The operators a join condition can use. */
 export type JoinOperator = '=' | '!=' | '<' | '>' | '<=' | '>=';
