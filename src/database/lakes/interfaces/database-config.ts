@@ -37,13 +37,24 @@ export interface DatabaseConfig {
    * writes APP_KEY in .env). Not set: APP_KEY of .env; a project without encryption needs none.
    */
   appKey?: string | null;
-  /** How many connections each pool keeps open at most: a whole number, 1 or more. Not set: CONNECTION_LIMIT of .env, else 10. */
+  /** How many connections each pool keeps open at most: a whole number, 1 or more. Not set: CONNECTION_LIMIT of .env, else 15. */
   connectionLimit?: number | string;
   /**
    * How long a query waits for a connection, in seconds, or 'infinite' (pgsql). Not set:
    * CONNECTION_WAIT_TIME of .env, else 'infinite'.
    */
   connectionWaitTime?: number | string;
+  /**
+   * Whether the connections use SSL/TLS: true (the server's certificate is verified) or false. Not set:
+   * SSL_MODE of .env, else the driver's default (no SSL, unless the URL has sslmode=..., which comes first).
+   */
+  sslMode?: boolean | string;
+  /**
+   * The CA certificate (a .pem or .crt file, PEM or DER) the server's certificate is verified against, when the server's
+   * certificate is not signed by a known authority (a cloud provider's CA, a self-signed one). A relative
+   * path is from the project's folder. Setting it turns SSL on (with sslMode left out). Not set: SSL_PATH of .env.
+   */
+  sslPath?: string;
   /**
    * The primary databases: inserts, updates, deletes, schema changes, migrations, DB.rawQuery() and
    * transactions run on the first one; when it can't be reached, the next queries go to the next one
@@ -67,7 +78,7 @@ export interface DatabaseConfig {
    * read needs it).
    */
   sticky?: boolean;
-  /** How long after a write the reads go to the write database, in seconds; 1 when left out. */
+  /** How long after a write the reads go to the write database, in seconds; 10 when left out. */
   stickySeconds?: number;
 }
 

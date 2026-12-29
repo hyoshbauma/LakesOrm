@@ -1,12 +1,20 @@
 import { afterEach, expect, test } from "bun:test";
 import { LakesPool } from "../src/database/lakes/tools/lakes-pool";
 import { ConfigurationError } from "../src/database/lakes/tools/lakes-error";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { X509Certificate } from "node:crypto";
+import { tmpdir } from "node:os";
+import path from "node:path";
 
 process.env.DB_DRIVER = "pgsql";
 
 const savedLimit = process.env.CONNECTION_LIMIT;
 const savedWait = process.env.CONNECTION_WAIT_TIME;
+const savedSsl = process.env.SSL_MODE;
+const savedSslPath = process.env.SSL_PATH;
 afterEach(() => {
+  if (savedSslPath === undefined) delete process.env.SSL_PATH; else process.env.SSL_PATH = savedSslPath;
+  if (savedSsl === undefined) delete process.env.SSL_MODE; else process.env.SSL_MODE = savedSsl;
   if (savedLimit === undefined) delete process.env.CONNECTION_LIMIT; else process.env.CONNECTION_LIMIT = savedLimit;
   if (savedWait === undefined) delete process.env.CONNECTION_WAIT_TIME; else process.env.CONNECTION_WAIT_TIME = savedWait;
 });
@@ -14,22 +22,135 @@ afterEach(() => {
 // the pg Pool inside a LakesPool, to check what it was given
 const pgOptions = (pool: LakesPool) => (pool as any).pool.options;
 
-test("pool size: CONNECTION_LIMIT from .env, 10 when it is not set", () => {
+test("pool size: CONNECTION_LIMIT from .env, 15 when it is not set", () => {
   delete process.env.CONNECTION_LIMIT;
-  expect(LakesPool.size()).toBe(10);
-  expect(LakesPool.DEFAULT_SIZE).toBe(10);
+  expect(LakesPool.size()).toBe(15);
+  expect(LakesPool.DEFAULT_SIZE).toBe(15);
 
   process.env.CONNECTION_LIMIT = "25";
   expect(LakesPool.size()).toBe(25);
 
   process.env.CONNECTION_LIMIT = " ";
-  expect(LakesPool.size()).toBe(10);
+  expect(LakesPool.size()).toBe(15);
 });
 
 test("a CONNECTION_LIMIT that is not a whole number of 1 or more is a ConfigurationError", () => {
   for (const wrong of ["0", "-1", "ten", "2.5"]) {
     process.env.CONNECTION_LIMIT = wrong;
     expect(() => LakesPool.size()).toThrow(`LakesORM: CONNECTION_LIMIT must be a whole number of connections, 1 or more (it is '${wrong}')`);
+  }
+});
+
+test("SSL_MODE: true or false (any case), undefined when it is not set; anything else is a ConfigurationError", () => {
+  delete process.env.SSL_MODE;
+  expect(LakesPool.sslMode()).toBeUndefined();
+  process.env.SSL_MODE = " ";
+  expect(LakesPool.sslMode()).toBeUndefined();
+  process.env.SSL_MODE = "true";
+  expect(LakesPool.sslMode()).toBe(true);
+  process.env.SSL_MODE = " TRUE ";
+  expect(LakesPool.sslMode()).toBe(true);
+  process.env.SSL_MODE = "False";
+  expect(LakesPool.sslMode()).toBe(false);
+
+  for (const wrong of ["yes", "1", "require"]) {
+    process.env.SSL_MODE = wrong;
+    expect(() => LakesPool.sslMode()).toThrow(ConfigurationError);
+    expect(() => LakesPool.sslMode()).toThrow(`LakesORM: SSL_MODE must be true or false (it is '${wrong}')`);
+  }
+});
+
+test("open(): SSL_MODE reaches pg as ssl; not set, pg gets no ssl option (its default)", () => {
+  delete process.env.SSL_MODE;
+  expect("ssl" in pgOptions(LakesPool.open("postgres://u:p@localhost:5432/db"))).toBe(false);
+
+  process.env.SSL_MODE = "true";
+  const secure = LakesPool.open("postgres://u:p@localhost:5432/db");
+  expect(secure.settings.ssl).toBe(true);
+  expect(pgOptions(secure).ssl).toBe(true);
+
+  process.env.SSL_MODE = "false";
+  expect(pgOptions(LakesPool.open("postgres://u:p@localhost:5432/db")).ssl).toBe(false);
+});
+
+const PEM = "-----BEGIN CERTIFICATE-----\nMIIBfake\n-----END CERTIFICATE-----\n";
+
+test("SSL_PATH: the CA certificate reaches pg as ssl.ca, and turns SSL on when SSL_MODE is not set", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "lakes-ssl-"));
+  try {
+    const file = path.join(dir, "ca.pem");
+    writeFileSync(file, PEM);
+
+    delete process.env.SSL_MODE;
+    process.env.SSL_PATH = file;
+    expect(LakesPool.sslMode()).toBe(true);
+    const pool = LakesPool.open("postgres://u:p@localhost:5432/db");
+    expect(pool.settings).toMatchObject({ ssl: true, sslPath: file });
+    expect(pgOptions(pool).ssl).toEqual({ ca: PEM });
+
+    process.env.SSL_MODE = "true";
+    expect(pgOptions(LakesPool.open("postgres://u:p@localhost:5432/db")).ssl).toEqual({ ca: PEM });
+
+    // a relative path is from the project's folder
+    process.env.SSL_PATH = "certs/ca.pem";
+    expect(LakesPool.sslPath()).toBe(path.join(process.cwd(), "certs/ca.pem"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// a real self-signed certificate (CN=lakes-test), in PEM; its DER form is the base64 between the lines
+const REAL_PEM = Bun.spawnSync(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "/dev/null",
+  "-days", "1", "-subj", "/CN=lakes-test"]).stdout.toString();
+
+test("SSL_PATH: a .crt in PEM or in DER (binary) is read too; DER is turned into PEM", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "lakes-ssl-"));
+  try {
+    expect(REAL_PEM).toContain("-----BEGIN CERTIFICATE-----");
+    const der = Buffer.from(REAL_PEM.replace(/-----[A-Z ]+-----|\s/g, ""), "base64");
+
+    const pemCrt = path.join(dir, "ca.crt");
+    writeFileSync(pemCrt, REAL_PEM);
+    expect(LakesPool.sslCertificate(pemCrt)).toBe(REAL_PEM);
+
+    const derCrt = path.join(dir, "ca-der.CRT");
+    writeFileSync(derCrt, der);
+    const converted = LakesPool.sslCertificate(derCrt);
+    expect(converted).toStartWith("-----BEGIN CERTIFICATE-----\n");
+    expect(converted.split("\n").every((line) => line.length <= 64)).toBe(true);
+    expect(new X509Certificate(converted).subject).toBe("CN=lakes-test");
+
+    delete process.env.SSL_MODE;
+    process.env.SSL_PATH = derCrt;
+    expect(pgOptions(LakesPool.open("postgres://u:p@localhost:5432/db")).ssl).toEqual({ ca: converted });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("SSL_PATH: a missing file, a file that is not PEM, or SSL_MODE=false is a ConfigurationError", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "lakes-ssl-"));
+  try {
+    delete process.env.SSL_MODE;
+    process.env.SSL_PATH = path.join(dir, "missing.pem");
+    expect(() => LakesPool.open("postgres://u:p@localhost:5432/db")).toThrow(ConfigurationError);
+    expect(() => LakesPool.open("postgres://u:p@localhost:5432/db")).toThrow(`SSL_PATH: no certificate file can be read at ${path.join(dir, "missing.pem")}`);
+
+    const notPem = path.join(dir, "ca.crt");
+    writeFileSync(notPem, "hello");
+    process.env.SSL_PATH = notPem;
+    expect(() => LakesPool.open("postgres://u:p@localhost:5432/db")).toThrow(`SSL_PATH: ${notPem} holds no certificate (PEM with -----BEGIN CERTIFICATE-----, or DER)`);
+
+    // only .pem and .crt
+    const other = path.join(dir, "ca.txt");
+    writeFileSync(other, PEM);
+    process.env.SSL_PATH = other;
+    expect(() => LakesPool.open("postgres://u:p@localhost:5432/db")).toThrow(`SSL_PATH: ${other} must be a .pem or .crt certificate file`);
+
+    process.env.SSL_MODE = "false";
+    expect(() => LakesPool.sslMode()).toThrow("SSL_PATH is set but SSL_MODE is false");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

@@ -4,6 +4,9 @@ import { LakesPool } from "../src/database/lakes/tools/lakes-pool";
 import { setLakesLogger } from "../src/database/lakes/tools/lakes-logger";
 import { lakesOrmCtl } from "../src/database/ctl";
 import type { DatabaseProbe } from "../src/database/lakes/interfaces/check";
+import { rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 
 const KEY = Buffer.alloc(32, 7).toString("base64");
 const saved = { ...process.env };
@@ -17,6 +20,8 @@ beforeEach(() => {
   process.env.APP_KEY = KEY;
   delete process.env.CONNECTION_LIMIT;
   delete process.env.CONNECTION_WAIT_TIME;
+  delete process.env.SSL_MODE;
+  delete process.env.SSL_PATH;
   delete process.env.DATABASE_URL;
 });
 
@@ -223,6 +228,43 @@ test("a pool that can't connect gives LakesPool's ConnectionError, and the pool 
     expect(ended).toBe(true);
   } finally {
     open.mockRestore();
+  }
+});
+
+test("SSL_MODE: reported when set, not set, or wrong (a failure)", async () => {
+  LakesPool.useDatabaseConfig({ writes: [{ url: "postgres://app:pw@primary:5432/shop" }] });
+  const { check } = checker({ primary: {} });
+  await check.run();
+  expect(lines.join("\n")).toContain("✅ SUCCESS  SSL_MODE: not set: the driver's default");
+
+  lines = [];
+  process.env.SSL_MODE = "true";
+  await check.run();
+  expect(lines.join("\n")).toContain("✅ SUCCESS  SSL_MODE: on: connections use SSL/TLS, the certificate is verified");
+
+  lines = [];
+  process.env.SSL_MODE = "yes";
+  await expect(check.run()).rejects.toThrow("problem(s)");
+  expect(lines.join("\n")).toContain("❌ FAIL   SSL_MODE: SSL_MODE must be true or false (it is 'yes')");
+});
+
+test("SSL_PATH: reported when the certificate can be read, a failure when it can't", async () => {
+  LakesPool.useDatabaseConfig({ writes: [{ url: "postgres://app:pw@primary:5432/shop" }] });
+  const { check } = checker({ primary: {} });
+  const file = path.join(tmpdir(), `lakes-check-ca-${process.pid}.pem`);
+  await writeFile(file, "-----BEGIN CERTIFICATE-----\nMIIBfake\n-----END CERTIFICATE-----\n");
+  try {
+    process.env.SSL_PATH = file;
+    await check.run();
+    expect(lines.join("\n")).toContain(`✅ SUCCESS  SSL_PATH: the server's certificate is verified with ${file}`);
+
+    lines = [];
+    const missing = file.replace(/\.pem$/, "-missing.pem");
+    process.env.SSL_PATH = missing;
+    await expect(check.run()).rejects.toThrow("problem(s)");
+    expect(lines.join("\n")).toContain(`❌ FAIL   SSL_PATH: SSL_PATH: no certificate file can be read at ${missing}`);
+  } finally {
+    await rm(file, { force: true });
   }
 });
 
