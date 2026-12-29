@@ -9,6 +9,9 @@
 import type { LakesResult } from '../interfaces/driver';
 import { Injectable } from '../../../../container';
 import { LakesPool } from '../pools/lakes-pool';
+import { SQLITE_MEMORY, inspectSqlite } from '../pools/sqlite-pool';
+import { accessSync, constants, existsSync } from 'node:fs';
+import path from 'node:path';
 import { LakesCrypto } from '../tools/lakes-crypto';
 import { ConfigurationError, describeDatabase, toLakesOrmError } from '../tools/lakes-error';
 import { lakesLogger } from '../tools/lakes-logger';
@@ -22,6 +25,7 @@ import type { CheckResult, CheckStatus, DatabaseProbe, ProbeDatabase } from '../
  */
 export const probeDatabase: ProbeDatabase = async (url, waitSeconds) => {
   const started = Date.now();
+  if (LakesPool.driver() === 'sqlite') return probeSqlite(url, started);
   const pool = LakesPool.open(url, LakesPool.driver() || 'pgsql', { waitTime: waitSeconds });
   try {
     // connectClient() turns a driver failure into a ConnectionError, as for a query
@@ -43,6 +47,29 @@ export const probeDatabase: ProbeDatabase = async (url, waitSeconds) => {
   }
 };
 
+// SQLite: the file is read (read-only: the check never makes or changes it), and whether it and its folder
+// can be written (WAL writes its -wal and -shm files next to it). A file not there yet is made by the first
+// migration; a folder that isn't there is a ConfigurationError.
+function probeSqlite(url: string, started: number): DatabaseProbe {
+  const file = LakesPool.sqliteFile(url, 'sqlite')!;
+  const base = { driver: 'sqlite' as const, database: file, user: '', maxConnections: Number.POSITIVE_INFINITY };
+  if (file === SQLITE_MEMORY) {
+    return { ...base, readOnly: false, version: inspectSqlite(file).version, ms: Date.now() - started };
+  }
+
+  const folder = path.dirname(file);
+  if (!existsSync(folder)) {
+    throw new ConfigurationError(`LakesORM: the folder of the SQLite database, ${folder}, does not exist: create it (the first migration then makes the file)`);
+  }
+  const writable = (target: string) => { try { accessSync(target, constants.W_OK); return true; } catch { return false; } };
+  if (!existsSync(file)) {
+    return { ...base, missing: true, readOnly: !writable(folder), version: '', ms: Date.now() - started };
+  }
+
+  const { version, journalMode } = inspectSqlite(file);
+  return { ...base, readOnly: !writable(file) || !writable(folder), version, journalMode, ms: Date.now() - started };
+}
+
 /**
  * `lakes database -k`: checks the settings LakesORM reads and connects once to every database,
  * printing one ✅ SUCCESS / ⚠️ WARN / ❌ FAIL line per item.
@@ -59,6 +86,8 @@ export class LakesPoolCheckCtl {
   private results: CheckResult[] = [];
   // how long each connection test waits: CONNECTION_WAIT_TIME, at most WAIT_SECONDS
   private waitSeconds = LakesPoolCheckCtl.WAIT_SECONDS;
+  // DB_DRIVER=sqlite: a local file, with settings of its own
+  private sqlite = false;
 
   /**
    * Checks every setting and database, prints the report and returns its lines. Any failure is a
@@ -87,13 +116,31 @@ export class LakesPoolCheckCtl {
 
     // the pool settings; each one fails on its own line, and the check goes on
     const driver = this.checkDriver();
-    const size = this.attempt('CONNECTION_LIMIT', () => `${LakesPool.size()} connections per pool`, LakesPool.size);
+    this.sqlite = driver === 'sqlite';
+    const size = this.attempt('CONNECTION_LIMIT', () => this.sqlite
+      ? `${LakesPool.size()} transaction connections kept open at most`
+      : `${LakesPool.size()} connections per pool`, LakesPool.size);
     this.waitSeconds = LakesPoolCheckCtl.WAIT_SECONDS;
     this.attempt('CONNECTION_WAIT_TIME', () => {
       const wait = LakesPool.waitTime(driver || 'pgsql');
       if (wait !== 'infinite') this.waitSeconds = Math.min(wait, LakesPoolCheckCtl.WAIT_SECONDS);
+      if (this.sqlite) {
+        return wait === 'infinite' ? 'a write waits for a running transaction without a limit' : `a write waits at most ${wait} s for a running transaction`;
+      }
       return wait === 'infinite' ? 'a query waits for a connection without a limit' : `a query waits at most ${wait} s for a connection`;
     });
+    if (this.sqlite) this.checkSqliteSettings();
+    else this.checkPostgresSettings(Boolean(config));
+
+    // then one connection to each database
+    if (config) await this.checkConfiguredDatabases(size);
+    else await this.checkDatabaseUrl(size);
+
+    return this.finish();
+  }
+
+  // SSL and sticky reads, which only PostgreSQL has, and APP_KEY
+  private checkPostgresSettings(config: boolean): void {
     this.attempt('SSL_MODE', () => {
       const ssl = LakesPool.sslMode();
       return ssl === undefined ? "not set: the driver's default (no SSL, unless the URL has sslmode=...)"
@@ -110,22 +157,32 @@ export class LakesPoolCheckCtl {
     if (config) this.attempt('sticky reads', () => LakesPool.stickyReads()
       ? `on: reads within ${LakesPool.stickySeconds()} s of a write go to the write database`
       : 'off');
+  }
 
-    // then one connection to each database
-    if (config) await this.checkConfiguredDatabases(size);
-    else await this.checkDatabaseUrl(size);
-
-    return this.finish();
+  // a SQLite file has no SSL and no replicas to be sticky about: SSL_MODE or SSL_PATH set is a failure
+  private checkSqliteSettings(): void {
+    let ssl: boolean | undefined;
+    try {
+      ssl = LakesPool.sslMode();
+    } catch (error) {
+      this.add('fail', 'SSL_MODE', this.text(error));
+    }
+    if (ssl || LakesPool.sslPath()) {
+      this.add('fail', 'SSL_MODE', 'SSL_MODE and SSL_PATH are for a PostgreSQL server; a SQLite database is a local file: remove them');
+    }
+    this.checkAppKey();
   }
 
   // ---- settings ----
 
-  // DB_DRIVER: set, and pgsql; returns it ('' when not set)
+  // DB_DRIVER: set, and pgsql or sqlite; returns it ('' when not set)
   private checkDriver(): string {
     const driver = LakesPool.driver();
     if (!driver) this.add('fail', 'DB_DRIVER', this.text(LakesPool.MISSING_DRIVER));
-    else if (driver !== 'pgsql') this.add('fail', 'DB_DRIVER', `'${driver}' is not supported; LakesORM runs on PostgreSQL: set DB_DRIVER=pgsql`);
-    else this.add('success', 'DB_DRIVER', 'pgsql');
+    else if (!LakesPool.DRIVERS.includes(driver)) {
+      this.add('fail', 'DB_DRIVER', `'${driver}' is not supported; LakesORM runs on PostgreSQL or SQLite: set DB_DRIVER=pgsql or DB_DRIVER=sqlite`);
+    }
+    else this.add('success', 'DB_DRIVER', driver === 'sqlite' ? 'sqlite (SQLite, through Bun)' : 'pgsql (PostgreSQL)');
     return driver;
   }
 
@@ -187,6 +244,18 @@ export class LakesPoolCheckCtl {
       this.add('fail', 'writes', this.text(LakesPool.MISSING_WRITE));
     }
 
+    // a SQLite database is one file: one write database, no replica
+    if (this.sqlite) {
+      for (const [list, read] of [['writes', LakesPool.writeUrl], ['replicas', LakesPool.replicaUrls]] as const) {
+        try {
+          read();
+        } catch (error) {
+          this.add('fail', list, this.text(error));
+        }
+      }
+      return;
+    }
+
     if (replicas.length === 0) {
       this.add('success', 'replicas', 'none: reads go to the write database');
     }
@@ -235,6 +304,11 @@ export class LakesPoolCheckCtl {
       return;
     }
 
+    if (probe.driver === 'sqlite') {
+      this.sqliteResult(item, probe);
+      return;
+    }
+
     const where = `connected as ${probe.user} to ${probe.database}, PostgreSQL ${probe.version}, ${probe.ms} ms`;
     if (role !== 'replica' && probe.readOnly) {
       this.add('fail', item, `${where}, but it is read-only (a standby in recovery): ${role === 'write' ? 'writes will fail; list the primary first in writes' : 'it can\'t take writes after a failover'}`);
@@ -245,6 +319,20 @@ export class LakesPoolCheckCtl {
     } else {
       const label = role === 'write' ? 'takes the writes' : role === 'standby' ? 'standby: takes the writes if the one before can\'t be reached' : 'takes reads';
       this.add('success', item, `${where}; ${label}`);
+    }
+  }
+
+  // a SQLite file: there, or made by the first migration; it and its folder must be writable
+  private sqliteResult(item: string, probe: DatabaseProbe): void {
+    if (probe.database === SQLITE_MEMORY) {
+      this.add('warn', item, `in memory, SQLite ${probe.version}: each process starts with a new, empty database; give a file for the application`);
+    } else if (probe.missing) {
+      if (probe.readOnly) this.add('fail', item, `not there yet, and its folder can't be written: check the rights on ${path.dirname(probe.database)}`);
+      else this.add('success', item, 'not there yet: the first migration (bun run lakes migrate -u) makes it');
+    } else if (probe.readOnly) {
+      this.add('fail', item, `SQLite ${probe.version}, but the file or its folder can only be read: writes will fail; check their rights`);
+    } else {
+      this.add('success', item, `SQLite ${probe.version}, ${probe.journalMode} journal, ${probe.ms} ms; takes the reads and the writes`);
     }
   }
 

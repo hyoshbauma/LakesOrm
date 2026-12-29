@@ -96,6 +96,7 @@ program
   .description('Configure the databases: write src/database/lakes/database-config.ts (write databases and read replicas), import a database, or check the connections')
   .option('-c, --config', 'Write database-config.ts; each database given by host, port, username, password, database')
   .option('-u, --url', 'With -c: give each database by its URL instead')
+  .option('-s, --sqlite', 'With -c: a SQLite database, one file (DB_FILE); also when DB_DRIVER=sqlite or DATABASE_URL=sqlite:... in .env')
   .option('-f, --force', 'With -c: replace a database-config.ts that is already there')
   .option('-r, --remove-replicas', 'With -c: remove the read replicas from database-config.ts (written without them when it is not there) and their variables from .env')
   .option('-i, --import', 'Read the tables of the database and write their models and migrations (recorded as run)')
@@ -107,6 +108,9 @@ program
       command.error('error: -c (--config), -i (--import) and -k (--check) are separate commands: run one, then the other');
     }
     if (options.tables && !options.import) command.error('error: --tables only goes with -i (--import)');
+    if (options.sqlite && (options.url || options.removeReplicas)) {
+      command.error('error: --sqlite writes one SQLite file: it takes no --url and has no replicas to remove');
+    }
 
     if (options.check) {
       await lakesCtl.checkDatabases();
@@ -119,7 +123,7 @@ program
       return;
     }
 
-    await lakesCtl.createDatabaseConfig({ config: options.config, url: options.url, force: options.force, removeReplicas: options.removeReplicas });
+    await lakesCtl.createDatabaseConfig({ config: options.config, url: options.url, force: options.force, removeReplicas: options.removeReplicas, sqlite: options.sqlite });
 
   });
 

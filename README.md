@@ -1,13 +1,13 @@
 # Lakes ORM
 
-LakesORM (`lakesorm`) is a TypeScript ORM for PostgreSQL, built for Bun. It is in active development (see `version` in package.json).
+LakesORM (`lakesorm`) is a TypeScript ORM for PostgreSQL and SQLite, built for Bun. It is in active development (see `version` in package.json).
 
 This README is the short guide. **Every feature in detail, with diagrams, is in [docs/lakesorm-examples.pdf](docs/lakesorm-examples.pdf).**
 
 **Contents**
 
 - [Install](#install)
-- [Setup](#setup): [`.env`](#env), [the CLI](#the-cli), [database configuration](#database-configuration)
+- [Setup](#setup): [`.env`](#env), [the CLI](#the-cli), [database configuration](#database-configuration), [SQLite](#sqlite)
 - [Tables and migrations](#tables-and-migrations)
 - [Model queries](#model-queries): [read](#read), [write](#write), [joins](#joins), [relations](#relations), [aliases and aggregates](#aliases-and-aggregates)
 - [Query builders](#query-builders): [`build()` and `execute()`](#build-and-execute), [`TransactionBuilder`](#transactionbuilder)
@@ -17,8 +17,8 @@ This README is the short guide. **Every feature in detail, with diagrams, is in 
 | Layer | Technology |
 |---|---|
 | Runtime | Bun (the ORM uses Bun's file APIs); npm 11 to publish |
-| Database | PostgreSQL; 18 or later for generated columns |
-| Driver | `pg`, bundled in the package |
+| Database | PostgreSQL (18 or later for generated columns), or SQLite (the one Bun ships) |
+| Driver | `pg`, bundled in the package; `bun:sqlite`, built into Bun |
 
 ---
 
@@ -58,7 +58,7 @@ Models use decorators, so your project's `tsconfig.json` needs:
 
 ```bash
 DATABASE_URL="postgres://postgres:secret@127.0.0.1:5432/my_app"   # required, unless database-config.ts sets writes
-DB_DRIVER=pgsql                                                   # required: pgsql is the only driver
+DB_DRIVER=pgsql                                                   # required: pgsql (PostgreSQL) or sqlite (see SQLite)
 APP_KEY=                                                          # optional: only for encrypted columns or ids
 CONNECTION_LIMIT=15                                               # optional: connections per pool, 15 by default
 CONNECTION_WAIT_TIME=30                                           # optional: seconds, or infinite (the default)
@@ -99,6 +99,7 @@ bun run lakes database -c            # write database-config.ts (see below)
 bun run lakes database -c -u         # ... with each database given by URL
 bun run lakes database -c --force    # ... replacing the file that is there
 bun run lakes database -c -r         # remove the read replicas from database-config.ts and .env
+bun run lakes database -c -s         # ... for SQLite: one file, DB_FILE (see SQLite)
 bun run lakes database -i            # models and migrations of the tables already in the database (see below)
 bun run lakes database -i -t users,orders   # ... only these tables
 bun run lakes database -k            # check the settings and connect to every database (see below)
@@ -206,6 +207,24 @@ export default defineDatabaseConfig({
 - **Sticky reads** are automatic: for `stickySeconds` after a write (10 by default), reads go to the write database, so they see it. `sticky: false` turns this off; `.usePrimary()` sends one read to the write database.
 - `--remove-replicas` (`-r`) sets `replicas: []` in the file (the rest is kept) and removes the replica variables from `.env`. Restart the application after a change.
 
+### SQLite
+
+LakesORM also runs on SQLite, through Bun's built-in `bun:sqlite` (nothing to install). The same models, builders, transactions and migrations work; LakesORM writes SQLite's SQL itself.
+
+```bash
+DB_DRIVER=sqlite
+DATABASE_URL=sqlite:./src/database/data/database.sqlite   # relative to the project's folder, or absolute; sqlite::memory: for tests
+CONNECTION_WAIT_TIME=5                                    # optional: seconds a write waits for a running transaction (5 by default)
+```
+
+`bun run lakes database -c --sqlite` (`-s`; also when `.env` already has `DB_DRIVER=sqlite` or a `sqlite:` `DATABASE_URL`) writes a `database-config.ts` with one file, `writes: [{ file: process.env.DB_FILE }]`, adds `DB_DRIVER=sqlite` and `DB_FILE` to `.env` (from a `sqlite:` `DATABASE_URL`, else `./src/database/data/database.sqlite`) and makes the file's folder. The first migration makes the file.
+
+- **One writer at a time.** SQLite takes one write at a time. A transaction holds the database from its `BEGIN` to its `COMMIT` or `ROLLBACK`; a write made elsewhere meanwhile (another request) waits for it, up to `CONNECTION_WAIT_TIME`, then fails with a `ConnectionError`. It never runs inside the other transaction. Reads go on during a transaction and see only committed rows. Keep transactions short.
+- **Each transaction runs on a connection of its own**, kept open for the next one (up to `CONNECTION_LIMIT` idle ones). Foreign keys are enforced, and the file is in WAL mode.
+- **Values come back as with PostgreSQL**, by the type the column was created with: `BOOLEAN` as `true`/`false`, `DATE` and `TIMESTAMP` as `Date`, `JSON`/`JSONB` parsed. Dates are stored as ISO 8601 text in UTC. `BIGINT` and `NUMERIC` come back as numbers (pg gives strings). Computed values (`MAX(created_at)`) come back as SQLite stores them.
+- **Column types:** `SERIAL` columns become SQLite's numbered `INTEGER` ids; other types keep their names. `ILIKE` works as `LIKE`, which ignores case for ASCII letters only. `whereJsonEquals()` works; `whereJsonContains()` (`@>`) doesn't exist in SQLite and is a `LakesError`, and so are `INTERVAL`, `MONEY`, `INET`, `CIDR`, `MACADDR`, `XML`, `TSVECTOR`, `uuidv7()` / `gen_random_uuid()` defaults (give ids from the application: [`uuidv7()`](#uuids)) and adding a primary key with `alterTable()`. A `UNIQUE` column can't be added by `alterTable()` either: SQLite refuses it.
+- **Not on SQLite:** read replicas, more than one write database, `SSL_MODE`/`SSL_PATH` (a `ConfigurationError`), and `database -i` (importing reads PostgreSQL's catalog). A `:memory:` database is one connection: everything waits while a transaction runs, and each process starts with an empty database.
+
 ### Checking the databases
 
 `bun run lakes database -k` (`--check`) checks what the project gives LakesORM and connects once to every database, then prints one line per item. Every step goes through `LakesPool`, as the application's queries do: the settings are the ones it reads, and each connection is made by a pool opened with `LakesPool.open()` (same `CONNECTION_LIMIT`, keep-alive and URL check), which waits at most 5 seconds (less if `CONNECTION_WAIT_TIME` is shorter) and is ended after. It writes nothing and never prints a password.
@@ -244,6 +263,7 @@ flowchart LR
 - **Every database in `writes` and `replicas`:** set in part, a bad port or URL, unreachable (no answer within 5 s, refused), wrong user name or password, missing database.
 - **Each database's role:** a write database that is read-only (a standby in recovery) fails. A replica that accepts writes, two entries for the same database, and a server whose `max_connections` is below `CONNECTION_LIMIT` are warnings.
 - With any `❌ FAIL` line, the command exits with code 1, so it can run in a deploy script.
+- **SQLite:** the file is opened read-only, so the check never makes or changes it. It reports SQLite's version and the file's journal mode; a file that isn't there yet is fine (the first migration makes it). It fails on a folder that doesn't exist, a file or folder that can't be written, a file that isn't a SQLite database, `SSL_MODE`/`SSL_PATH`, replicas and more than one write database; a `:memory:` database is a warning.
 
 ## Tables and migrations
 
@@ -325,7 +345,7 @@ public async down(): Promise<User | null> {
 
 ### Importing an existing database
 
-`bun run lakes database -i` reads the tables of the database (its `public` schema, on the write database) and, for each table `database.json` doesn't have yet, writes what `table -c` writes, with the columns filled in: the model and its interface in `tables/`, and a `create` migration that builds the table as it is. `-t users,orders` (`--tables`) imports only the tables named.
+`bun run lakes database -i` (PostgreSQL only) reads the tables of the database (its `public` schema, on the write database) and, for each table `database.json` doesn't have yet, writes what `table -c` writes, with the columns filled in: the model and its interface in `tables/`, and a `create` migration that builds the table as it is. `-t users,orders` (`--tables`) imports only the tables named.
 
 - Names follow the naming strategy, as `table -c` writes them: table `users` becomes `user` / `UserTable`, `order_items` becomes `orderItem` / `OrderItemTable` (file `tables/order-item.ts`, foreign keys `table: 'orderItem'`), columns become camelCase (`user_id` → `userId`). Plurals follow the same rules as `table -c` (`categories` → `category`, `statuses` → `status`, `boxes` → `box`); a table whose name isn't a plural (`person`) keeps it as the key (`tableName = 'person'`); a name that isn't snake_case (`OrderItems`, `order__items`) is left out.
 - The interface has the types pg gives back (`bigint` and `numeric` as `string`, an enum as the union of its labels, nullable columns as `?: T | null`). The model sets `primaryKey` when the key isn't `id`, and `timestamps = false` when the table has no `updated_at`.
@@ -345,6 +365,8 @@ public async down(): Promise<User | null> {
 | Text | `TEXT`, `VARCHAR`, `VARCHAR(n)` (any length), `CHAR`, `CHAR(n)`, `UUID` |
 | Dates | `DATE`, `TIME`, `TIME WITH TIME ZONE`, `TIMESTAMP`, `TIMESTAMP WITH TIME ZONE`, `INTERVAL` |
 | Other | `BOOLEAN`, `JSON`, `JSONB`, `BYTEA`, `INET`, `CIDR`, `MACADDR`, `XML`, `TSVECTOR` |
+
+On SQLite, `SERIAL` types become `INTEGER`, `BYTEA` becomes `BLOB`, and `MONEY`, `INTERVAL`, `INET`, `CIDR`, `MACADDR`, `XML` and `TSVECTOR` are refused (see [SQLite](#sqlite)).
 
 Any other type (an enum or a domain of your database, an extension's type, an array) is given with `sqlType()`, in an imported migration or your own. Its text goes into the SQL as it is, so it only takes a type name; anything else (`;`, `--`) is a `LakesError`:
 

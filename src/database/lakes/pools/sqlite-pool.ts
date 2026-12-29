@@ -4,6 +4,22 @@ import type { DriverPool, LakesPoolWaitTime } from '../interfaces/pool';
 import type { LakesResult, LakesTransactionClient } from '../interfaces/driver';
 import { ConnectionError, LakesError } from '../tools/lakes-error';
 
+/**
+ * What `lakes database --check` reads from a SQLite file, opened read-only so that the check changes nothing:
+ * SQLite's version and the file's journal mode. A file that isn't a SQLite database is a SQLiteError.
+ */
+export function inspectSqlite(file: string): { version: string; journalMode: string } {
+  // :memory: can't be opened read-only (and a new one is empty anyway)
+  const db = file === SQLITE_MEMORY ? new Database(file) : new Database(file, { readonly: true });
+  try {
+    const { version } = db.query('SELECT sqlite_version() AS version').get() as { version: string };
+    const { journal_mode } = db.query('PRAGMA journal_mode').get() as { journal_mode: string };
+    return { version, journalMode: journal_mode };
+  } finally {
+    db.close();
+  }
+}
+
 /** The file of a SQLite database that lives in memory, for tests and scripts. */
 export const SQLITE_MEMORY = ':memory:';
 

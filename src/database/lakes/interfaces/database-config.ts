@@ -91,7 +91,7 @@ export interface DatabaseConfig {
 }
 
 /** How `lakes database --config` gives each database: by its parts (the default), or by its URL (--url). */
-export type DatabaseConfigStyle = 'host' | 'url';
+export type DatabaseConfigStyle = 'host' | 'url' | 'sqlite';
 
 /** What `lakes database --config` wrote. */
 export interface DatabaseConfigWritten {

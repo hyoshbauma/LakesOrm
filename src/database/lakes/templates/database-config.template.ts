@@ -17,13 +17,35 @@ export class DatabaseConfigTemplate {
 
   /** The settings of every database-config.ts, with the .env variable each reads and its value in a new .env. */
   static readonly SETTINGS: readonly [field: string, variable: string, value: string, comment: string][] = [
-    ['driver', 'DB_DRIVER', 'pgsql', 'pgsql, the only driver supported'],
+    ['driver', 'DB_DRIVER', 'pgsql', 'pgsql (PostgreSQL) or sqlite'],
     ['appKey', 'APP_KEY', '', 'encrypted columns and ids: bun run lakes key -g writes it in .env'],
     ['connectionLimit', 'CONNECTION_LIMIT', '15', 'connections each pool keeps open at most: 15 when not set'],
     ['connectionWaitTime', 'CONNECTION_WAIT_TIME', 'infinite', "seconds a query waits for a connection, or 'infinite' (when not set)"],
     ['sslMode', 'SSL_MODE', 'false', 'true: connections use SSL/TLS (certificate verified); false or not set: no SSL'],
     ['sslPath', 'SSL_PATH', '', 'the CA certificate (.pem or .crt file) to verify the server with; turns SSL on'],
   ];
+
+  /** The settings of a SQLite project's database-config.ts (`-c --sqlite`): no SSL, no replicas. */
+  static readonly SQLITE_SETTINGS: readonly [field: string, variable: string, value: string, comment: string][] = [
+    ['driver', 'DB_DRIVER', 'sqlite', 'pgsql (PostgreSQL) or sqlite'],
+    ['appKey', 'APP_KEY', '', 'encrypted columns and ids: bun run lakes key -g writes it in .env'],
+    ['connectionLimit', 'CONNECTION_LIMIT', '15', 'transaction connections kept open at most: 15 when not set'],
+    ['connectionWaitTime', 'CONNECTION_WAIT_TIME', '5', "seconds a write waits for a running transaction, or 'infinite': 5 when not set"],
+  ];
+
+  /** The SQLite file a new .env gets (DB_FILE), next to database.json: the first migration makes it. */
+  static readonly SQLITE_FILE = './src/database/data/database.sqlite';
+
+  // the settings of the file of `style`
+  private static settingsOf(style: DatabaseConfigStyle) {
+    return style === 'sqlite' ? DatabaseConfigTemplate.SQLITE_SETTINGS : DatabaseConfigTemplate.SETTINGS;
+  }
+
+  /** The file of a sqlite: connection string (sqlite:./data/app.db -> ./data/app.db); undefined for another. */
+  static sqliteFile(url: string | undefined): string | undefined {
+    const file = url ? /^sqlite:(?:\/\/)?(.+)$/i.exec(url.trim())?.[1]?.trim() : undefined;
+    return file || undefined;
+  }
 
   /** The .env variables of read replicas: DB_READ_HOST, DB_READ_PORT_2..., DATABASE_READ_URL, DATABASE_READ_URL_2... */
   static isReplicaVariable(name: string): boolean {
@@ -41,7 +63,8 @@ export class DatabaseConfigTemplate {
 
   /** The .env variables the file of `style` reads. */
   variables(style: DatabaseConfigStyle = 'host'): string[] {
-    const settings = DatabaseConfigTemplate.SETTINGS.map(([, variable]) => variable);
+    const settings = DatabaseConfigTemplate.settingsOf(style).map(([, variable]) => variable);
+    if (style === 'sqlite') return [...settings, 'DB_FILE'];
     return style === 'url'
       ? [...settings, 'DATABASE_URL', 'DATABASE_READ_URL']
       : [...settings, 'DB_HOST', 'DB_PORT', 'DB_USERNAME', 'DB_PASSWORD', 'DB_DATABASE',
@@ -66,7 +89,9 @@ export class DatabaseConfigTemplate {
 
   // every variable of the file of `style`, with the value a new .env gets
   private allEnvValues(style: DatabaseConfigStyle, databaseUrl: string | undefined): [string, string][] {
-    const settings = DatabaseConfigTemplate.SETTINGS.map(([, variable, value]): [string, string] => [variable, value]);
+    const settings = DatabaseConfigTemplate.settingsOf(style).map(([, variable, value]): [string, string] => [variable, value]);
+    // SQLite: the file of a sqlite: DATABASE_URL, else one next to database.json
+    if (style === 'sqlite') return [...settings, ['DB_FILE', DatabaseConfigTemplate.sqliteFile(databaseUrl) ?? DatabaseConfigTemplate.SQLITE_FILE]];
     if (style === 'url') return [...settings, ['DATABASE_URL', databaseUrl ?? ''], ['DATABASE_READ_URL', '']];
 
     const write = DatabaseConfigTemplate.parts(databaseUrl);
@@ -104,6 +129,7 @@ export class DatabaseConfigTemplate {
    * with `replicas: false` (--remove-replicas), an empty replicas list.
    */
   content(style: DatabaseConfigStyle = 'host', options: { replicas?: boolean } = {}): string {
+    if (style === 'sqlite') return this.sqliteContent();
     const write = style === 'url'
       ? `    { url: process.env.DATABASE_URL },`
       : `    {
@@ -169,6 +195,31 @@ ${replicas}
   // replicas. .usePrimary() sends any single read to the write database.
   sticky: true,
   stickySeconds: 10,
+});
+`;
+  }
+
+  // database-config.ts of a SQLite project: one file, no replicas, no SSL
+  private sqliteContent(): string {
+    const width = Math.max(...DatabaseConfigTemplate.SQLITE_SETTINGS.map(([field, variable]) => `${field}: process.env.${variable},`.length));
+    const settings = DatabaseConfigTemplate.SQLITE_SETTINGS
+      .map(([field, variable, , comment]) => `  ${`${field}: process.env.${variable},`.padEnd(width)}  // ${comment}`)
+      .join('\n');
+
+    return `// database-config.ts: written by \`bun run lakes database --config --sqlite\`
+//
+// LakesPool loads this file by itself the first time it needs a setting (once per process: restart
+// the application after changing .env). A setting left empty takes its default; DB_DRIVER has none.
+import { defineDatabaseConfig } from "lakesorm";
+
+export default defineDatabaseConfig({
+${settings}
+
+  // The SQLite database: one file, relative to the project's folder (its folder must exist; the first
+  // migration makes the file). Every query runs on it; a write waits while another one's transaction runs.
+  writes: [
+    { file: process.env.DB_FILE },
+  ],
 });
 `;
   }
