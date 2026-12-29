@@ -45,6 +45,17 @@ export interface DatabaseConfig {
    */
   connectionWaitTime?: number | string;
   /**
+   * Whether the connections use SSL/TLS: true (the server's certificate is verified) or false. Not set:
+   * SSL_MODE of .env, else the driver's default (no SSL, unless the URL has sslmode=..., which comes first).
+   */
+  sslMode?: boolean | string;
+  /**
+   * The CA certificate (a .pem or .crt file, PEM or DER) the server's certificate is verified against, when the server's
+   * certificate is not signed by a known authority (a cloud provider's CA, a self-signed one). A relative
+   * path is from the project's folder. Setting it turns SSL on (with sslMode left out). Not set: SSL_PATH of .env.
+   */
+  sslPath?: string;
+  /**
    * The primary databases: inserts, updates, deletes, schema changes, migrations, DB.rawQuery() and
    * transactions run on the first one; when it can't be reached, the next queries go to the next one
    * (failover). A database whose host, username and database (or url) are all not set is left out;

@@ -1,7 +1,7 @@
 // lakes-check.ts
 //
 // `bun run lakes database --check`: goes through the settings the project gives LakesORM (database-config.ts
-// or DATABASE_URL, DB_DRIVER, CONNECTION_LIMIT, CONNECTION_WAIT_TIME, APP_KEY) and connects once to every
+// or DATABASE_URL, DB_DRIVER, CONNECTION_LIMIT, CONNECTION_WAIT_TIME, SSL_MODE, SSL_PATH, APP_KEY) and connects once to every
 // database (each write database, standbys included, and each replica), then prints one line per item: ✅ SUCCESS, ⚠️ WARN (it
 // works, look at it) or ❌ FAIL (with what to fix). Every setting is read by LakesPool and every connection goes through a
 // LakesPool, as the application's queries do. Nothing is written; a password is never printed.
@@ -86,6 +86,18 @@ export class LakesPoolCheckCtl {
       if (wait !== 'infinite') this.waitSeconds = Math.min(wait, LakesPoolCheckCtl.WAIT_SECONDS);
       return wait === 'infinite' ? 'a query waits for a connection without a limit' : `a query waits at most ${wait} s for a connection`;
     });
+    this.attempt('SSL_MODE', () => {
+      const ssl = LakesPool.sslMode();
+      return ssl === undefined ? "not set: the driver's default (no SSL, unless the URL has sslmode=...)"
+        : ssl ? 'on: connections use SSL/TLS, the certificate is verified' : 'off: connections do not use SSL';
+    });
+    const sslPath = LakesPool.sslPath();
+    if (sslPath) {
+      this.attempt('SSL_PATH', () => {
+        LakesPool.sslCertificate(sslPath);
+        return `the server's certificate is verified with ${sslPath}`;
+      });
+    }
     this.checkAppKey();
     if (config) this.attempt('sticky reads', () => LakesPool.stickyReads()
       ? `on: reads within ${LakesPool.stickySeconds()} s of a write go to the write database`

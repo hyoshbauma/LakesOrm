@@ -8,7 +8,8 @@ import type { LakesOrm } from '../interfaces/driver';
 import type { TableSettings } from '../interfaces/encryption';
 import { LakesHydrator } from '../hydrator/lakes-hydrator';
 import type { LakesPoolSettings, LakesPoolStats, LakesPoolWaitTime } from '../interfaces/pool';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { X509Certificate } from 'node:crypto';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { databaseConfigPath } from './files-location';
@@ -56,8 +57,8 @@ export type PgPool = Pick<Pool, 'query' | 'connect' | 'end'> & Partial<Pick<Pool
  *
  * The project's configuration: LakesPool loads src/database/lakes/database-config.ts (`bun run lakes
  * database --config`), when the project has one, the first time it needs a setting (databaseConfig()).
- * Its driver, appKey, connectionLimit and connectionWaitTime come before DB_DRIVER, APP_KEY,
- * CONNECTION_LIMIT and CONNECTION_WAIT_TIME of .env; its `writes` replace DATABASE_URL (the first
+ * Its driver, appKey, connectionLimit, connectionWaitTime, sslMode and sslPath come before DB_DRIVER, APP_KEY,
+ * CONNECTION_LIMIT, CONNECTION_WAIT_TIME, SSL_MODE and SSL_PATH of .env; its `writes` replace DATABASE_URL (the first
  * one, or the next one once it can't be reached), and reads (readRows(), readFirstRow(): the SELECTs of
  * the query builders) go to its `replicas` in turn, and to the write database only when every replica is
  * busy (60% of its connections in use, REPLICA_BUSY); reads never take more than half of the write database's connections (readSlots()), so the
@@ -236,10 +237,10 @@ export class LakesPool {
   }
 
   /**
-   * A setting of database-config.ts (driver, appKey, connectionLimit, connectionWaitTime), or else the
+   * A setting of database-config.ts (driver, appKey, connectionLimit, connectionWaitTime, sslMode, sslPath), or else the
    * variable `env` of .env; undefined when neither is set.
    */
-  static setting(field: 'driver' | 'appKey' | 'connectionLimit' | 'connectionWaitTime', env: string): string | undefined {
+  static setting(field: 'driver' | 'appKey' | 'connectionLimit' | 'connectionWaitTime' | 'sslMode' | 'sslPath', env: string): string | undefined {
     const value = LakesPool.databaseConfig()?.[field];
     if (value !== undefined && value !== null && String(value).trim() !== '') return String(value);
     return process.env[env];
@@ -477,6 +478,10 @@ export class LakesPool {
       idleTimeoutMillis: settings.stayOpen ? 0 : 10_000,
       keepAlive: settings.keepAlive,
       allowExitOnIdle: settings.exitWhenIdle,
+      // not set: pg's own default (no SSL, unless the URL has sslmode=...); sslmode in the URL comes first.
+      // With SSL_PATH, the server's certificate is verified against that CA certificate.
+      ...(settings.sslPath ? { ssl: { ca: LakesPool.sslCertificate(settings.sslPath) } }
+        : settings.ssl !== undefined && { ssl: settings.ssl }),
     }), settings);
   }
 
@@ -501,6 +506,8 @@ export class LakesPool {
       driver,
       size: LakesPool.size(),
       waitTime: LakesPool.waitTime(driver),
+      ssl: LakesPool.sslMode(),
+      sslPath: LakesPool.sslPath(),
       stayOpen: true,
       keepAlive: true,
       exitWhenIdle: true,
@@ -540,6 +547,76 @@ export class LakesPool {
     }
 
     return waitTime;
+  }
+
+  /**
+   * SSL_MODE from .env (or `sslMode` of database-config.ts): true, the connections use SSL/TLS and the
+   * server's certificate is verified; false, they don't; undefined when it is not set (pg's default: no
+   * SSL, unless the URL has sslmode=...). Not set with SSL_PATH set: true. Anything but true or false is a
+   * ConfigurationError, and so is SSL_MODE=false with SSL_PATH set.
+   */
+  static sslMode(): boolean | undefined {
+    const setting = LakesPool.setting('sslMode', 'SSL_MODE');
+    const withPath = LakesPool.sslPath() !== undefined;
+    if (setting === undefined || setting.trim() === '') return withPath ? true : undefined;
+
+    const value = setting.trim().toLowerCase();
+    if (value === 'true') return true;
+    if (value === 'false') {
+      if (withPath) {
+        throw new ConfigurationError("LakesORM: SSL_PATH is set but SSL_MODE is false: set SSL_MODE=true to use the certificate, or remove SSL_PATH");
+      }
+      return false;
+    }
+
+    throw new ConfigurationError(
+      `LakesORM: SSL_MODE must be true or false (it is '${setting}'); remove it from .env to use the driver's default (no SSL)`
+    );
+  }
+
+  /**
+   * SSL_PATH from .env (or `sslPath` of database-config.ts): the CA certificate (.pem or .crt) the server's
+   * certificate is verified against, as an absolute path (a relative one is from the project's folder,
+   * process.cwd()); undefined when it is not set.
+   */
+  static sslPath(): string | undefined {
+    const setting = LakesPool.setting('sslPath', 'SSL_PATH');
+    if (setting === undefined || setting.trim() === '') return undefined;
+    return path.resolve(process.cwd(), setting.trim());
+  }
+
+  /** The extensions SSL_PATH accepts. */
+  static readonly SSL_EXTENSIONS = ['.pem', '.crt'];
+
+  /**
+   * The CA certificate at `file` (SSL_PATH), in PEM, what pg takes. The file is a .pem or a .crt, holding
+   * the certificate(s) in PEM or one in DER (binary, common for .crt), which is turned into PEM. Another
+   * extension, a file that can't be read, or one that holds no certificate is a ConfigurationError that names it.
+   */
+  static sslCertificate(file: string): string {
+    const extension = path.extname(file).toLowerCase();
+    if (!LakesPool.SSL_EXTENSIONS.includes(extension)) {
+      throw new ConfigurationError(`LakesORM: SSL_PATH: ${file} must be a .pem or .crt certificate file`);
+    }
+
+    let content: Buffer;
+    try {
+      content = readFileSync(file);
+    } catch {
+      throw new ConfigurationError(`LakesORM: SSL_PATH: no certificate file can be read at ${file}; check the path (relative to the project's folder)`);
+    }
+
+    const text = content.toString('utf8');
+    if (text.includes('-----BEGIN CERTIFICATE-----')) return text;
+
+    // DER: one binary certificate, checked by parsing it
+    try {
+      new X509Certificate(content);
+    } catch {
+      throw new ConfigurationError(`LakesORM: SSL_PATH: ${file} holds no certificate (PEM with -----BEGIN CERTIFICATE-----, or DER)`);
+    }
+    const lines = content.toString('base64').match(/.{1,64}/g) ?? [];
+    return `-----BEGIN CERTIFICATE-----\n${lines.join('\n')}\n-----END CERTIFICATE-----\n`;
   }
 
   /**
@@ -933,6 +1010,8 @@ export class LakesPool {
  *     appKey: process.env.APP_KEY,
  *     connectionLimit: process.env.CONNECTION_LIMIT,
  *     connectionWaitTime: process.env.CONNECTION_WAIT_TIME,
+ *     sslMode: process.env.SSL_MODE,
+ *     sslPath: process.env.SSL_PATH,
  *     writes: [{ host: process.env.DB_HOST, port: process.env.DB_PORT, username: ..., password: ..., database: ... }],
  *     replicas: [{ url: process.env.DATABASE_READ_URL }],
  *   });

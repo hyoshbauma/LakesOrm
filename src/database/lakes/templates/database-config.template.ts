@@ -17,6 +17,8 @@ export class DatabaseConfigTemplate {
     ['appKey', 'APP_KEY', '', 'encrypted columns and ids: bun run lakes key -g writes it in .env'],
     ['connectionLimit', 'CONNECTION_LIMIT', '10', 'connections each pool keeps open at most: 10 when not set'],
     ['connectionWaitTime', 'CONNECTION_WAIT_TIME', 'infinite', "seconds a query waits for a connection, or 'infinite' (when not set)"],
+    ['sslMode', 'SSL_MODE', 'false', 'true: connections use SSL/TLS (certificate verified); false or not set: no SSL'],
+    ['sslPath', 'SSL_PATH', '', 'the CA certificate (.pem or .crt file) to verify the server with; turns SSL on'],
   ];
 
   /** The .env variables of read replicas: DB_READ_HOST, DB_READ_PORT_2..., DATABASE_READ_URL, DATABASE_READ_URL_2... */
@@ -44,7 +46,7 @@ export class DatabaseConfigTemplate {
 
   /**
    * The variables `lakes database --config` adds to .env (only those it does not set), with their values:
-   * DB_DRIVER=pgsql, an empty APP_KEY, CONNECTION_LIMIT=10, CONNECTION_WAIT_TIME=infinite; the write
+   * DB_DRIVER=pgsql, an empty APP_KEY, CONNECTION_LIMIT=10, CONNECTION_WAIT_TIME=infinite, SSL_MODE=false, an empty SSL_PATH; the write
    * database filled from DATABASE_URL when it is set (its user name and password decoded); the replica
    * empty (port 5432). With every replica variable empty, all queries go to the write database.
    */

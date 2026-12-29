@@ -15,6 +15,13 @@ export interface LakesPoolSettings {
    * ('infinite' when it is not set); 10 seconds for mysql.
    */
   waitTime: LakesPoolWaitTime;
+  /**
+   * SSL_MODE: true, the connections use SSL/TLS (the server's certificate is verified); false, they
+   * don't; undefined when it is not set (the driver's default: no SSL, unless the URL has sslmode=...).
+   */
+  ssl?: boolean;
+  /** SSL_PATH: the CA certificate (.pem or .crt) the server's certificate is verified against, as an absolute path; undefined when not set. */
+  sslPath?: string;
   /** Idle connections stay open for the next query instead of being closed after a while. */
   stayOpen: boolean;
   /** TCP keep-alive on every connection, so the network does not drop an idle one on the way. */

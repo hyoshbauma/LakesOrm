@@ -62,9 +62,11 @@ DB_DRIVER=pgsql                                                   # required: pg
 APP_KEY=                                                          # optional: only for encrypted columns or ids
 CONNECTION_LIMIT=10                                               # optional: connections per pool, 10 by default
 CONNECTION_WAIT_TIME=30                                           # optional: seconds, or infinite (the default)
+SSL_MODE=true                                                     # optional: true (SSL/TLS, certificate verified) or false; not set: no SSL
+SSL_PATH=./certs/ca.pem                                           # optional: CA certificate (.pem or .crt) to verify the server with
 ```
 
-A missing required variable is a `ConfigurationError` at the first query that needs it. Full reference: [.env.example](.env.example).
+`SSL_MODE=true` makes every pool connect over SSL/TLS and verify the server's certificate; `false` turns SSL off; any other value is a `ConfigurationError`. `SSL_PATH` is the CA certificate (a `.pem` or `.crt` file, in PEM or binary DER; a relative path is from the project's folder) the server's certificate is verified against: use it when the server's certificate isn't signed by a known authority (a cloud provider's CA bundle, a self-signed certificate). Setting it turns SSL on; with `SSL_MODE=false`, another extension, or a file that can't be read or holds no certificate, it is a `ConfigurationError`. An `sslmode=...` in the connection URL comes before both. A missing required variable is a `ConfigurationError` at the first query that needs it. Full reference: [.env.example](.env.example).
 
 ### The CLI
 
@@ -114,6 +116,8 @@ export default defineDatabaseConfig({
   appKey: process.env.APP_KEY,
   connectionLimit: process.env.CONNECTION_LIMIT,
   connectionWaitTime: process.env.CONNECTION_WAIT_TIME,
+  sslMode: process.env.SSL_MODE,
+  sslPath: process.env.SSL_PATH,
   writes: [                          // required: the write database (the next ones are failovers)
     { host: process.env.DB_HOST, port: process.env.DB_PORT, username: process.env.DB_USERNAME,
       password: process.env.DB_PASSWORD, database: process.env.DB_DATABASE },
@@ -156,6 +160,8 @@ flowchart LR
 ✅ SUCCESS  DB_DRIVER: pgsql
 ✅ SUCCESS  CONNECTION_LIMIT: 10 connections per pool
 ✅ SUCCESS  CONNECTION_WAIT_TIME: a query waits for a connection without a limit
+✅ SUCCESS  SSL_MODE: on: connections use SSL/TLS, the certificate is verified
+✅ SUCCESS  SSL_PATH: the server's certificate is verified with /app/certs/ca.pem
 ⚠️ WARN   APP_KEY: not set: only needed for encrypted columns and ids (bun run lakes key -g writes one)
 ✅ SUCCESS  sticky reads: on: reads within 1 s of a write go to the write database
 ✅ SUCCESS  write database 1 (db.example.com:5432/shop): connected as app to shop, PostgreSQL 17.2, 12 ms; takes the writes
@@ -165,7 +171,7 @@ flowchart LR
 ✅ 6 success, ⚠️  2 warning(s), ❌ 1 problem(s)
 ```
 
-- **Settings:** `database-config.ts` (or `DATABASE_URL` without it), `DB_DRIVER`, `CONNECTION_LIMIT`, `CONNECTION_WAIT_TIME`, `APP_KEY` (not set is only a warning), and `stickySeconds`.
+- **Settings:** `database-config.ts` (or `DATABASE_URL` without it), `DB_DRIVER`, `CONNECTION_LIMIT`, `CONNECTION_WAIT_TIME`, `SSL_MODE`, `SSL_PATH` (when set: the file is read), `APP_KEY` (not set is only a warning), and `stickySeconds`.
 - **Every database in `writes` and `replicas`:** set in part, a bad port or URL, unreachable (no answer within 5 s, refused), wrong user name or password, missing database.
 - **Each database's role:** a write database that is read-only (a standby in recovery) fails. A replica that accepts writes, two entries for the same database, and a server whose `max_connections` is below `CONNECTION_LIMIT` are warnings.
 - With any `❌ FAIL` line, the command exits with code 1, so it can run in a deploy script.

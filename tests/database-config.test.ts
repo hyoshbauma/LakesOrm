@@ -487,7 +487,30 @@ test("database-config.ts is written next to ctl.ts, with writes and replicas giv
   expect(urls).not.toContain("host: process.env");
 });
 
-// ---- APP_KEY, DB_DRIVER, CONNECTION_LIMIT, CONNECTION_WAIT_TIME ----
+// ---- APP_KEY, DB_DRIVER, CONNECTION_LIMIT, CONNECTION_WAIT_TIME, SSL_MODE ----
+
+test("sslMode of database-config.ts comes before SSL_MODE of .env; left out or empty, .env", async () => {
+  await withEnv({ SSL_MODE: "false" }, () => {
+    LakesPool.useDatabaseConfig({ sslMode: true });
+    expect(LakesPool.sslMode()).toBe(true);
+    expect(LakesPool.settingsFor("postgres://x").ssl).toBe(true);
+
+    LakesPool.useDatabaseConfig({ sslMode: "" });
+    expect(LakesPool.sslMode()).toBe(false);
+
+    LakesPool.useDatabaseConfig({ sslMode: false });
+    expect(LakesPool.sslMode()).toBe(false);
+
+    // sslPath of database-config.ts comes before SSL_PATH, from the project's folder
+    process.env.SSL_PATH = "env-ca.pem";
+    LakesPool.useDatabaseConfig({ sslMode: true, sslPath: "certs/config-ca.pem" });
+    expect(LakesPool.sslPath()).toBe(path.resolve(process.cwd(), "certs/config-ca.pem"));
+    LakesPool.useDatabaseConfig({ sslMode: true, sslPath: "" });
+    expect(LakesPool.sslPath()).toBe(path.resolve(process.cwd(), "env-ca.pem"));
+    delete process.env.SSL_PATH;
+    LakesPool.useDatabaseConfig(null);
+  });
+});
 
 // runs `work` with the variables of `env` (undefined: not set), then puts them back
 async function withEnv<R>(env: Record<string, string | undefined>, work: () => R | Promise<R>): Promise<R> {
@@ -663,7 +686,7 @@ test("LakesCtlService.createDatabaseConfig() writes the file with -c only, by ho
   expect(calls).toEqual([{ force: undefined, style: "host", replicas: true }, { force: true, style: "url", replicas: true }]);
   expect(envCalls).toEqual([template.variables("host"), template.variables("url")]);
   expect(infos).toContain(
-    ".env updated: added DB_DRIVER, APP_KEY, CONNECTION_LIMIT, CONNECTION_WAIT_TIME, DB_HOST, DB_PORT, DB_USERNAME, DB_DATABASE, "
+    ".env updated: added DB_DRIVER, APP_KEY, CONNECTION_LIMIT, CONNECTION_WAIT_TIME, SSL_MODE, SSL_PATH, DB_HOST, DB_PORT, DB_USERNAME, DB_DATABASE, "
     + "DB_READ_HOST, DB_READ_PORT, DB_READ_USERNAME, DB_READ_PASSWORD, DB_READ_DATABASE (DB_HOST, DB_USERNAME, DB_DATABASE filled from DATABASE_URL)"
   );
   expect(infos).toContain(".env: kept DB_PASSWORD, already set");
@@ -718,7 +741,7 @@ test("lakes database --config adds the variables .env does not set, filled from 
   const template = new DatabaseConfigTemplate();
   const values = template.envValues("host", "postgres://app%20user:p%40ss$HOME%23w@db.example:6543/shop");
   expect(values).toEqual([
-    ["DB_DRIVER", "pgsql"], ["APP_KEY", ""], ["CONNECTION_LIMIT", "10"], ["CONNECTION_WAIT_TIME", "infinite"],
+    ["DB_DRIVER", "pgsql"], ["APP_KEY", ""], ["CONNECTION_LIMIT", "10"], ["CONNECTION_WAIT_TIME", "infinite"], ["SSL_MODE", "false"], ["SSL_PATH", ""],
     ["DB_HOST", "db.example"], ["DB_PORT", "6543"], ["DB_USERNAME", "app user"], ["DB_PASSWORD", "p@ss$HOME#w"], ["DB_DATABASE", "shop"],
     ["DB_READ_HOST", ""], ["DB_READ_PORT", "5432"], ["DB_READ_USERNAME", ""], ["DB_READ_PASSWORD", ""], ["DB_READ_DATABASE", ""],
   ]);
@@ -730,7 +753,7 @@ test("lakes database --config adds the variables .env does not set, filled from 
 
   const content = await readFile(envFile, "utf8");
   expect(content).toStartWith("DATABASE_URL=postgres://x\nDB_DRIVER=pgsql\nexport DB_PASSWORD=mine\n");
-  expect(content).toContain("\n\nAPP_KEY=\nCONNECTION_LIMIT=10\nCONNECTION_WAIT_TIME=infinite\nDB_HOST=db.example\nDB_PORT=6543\nDB_USERNAME=`app user`\n");
+  expect(content).toContain("\n\nAPP_KEY=\nCONNECTION_LIMIT=10\nCONNECTION_WAIT_TIME=infinite\nSSL_MODE=false\nSSL_PATH=\nDB_HOST=db.example\nDB_PORT=6543\nDB_USERNAME=`app user`\n");
 
   // Bun reads every value back as it was given
   expect(await bunReads(dir, ["DB_HOST", "DB_PORT", "DB_USERNAME", "DB_PASSWORD", "DB_DATABASE", "DB_READ_HOST", "DB_READ_PORT"])).toEqual({
@@ -757,11 +780,11 @@ test("values with $, #, quotes and spaces are written so that Bun reads them bac
 test("with --url, .env gets DATABASE_URL (when it is not set) and an empty DATABASE_READ_URL", () => {
   const template = new DatabaseConfigTemplate();
   expect(template.envValues("url", "postgres://x")).toEqual([
-    ["DB_DRIVER", "pgsql"], ["APP_KEY", ""], ["CONNECTION_LIMIT", "10"], ["CONNECTION_WAIT_TIME", "infinite"],
+    ["DB_DRIVER", "pgsql"], ["APP_KEY", ""], ["CONNECTION_LIMIT", "10"], ["CONNECTION_WAIT_TIME", "infinite"], ["SSL_MODE", "false"], ["SSL_PATH", ""],
     ["DATABASE_URL", "postgres://x"], ["DATABASE_READ_URL", ""],
   ]);
-  expect(template.envValues("host", "")[4]).toEqual(["DB_HOST", ""]);
-  expect(template.envValues("host", "not a url")[7]).toEqual(["DB_PASSWORD", ""]);
+  expect(template.envValues("host", "")[6]).toEqual(["DB_HOST", ""]);
+  expect(template.envValues("host", "not a url")[9]).toEqual(["DB_PASSWORD", ""]);
 });
 
 test("lakes database -c / --config --url --force reach createDatabaseConfig; without -c it exits with code 1", async () => {
