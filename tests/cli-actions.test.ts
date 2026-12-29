@@ -77,6 +77,30 @@ test("a table name that is not a plain identifier is refused before any file is 
   expect(wrote).toBe(false);
 });
 
+test("table -c names follow the naming strategy: a camelCase key and class, a snake_case plural SQL table", async () => {
+  const { naming } = await import("../src/database/lakes/hydrator/lakes-naming");
+  for (const name of ["OrderItem", "orderItem", "order_item", "ORDER_ITEM", "Order_Item"]) {
+    expect(naming.toTableKey(name)).toBe("orderItem");
+  }
+  expect(naming.toTableKey("User")).toBe("user");
+  expect(naming.toTableKey("USERS")).toBe("users");
+  expect(naming.toTableName("orderItem")).toBe("order_items");
+  expect(naming.toTableName("user")).toBe("users");
+  expect(naming.toFileName("orderItem")).toBe("order-item");
+  expect(naming.toFileName("userLoginEvent")).toBe("user-login-event");
+  expect(naming.toFileName("user")).toBe("user");
+
+  const files: any = Object.create(LakesFilesService.prototype);
+  files.toolService = { capitalizeFirstLetter: (text: string) => text.charAt(0).toUpperCase() + text.slice(1), migrationTimestamp: () => "2026_12_29_100000" };
+  expect(files.tableNamesFactory("order_item")).toEqual({ name: "orderItem", class: "OrderItem", migration: "2026_12_29_100000" });
+
+  // the same table, whichever way its name is typed
+  files.databaseTables = async () => [{ name: "orderItem", class: "OrderItem", migration: "2026_12_29_100000" }];
+  for (const name of ["OrderItem", "order_item", "orderItem"]) {
+    expect((await files.getDatabaseTable(name))?.name).toBe("orderItem");
+  }
+});
+
 test("lakes table -a reaches alterTableFiles", async () => {
   const calls: string[] = [];
   const facade = { alterTableFiles: async (name: string) => { calls.push(name); } };

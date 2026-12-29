@@ -5,9 +5,10 @@ import { lakesTablePath } from "../tools/files-location";
 import { Injectable } from "../../../../container";
 import { LakesError } from "../tools/lakes-error";
 import { lakesLogger } from "../tools/lakes-logger";
+import { naming } from "../hydrator/lakes-naming";
 
 
-/** Writes and deletes the model file of a table (src/database/lakes/tables/<name>.ts): its interface and its model class. */
+/** Writes and deletes the model file of a table (src/database/lakes/tables/<name>.ts, kebab-case: order-item.ts): its interface and its model class. */
 @Injectable()
 export class TableTemplate {
 
@@ -16,6 +17,8 @@ export class TableTemplate {
 
   const tableName = table.name;
   const tableClass:string = table.class;
+  // the SQL table: snake_case and plural (orderItem -> order_items)
+  const sqlTable = naming.toTableName(tableName);
 
 
   const content = `
@@ -37,7 +40,7 @@ export interface ${tableClass} {
 @Injectable()
 export class ${tableClass}Table extends BaseModel<${tableClass}>{
 
-  protected override tableName = '${tableName}s';
+  protected override tableName = '${sqlTable}';
   // column to encrypt
   protected override encryptedColumns: ColumnNames<${tableClass}>[] = [];
   // column to hide
@@ -47,7 +50,7 @@ export class ${tableClass}Table extends BaseModel<${tableClass}>{
           
   constructor()
   {
-    super('${tableName}s');
+    super('${sqlTable}');
   }
     
     
@@ -56,7 +59,7 @@ export class ${tableClass}Table extends BaseModel<${tableClass}>{
 
     
 
-    const tablePath: string = `${lakesTablePath}/${tableName}.ts`;
+    const tablePath: string = `${lakesTablePath}/${naming.toFileName(tableName)}.ts`;
 
     try {
       await Bun.write(tablePath, content);
@@ -75,7 +78,7 @@ export class ${tableClass}Table extends BaseModel<${tableClass}>{
   async  deleteFile(table: TableSchema)
   {
 
-    const tablePath: string = `${lakesTablePath}/${table.name}.ts`;
+    const tablePath: string = `${lakesTablePath}/${naming.toFileName(table.name)}.ts`;
 
     const file = Bun.file(tablePath);
 

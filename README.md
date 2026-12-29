@@ -247,7 +247,7 @@ flowchart LR
 
 ## Tables and migrations
 
-`bun run lakes table -c User` writes the model and its interface in `src/database/lakes/tables/user.ts` (table `users`) and a migration. Add your columns to both:
+`bun run lakes table -c User` writes the model and its interface in `src/database/lakes/tables/user.ts` (table `users`) and a migration. Names follow the naming strategy: the table's key is camelCase, its files kebab-case and its SQL table snake_case and plural, so `table -c OrderItem` (or `orderItem`, `order_item`) writes `tables/order-item.ts` with `OrderItemTable` for the table `order_items`, and the migration `<timestamp>_create_order-item.ts`. Add your columns to both:
 
 ```typescript
 // src/database/lakes/tables/user.ts
@@ -287,7 +287,7 @@ public async up(): Promise<User | null> {
 }
 ```
 
-A foreign key names its table as `table -c` made it (`product` → `REFERENCES products`). Generated migrations import your `DatabaseSchema` from `src/database/lakes/interfaces/schema.ts` and pass it to `createTable<DatabaseSchema>()` / `alterTable<DatabaseSchema>()`, so a table that is not in it is a TypeScript error, as a column that is not in the table's interface is:
+A foreign key names its table by its key, as `table -c` made it (`product` → `REFERENCES products`, `orderItem` → `REFERENCES order_items`). Generated migrations import your `DatabaseSchema` from `src/database/lakes/interfaces/schema.ts` and pass it to `createTable<DatabaseSchema>()` / `alterTable<DatabaseSchema>()`, so a table that is not in it is a TypeScript error, as a column that is not in the table's interface is:
 
 ```typescript
 import type { DatabaseSchema } from "../interfaces/schema";
@@ -327,7 +327,7 @@ public async down(): Promise<User | null> {
 
 `bun run lakes database -i` reads the tables of the database (its `public` schema, on the write database) and, for each table `database.json` doesn't have yet, writes what `table -c` writes, with the columns filled in: the model and its interface in `tables/`, and a `create` migration that builds the table as it is. `-t users,orders` (`--tables`) imports only the tables named.
 
-- Names follow `table -c`: table `users` becomes `user` / `UserTable`, `order_items` becomes `order_item` / `OrderItemTable`. A table whose name doesn't end in `s` (`person`) keeps it (`tableName = 'person'`).
+- Names follow the naming strategy, as `table -c` writes them: table `users` becomes `user` / `UserTable`, `order_items` becomes `orderItem` / `OrderItemTable` (file `tables/order-item.ts`, foreign keys `table: 'orderItem'`), columns become camelCase (`user_id` → `userId`). A table whose name doesn't end in `s` (`person`) keeps it (`tableName = 'person'`); a name that isn't snake_case (`OrderItems`, `order__items`) is left out.
 - The interface has the types pg gives back (`bigint` and `numeric` as `string`, an enum as the union of its labels, nullable columns as `?: T | null`). The model sets `primaryKey` when the key isn't `id`, and `timestamps = false` when the table has no `updated_at`.
 - The migrations are ordered so that a table comes after the tables its foreign keys reference, so `migrate -u` also builds the database from nothing. What `createTable()` can't write goes into the same migration as SQL (`DB.rawQuery()`): enum types (created before the table, dropped after it), check and multi-column unique constraints, indexes other than plain ones, foreign keys to a table whose name doesn't end in `s`, and in a cycle of foreign keys the key back to the first table (added by the later table's migration). Generated columns also go in as SQL, `STORED` and nullable as they were, so they work before PostgreSQL 18 too.
 - Identity columns (`GENERATED ... AS IDENTITY`) come back as `SERIAL` / `BIGSERIAL`: `DataType` has no identity type. Generated columns are added after the others, so they end up last in a rebuilt table.

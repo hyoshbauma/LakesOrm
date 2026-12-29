@@ -6,6 +6,7 @@ import { Injectable } from "../../../../container";
 import { ToolLakesService } from "../tools/tools.service";
 import { LakesError } from "../tools/lakes-error";
 import { lakesLogger } from "../tools/lakes-logger";
+import { naming } from "../hydrator/lakes-naming";
 
 
 /**
@@ -19,7 +20,7 @@ export class MigrationTemplate {
   constructor(protected toolServices : ToolLakesService){}
 
   /**
-   * `table -c`: writes `<timestamp>_create_<name>.ts`, a migration whose up() creates the table (id and
+   * `table -c`: writes `<timestamp>_create_<name>.ts` (the name in kebab-case: order-item), a migration whose up() creates the table (id and
    * timestamps to start with) and whose down() drops it. Returns the file name.
    */
   async createFile(table: TableSchema) : Promise<string> {
@@ -33,18 +34,18 @@ export class MigrationTemplate {
 
   const timestamp: string = table.migration; 
 
-  const fileNanme =  timestamp +'_'+'create_'+ name;
+  const fileNanme =  timestamp +'_'+'create_'+ naming.toFileName(name);
 
 
   const content = `
 
 import { AbstractMigration } from "lakesorm";
-import { ${laketableClass}, type ${tableClass} } from "../tables/${tableName}";
+import { ${laketableClass}, type ${tableClass} } from "../tables/${naming.toFileName(tableName)}";
 import type { DatabaseSchema } from "../interfaces/schema";
 
 export class Migration implements AbstractMigration<${tableClass}> {
 
-  protected name: string  = '${name}s';
+  protected name: string  = '${naming.toTableName(name)}';
 
   protected timestamp : number = ${timestamp.replaceAll('_','')};
   
@@ -85,24 +86,24 @@ export class Migration implements AbstractMigration<${tableClass}> {
   /**
    * `lakes table -a <name>`: a migration that changes a table made with `table -c`, with alterTable().
    * `timestamp` is the alteration's own (later than the table's); the migration is named
-   * alter_<table>s_<timestamp> so that each one is tracked on its own.
+   * alter_<SQL table>_<timestamp> (alter_order_items_...) so that each one is tracked on its own.
    */
   async createAlterFile(table: TableSchema, timestamp: string) : Promise<string> {
 
     const tableClass: string = table.class;
     const laketableClass: string = `${tableClass}Table`;
     const digits: string = timestamp.replaceAll('_', '');
-    const fileName: string = `${timestamp}_alter_${table.name}`;
+    const fileName: string = `${timestamp}_alter_${naming.toFileName(table.name)}`;
 
     const content = `
 
 import { AbstractMigration } from "lakesorm";
-import { ${laketableClass}, type ${tableClass} } from "../tables/${table.name}";
+import { ${laketableClass}, type ${tableClass} } from "../tables/${naming.toFileName(table.name)}";
 import type { DatabaseSchema } from "../interfaces/schema";
 
 export class Migration implements AbstractMigration<${tableClass}> {
 
-  protected name: string  = 'alter_${table.name}s_${digits}';
+  protected name: string  = 'alter_${naming.toTableName(table.name)}_${digits}';
 
   protected timestamp : number = ${digits};
 
@@ -148,13 +149,13 @@ export class Migration implements AbstractMigration<${tableClass}> {
   {
     await this.deleteAlterFiles(table);
 
-    await this.deleteMigrationFile(`${table.migration}_create_${table.name}`, `table ${table.class} Migration file`);
+    await this.deleteMigrationFile(`${table.migration}_create_${naming.toFileName(table.name)}`, `table ${table.class} Migration file`);
   }
 
   /** Deletes the alter migrations `table -a` made for the table; returns their file names. */
   async deleteAlterFiles(table: TableSchema): Promise<string[]>
   {
-    const names = (table.alterations ?? []).map((timestamp) => `${timestamp}_alter_${table.name}`);
+    const names = (table.alterations ?? []).map((timestamp) => `${timestamp}_alter_${naming.toFileName(table.name)}`);
     for (const name of names) {
       await this.deleteMigrationFile(name, `table ${table.class} alter Migration file ${name}.ts`);
     }

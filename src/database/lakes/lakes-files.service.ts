@@ -10,6 +10,7 @@ import { ImportTemplate } from "./templates/import.template";
 import type { DbSchema, ImportOptions, ImportPlan } from "./interfaces/introspection";
 import { lakesTablePath } from "./tools/files-location";
 import { lakesLogger } from "./tools/lakes-logger";
+import { naming } from "./hydrator/lakes-naming";
 
 // database.json: the tables made with the CLI, their migration times and alter migrations
 const structure = databaseDataPath + '/database.json';
@@ -33,7 +34,8 @@ export class LakesFilesService
     // the names of a new table: the SQL name, the class name and a migration time
     private tableNamesFactory(name :string) : TableSchema{
         
-        const tableName = name.toLowerCase();
+        // camelCase key (orderItem), its class (OrderItem); the SQL table is naming.toTableName(key): order_items
+        const tableName = naming.toTableKey(name);
         const tableClass:string = this.toolService.capitalizeFirstLetter(tableName);
     
         const timestamp: string = this.toolService.migrationTimestamp();
@@ -111,7 +113,7 @@ export class LakesFilesService
             let table : TableSchema | undefined = tables[index];
 
             // import the table class files
-            importBuilder = importBuilder + `\nimport type { ${table?.class} } from "../tables/${table?.name }";`;
+            importBuilder = importBuilder + `\nimport type { ${table?.class} } from "../tables/${naming.toFileName(table?.name ?? '')}";`;
 
             // add the table class in the interface
             tableStringBuilder = tableStringBuilder + '\n'+ '  '+ table?.name+ ' : ' + table?.class + ';';
@@ -152,24 +154,24 @@ export type ColumnType<T, K extends keyof T> = T[K];
         return tables;
     }
 
-    // the table of database.json with this name (any case), or null
+    // the table of database.json with this name (OrderItem, orderItem and order_item are the same table), or null
     private async getDatabaseTable(tableName : string): Promise<TableSchema | null>
     {
         const tables: TableSchema[] = await this.databaseTables();
 
         // the caller reports a missing table
-        return tables.find(table => table.name === tableName.toLowerCase()) ?? null;
+        return tables.find(table => table.name === naming.toTableKey(tableName)) ?? null;
     }
 
 
-    // whether database.json already lists a table with this name (any case)
+    // whether database.json already lists a table with this name (OrderItem, orderItem and order_item are the same table)
     private ifTableExist(tableName : string, database : DatabaseJson ): boolean
     {
 
         let tables = database.tables;
 
         // the caller reports a table already created
-        return tables.some(table => table.name === tableName.toLowerCase());
+        return tables.some(table => table.name === naming.toTableKey(tableName));
     }
 
 
@@ -203,7 +205,7 @@ export type ColumnType<T, K extends keyof T> = T[K];
 
         database.tables = database.tables.filter((element) => {
             // Return true to keep the element, false to discard it
-            return element.name != tableName.toLowerCase()
+            return element.name != naming.toTableKey(tableName)
             });
 
         // adjust the count
@@ -294,7 +296,7 @@ export type ColumnType<T, K extends keyof T> = T[K];
         const fileExists = new Set<string>();
         for (const table of schema.tables) {
             const key = ImportTemplate.tableKey(table.name);
-            if (key && await Bun.file(`${lakesTablePath}/${key}.ts`).exists()) fileExists.add(key);
+            if (key && await Bun.file(`${lakesTablePath}/${naming.toFileName(key)}.ts`).exists()) fileExists.add(key);
         }
 
         const plan = this.importTemplate.plan(schema, database.tables, { ...options, used, fileExists });
