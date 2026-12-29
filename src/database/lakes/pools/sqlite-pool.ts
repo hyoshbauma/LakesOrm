@@ -71,6 +71,81 @@ export function sqliteValue(value: unknown): unknown {
   return JSON.stringify(value);
 }
 
+/**
+ * A value read from SQLite as PostgreSQL's driver gives it, by the type the column was declared with
+ * (SQLite keeps PostgreSQL's type names): BOOLEAN 1/0 as true/false, DATE as a Date at local midnight,
+ * TIMESTAMP... and DATETIME as a Date (text without a time zone is UTC, as SQLite writes it), JSON and
+ * JSONB parsed. A value that doesn't read as its type (text in a BOOLEAN column, a date that isn't one,
+ * JSON that isn't valid) and a column with no declared type (an expression: COUNT(*), MAX(...)) stay as
+ * SQLite gives them. Unlike pg, BIGINT and NUMERIC come back as numbers.
+ */
+export function fromSqlite(value: unknown, declaredType: string | null | undefined): unknown {
+  if (value === null || value === undefined || !declaredType) return value;
+  const type = declaredType.trim().toUpperCase();
+
+  if (type.includes('BOOL')) {
+    return value === 1 || value === 0 ? value === 1 : value;
+  }
+  if (typeof value !== 'string') return value;
+
+  if (type === 'DATE') {
+    // PostgreSQL's DATE: midnight, local time; a Date sent by the application is stored with its time
+    const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+    if (day) return new Date(Number(day[1]), Number(day[2]) - 1, Number(day[3]));
+    const moment = /^\d{4}-\d{2}-\d{2}[T ]/.test(value) ? new Date(value) : undefined;
+    return moment && !Number.isNaN(moment.getTime()) ? new Date(moment.getFullYear(), moment.getMonth(), moment.getDate()) : value;
+  }
+  if (type.startsWith('TIMESTAMP') || type.startsWith('DATETIME')) {
+    // 2026-12-29T10:00:00.000Z (LakesORM), 2026-12-29 10:00:00 (SQLite's CURRENT_TIMESTAMP, UTC)
+    // a date alone is midnight UTC; a time zone only counts after the time (2026-12-29 has none)
+    const text = /^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T00:00:00` : value.replace(' ', 'T');
+    const zoned = /T\d{2}:\d{2}(:\d{2}(\.\d+)?)?([zZ]|[+-]\d{2}(:?\d{2})?)$/.test(text) ? text : `${text}Z`;
+    const date = new Date(zoned);
+    return Number.isNaN(date.getTime()) ? value : date;
+  }
+  if (type === 'JSON' || type === 'JSONB') {
+    try {
+      return JSON.parse(value);
+    } catch {
+      return value;
+    }
+  }
+  return value;
+}
+
+// the rows of `statement` (`sql` on `db`), each value read by the type of its column (fromSqlite()). A name
+// given twice (the id of two joined tables) holds the last column's value, so it takes the last column's type.
+function typedRows(db: Database, sql: string, statement: { columnNames: string[]; declaredTypes: (string | null)[] }, rows: Record<string, unknown>[]): Record<string, unknown>[] {
+  if (rows.length === 0) return rows;
+  const names = columnNames(db, sql, statement);
+  if (!names) return rows;
+
+  const types = new Map<string, string>();
+  statement.declaredTypes.forEach((type, index) => {
+    const name = names[index]!;
+    if (type) types.set(name, type); else types.delete(name);
+  });
+  if (types.size === 0) return rows;
+
+  for (const row of rows) {
+    for (const [name, type] of types) row[name] = fromSqlite(row[name], type);
+  }
+  return rows;
+}
+
+// the names of the statement's columns, in order. When a name is given twice, Bun's columnNames keeps it once
+// and reorders the others, so they no longer line up with declaredTypes: the names are then read from the
+// query in a subquery, where SQLite names the second id id:1 (prepared, never run). Undefined when that fails.
+function columnNames(db: Database, sql: string, statement: { columnNames: string[]; declaredTypes: unknown[] }): string[] | undefined {
+  if (statement.columnNames.length === statement.declaredTypes.length) return statement.columnNames;
+  try {
+    const query = sql.trim().replace(/;\s*$/, '');
+    return db.query(`SELECT * FROM (${query})`).columnNames.map((name) => name.replace(/:\d+$/, ''));
+  } catch {
+    return undefined;
+  }
+}
+
 // a read that sees only committed data (on its own connection to a file) and never waits for a transaction
 const isRead = (sql: string) => /^\s*SELECT\b/i.test(sql);
 
@@ -313,7 +388,8 @@ function runOn(db: Database, sql: string, params: unknown[]): LakesResult {
   const values = params.map(sqliteValue) as never[];
   // a statement with columns gives rows (SELECT, ... RETURNING); any other gives how many rows it changed
   if (statement.columnNames.length > 0) {
-    const rows = statement.all(...values) as Record<string, unknown>[];
+    // declaredTypes is known once the statement ran
+    const rows = typedRows(db, text, statement, statement.all(...values) as Record<string, unknown>[]);
     return { rows, rowCount: rows.length };
   }
   const { changes } = statement.run(...values);

@@ -97,7 +97,9 @@ test("a table made as a generated migration makes it: numbered ids, dates writte
 
   expect(created.id).toBe(1);
   expect(second.id).toBe(2);
-  expect(created.createdAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+  // written by the database as ISO 8601 UTC, read back as a Date
+  expect(created.createdAt as unknown).toBeInstanceOf(Date);
+  expect(Math.abs(Date.now() - (created.createdAt as unknown as Date).getTime())).toBeLessThan(60_000);
 });
 
 test("count(), update() through a builder, and ILIKE run on SQLite", async () => {
@@ -110,7 +112,7 @@ test("count(), update() through a builder, and ILIKE run on SQLite", async () =>
   const updated = await users().where("email", "bob@b.c").update({ role: "admin" });
   expect(updated).toHaveLength(1);
   expect(updated[0]).toMatchObject({ email: "bob@b.c", role: "admin" });
-  expect(updated[0]!.updatedAt).toMatch(/Z$/);
+  expect(updated[0]!.updatedAt as unknown).toBeInstanceOf(Date);
 
   // SQLite's LIKE ignores case, as ILIKE does
   const found = await users().selectQuery().where("email", "ILIKE", "ann%").get();
