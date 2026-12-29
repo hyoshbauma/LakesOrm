@@ -72,11 +72,14 @@ export class ImportTemplate {
   constructor(protected toolServices: ToolLakesService) {}
 
   /**
-   * database.json's key of a table, in camelCase as table -c makes it: users -> user, order_items -> orderItem,
-   * person -> person (the model keeps the real SQL name); null when the name can't be one.
+   * database.json's key of a table, in camelCase and singular as table -c makes it: users -> user,
+   * order_items -> orderItem, categories -> category, statuses -> status, person -> person (the model keeps
+   * the real SQL name); null when the name can't be one.
    */
   static tableKey(table: string): string | null {
-    const singular = table.endsWith('s') ? table.slice(0, -1) : table;
+    // only the last word is plural: order_items -> order_item
+    const at = table.lastIndexOf('_') + 1;
+    const singular = table.slice(0, at) + naming.singular(table.slice(at));
     // snake_case: words of lowercase letters and digits joined by single _ (not order__item, item_)
     if (!/^[a-z][a-z0-9]*(_[a-z0-9]+)*$/.test(singular)) return null;
     const key = naming.toCamel(singular);

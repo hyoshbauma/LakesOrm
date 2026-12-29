@@ -108,3 +108,12 @@ test("a foreign key's column is snake_case and quoted, like the column it belong
     .build();
   expect(sql(built.sql)).toContain('"order_id" INT REFERENCES orders ("order_id")');
 });
+
+test("a foreign key's table follows the naming strategy: snake_case, and an s only where it goes", () => {
+  const built = new CreateTableBuilder<{ categoryId: number; orderItemId: number }>("products")
+    .addColumn("categoryId", "INT", { foreignKey: { table: "category" as never, column: "id" } as never })
+    .addColumn("orderItemId", "INT", { foreignKey: { table: "orderItem" as never, column: "id" } as never })
+    .build();
+  expect(sql(built.sql)).toContain('"category_id" INT REFERENCES categories ("id")');
+  expect(sql(built.sql)).toContain('"order_item_id" INT REFERENCES order_items ("id")');
+});

@@ -6,6 +6,7 @@ import type { ColumnNames, ColumnType, CompatibleColumnNames, JoinedTables, Null
 import { QueryBuilder } from "./query-builder";
 import type { UpdateValues } from "../types/type-db";
 import { LakesError } from "../tools/lakes-error";
+import { naming } from "../hydrator/lakes-naming";
 import { hiddenOf } from "../hydrator/hidden-columns";
 
 /** The operators a join condition can use. */
@@ -106,9 +107,9 @@ export class JoinableQueryBuilder<T extends object, S extends object = DatabaseS
   // Internals
   // ---------------------------------------------------------------------------
 
-  // a schema key names the table without its s: 'user' -> users
+  // a schema key names the table in the singular: 'user' -> users, 'orderItem' -> order_items, 'category' -> categories
   private joinSchemaKey(kind: string, table: string, leftColumn: string, rightColumn: string): this {
-    const joined = `${this.hydrator.sqlName(table, 'table')}s`;
+    const joined = naming.toTableName(this.hydrator.sqlName(table, 'table'));
     // no model here: the hidden columns of the table's model classes made so far
     this.joinedHidden.set(joined, hiddenOf(joined).map((column) => this.hydrator.camelToSnakeCase(column)));
     this.addJoin(kind, joined, `${this.tableName}.${this.hydrator.sqlName(leftColumn)} = ${joined}.${this.hydrator.sqlName(rightColumn)}`);
