@@ -10,14 +10,21 @@ import { lakesLogger } from '../tools/lakes-logger';
 import { ConfigurationError, LakesError, toLakesOrmError } from "../tools/lakes-error";
 import type { PoolClient, QueryResult } from 'pg';
 
+/**
+ * The migration runner (`lakes migrate`): loads the project's migration files, runs the pending ones
+ * (or rolls back the last ones) each in its own transaction, and records them in schema_migrations.
+ * A lock row keeps two runs from migrating at once.
+ */
 @Injectable()
 export class MigrationCtl {
   // the project's migration folder (relative to the working directory): where `lakes table -c` writes them
   private migrationsPath = `${lakesTableMigrationPath}/migration`;
+  // the table that records the migrations run (and, with _lock, the lock row)
   private tableName: string;
   // where the migrations' queries run: not a constructor parameter, so the container does not inject one
   private readonly connection = new LakesPool();
 
+  /** The runner records its migrations in schema_migrations. */
   constructor() {
     this.tableName = 'schema_migrations';
   }
@@ -26,6 +33,7 @@ export class MigrationCtl {
   async initialize(): Promise<void> {
 
 
+    // the record of the migrations run: one row each, with the checksum of its source
     await this.connection.sendQuery(`
       CREATE TABLE IF NOT EXISTS ${this.tableName} (
         id SERIAL PRIMARY KEY,
@@ -48,6 +56,7 @@ export class MigrationCtl {
     `);
 
 
+    // the single lock row, made once
     await this.connection.sendQuery(`
       INSERT INTO ${this.tableName}_lock (id) VALUES (1)
       ON CONFLICT DO NOTHING
@@ -127,6 +136,7 @@ export class MigrationCtl {
     return migrations.sort((a, b) => a.timestamp - b.timestamp);
   }
 
+  // the leading digits of a file name, for a migration with no timestamp of its own; 0 when there are none
   private extractTimestamp(filename: string): number {
     const match = filename.match(/^(\d+)/);
     return match ? parseInt(match[1]?? "1 ", 10) : 0;
@@ -194,6 +204,7 @@ export class MigrationCtl {
         throw new LakesError(`could not acquire the migration lock: another migration may be running. A lock left by a crashed run expires after 10 minutes (table ${this.tableName}_lock)`);
       }
 
+      // the files not recorded yet, oldest first; `steps` keeps only that many
       const migrations = await this.loadMigrations();
       const executed = await this.getExecutedMigrations();
       const executedNames = new Set(executed.map((m) => m.name));
@@ -207,6 +218,7 @@ export class MigrationCtl {
         try {
           await client.query('BEGIN');
 
+          // what up() is given: queries on the migration's client, and a log line prefixed with its name
           const ctx: MigrationContext = {
             query: (sql, params) => this.connection.sendQuery(sql, params, client) as Promise<QueryResult>,
             log: (msg) => lakesLogger().info(`  [${migration.name}] ${msg}`),

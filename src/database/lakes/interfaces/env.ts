@@ -1,4 +1,4 @@
-/** What LakesEnv.addMissing() did to .env. */
+/** What EnvTemplate.addMissing() did to .env. */
 export interface EnvVariablesWritten {
   /** The file. */
   path: string;
@@ -10,7 +10,7 @@ export interface EnvVariablesWritten {
   kept: string[];
 }
 
-/** What LakesEnv.remove() took out of .env. */
+/** What EnvTemplate.remove() took out of .env. */
 export interface EnvVariablesRemoved {
   /** The file. */
   path: string;

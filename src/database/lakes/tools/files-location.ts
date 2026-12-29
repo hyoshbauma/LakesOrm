@@ -1,16 +1,26 @@
+// files-location.ts
+//
+// Where the CLI and the migration runner read and write in the project, relative to its folder (process.cwd()).
 
+// the project's database folder
 export const databasePath = './src/database';
 
+// the folder of database.json, the ORM's record of the tables it made
 export const databaseDataPath = databasePath +'/data';
 
+// the folder of the generated code: tables, migrations, interfaces, ctl.ts, database-config.ts
 export const lakesPath = databasePath + '/lakes';
 
+// the generated interfaces, schema.ts among them
 export const lakesInterfacesPath = `${lakesPath}/interfaces`;
 
+// the generated models, one per table
 export const lakesTablePath = `${lakesPath}/tables`;
 
+// the folder that holds the migration folder
 export const lakesTableMigrationPath = `${lakesPath}`;
 
+// the generated DatabaseSchema interface, which names every table
 export const schemaPath = lakesInterfacesPath +'/schema.ts'
 
 // the project's environment file, where `lakes key -g` writes APP_KEY

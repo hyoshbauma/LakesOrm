@@ -31,7 +31,7 @@ const builders: [string, () => any, unknown][] = [
   ["DeleteQueryBuilder", () => new DeleteQueryBuilder<User>("users").where("id", "=", 1), 1],
   ["CreateTableBuilder", () => new CreateTableBuilder<User>("users").addColumn("id", "SERIAL", { primaryKey: true }), { id: 1, first_name: "Ann" }],
   ["AlterTableBuilder", () => new AlterTableBuilder<User>("users").addColumn("role", "TEXT"), { id: 1, first_name: "Ann" }],
-  ["DeleteTableBuilder", () => new DeleteTableBuilder<User>("users"), { id: 1, first_name: "Ann" }],
+  ["DeleteTableBuilder", () => new DeleteTableBuilder("users"), { id: 1, first_name: "Ann" }],
 ];
 
 for (const [name, make, expected] of builders) {
@@ -85,7 +85,7 @@ test("the relationship builder runs with execute() or get()", async () => {
 });
 
 test("DeleteTableBuilder has a build() like every other builder", () => {
-  expect(new DeleteTableBuilder<User>("users").build()).toEqual({ sql: "DROP TABLE IF EXISTS users CASCADE", params: [] });
+  expect(new DeleteTableBuilder("users").build()).toEqual({ sql: "DROP TABLE IF EXISTS users CASCADE", params: [] });
 });
 
 test("a multi-row insert keeps the columns that only later rows set", () => {

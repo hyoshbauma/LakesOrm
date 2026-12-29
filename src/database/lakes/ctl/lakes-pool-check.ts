@@ -1,4 +1,4 @@
-// lakes-check.ts
+// lakes-pool-check.ts
 //
 // `bun run lakes database --check`: goes through the settings the project gives LakesORM (database-config.ts
 // or DATABASE_URL, DB_DRIVER, CONNECTION_LIMIT, CONNECTION_WAIT_TIME, SSL_MODE, SSL_PATH, APP_KEY) and connects once to every
@@ -42,6 +42,10 @@ export const probeDatabase: ProbeDatabase = async (url, waitSeconds) => {
   }
 };
 
+/**
+ * `lakes database -k`: checks the settings LakesORM reads and connects once to every database,
+ * printing one ✅ SUCCESS / ⚠️ WARN / ❌ FAIL line per item.
+ */
 @Injectable()
 export class LakesPoolCheckCtl {
   /** How long a connection test waits for a database, in seconds. */
@@ -50,6 +54,7 @@ export class LakesPoolCheckCtl {
   /** The connection test: a real connection by default; tests replace it. */
   probe: ProbeDatabase = probeDatabase;
 
+  // the lines of the report being made
   private results: CheckResult[] = [];
   // how long each connection test waits: CONNECTION_WAIT_TIME, at most WAIT_SECONDS
   private waitSeconds = LakesPoolCheckCtl.WAIT_SECONDS;
@@ -62,6 +67,7 @@ export class LakesPoolCheckCtl {
     this.results = [];
     lakesLogger().info('Checking the database settings and connections\n');
 
+    // database-config.ts: a file that can't be loaded ends the check, since every other setting may come from it
     let config;
     try {
       config = LakesPool.databaseConfig();
@@ -78,6 +84,7 @@ export class LakesPoolCheckCtl {
       this.add('success', databaseConfigPath, 'not there: DATABASE_URL of .env is the database (bun run lakes database -c writes one)');
     }
 
+    // the pool settings; each one fails on its own line, and the check goes on
     const driver = this.checkDriver();
     const size = this.attempt('CONNECTION_LIMIT', () => `${LakesPool.size()} connections per pool`, LakesPool.size);
     this.waitSeconds = LakesPoolCheckCtl.WAIT_SECONDS;
@@ -103,6 +110,7 @@ export class LakesPoolCheckCtl {
       ? `on: reads within ${LakesPool.stickySeconds()} s of a write go to the write database`
       : 'off');
 
+    // then one connection to each database
     if (config) await this.checkConfiguredDatabases(size);
     else await this.checkDatabaseUrl(size);
 
@@ -111,6 +119,7 @@ export class LakesPoolCheckCtl {
 
   // ---- settings ----
 
+  // DB_DRIVER: set, and pgsql; returns it ('' when not set)
   private checkDriver(): string {
     const driver = LakesPool.driver();
     if (!driver) this.add('fail', 'DB_DRIVER', this.text(LakesPool.MISSING_DRIVER));
@@ -119,6 +128,7 @@ export class LakesPoolCheckCtl {
     return driver;
   }
 
+  // APP_KEY: not set is only a warning; a set key must be 32 bytes
   private checkAppKey(): void {
     const appKey = LakesPool.appKey();
     if (!appKey) {
@@ -133,6 +143,7 @@ export class LakesPoolCheckCtl {
 
   // ---- databases ----
 
+  // no database-config.ts: DATABASE_URL is the one database to connect to
   private async checkDatabaseUrl(size: number | undefined): Promise<void> {
     // without database-config.ts, LakesPool's shared pool is the one of DATABASE_URL
     const url = process.env.DATABASE_URL;
@@ -144,6 +155,8 @@ export class LakesPoolCheckCtl {
     await this.connect('DATABASE_URL', url, 'write', size);
   }
 
+  // every write database (the first takes the writes, the next ones are standbys), then every replica;
+  // an entry set in part is a failure for a write and a warning for a replica, which is only left out
   private async checkConfiguredDatabases(size: number | undefined): Promise<void> {
     const writes = LakesPool.databaseEntries('writes');
     const replicas = LakesPool.databaseEntries('replicas');
@@ -202,6 +215,8 @@ export class LakesPoolCheckCtl {
     else seen.set(target, name);
   }
 
+  // connects once with `probe`, then checks the database fits its role: a write must accept writes, a replica
+  // should not, and the server should allow CONNECTION_LIMIT connections
   private async connect(name: string, url: string, role: 'write' | 'standby' | 'replica', size: number | undefined): Promise<void> {
     const item = `${name} (${describeDatabase(url)})`;
     let probe: DatabaseProbe;
@@ -234,6 +249,7 @@ export class LakesPoolCheckCtl {
 
   // ---- report ----
 
+  // a success line made by `describe`, or a failure line with the error it throws; returns `value()`, undefined on a failure
   private attempt<T>(item: string, describe: () => string, value?: () => T): T | undefined {
     try {
       this.add('success', item, describe());
@@ -244,6 +260,7 @@ export class LakesPoolCheckCtl {
     }
   }
 
+  // records a line and prints it at its level: info, warn or error
   private add(status: CheckStatus, item: string, message: string): void {
     this.results.push({ status, item, message });
     const line = `${CHECK_MARKS[status]}  ${item}: ${message}`;
@@ -252,11 +269,13 @@ export class LakesPoolCheckCtl {
     else lakesLogger().error(line);
   }
 
+  // an error's message without the LakesORM: prefix, which the report line doesn't need
   private text(error: unknown): string {
     const message = error instanceof Error ? error.message : String(error);
     return message.replace(/^(LakesORM: )+/, '');
   }
 
+  // prints the totals; throws a ConfigurationError when anything failed, else returns the lines
   private finish(): CheckResult[] {
     const count = (status: CheckStatus) => this.results.filter((result) => result.status === status).length;
     const failed = count('fail');
@@ -269,6 +288,7 @@ export class LakesPoolCheckCtl {
   }
 }
 
+// the mark of each status in the totals line
 const CHECK_EMOJI: Record<CheckStatus, string> = { success: '✅', warn: '⚠️', fail: '❌' };
 // padded to the length of SUCCESS, so the items line up
 const CHECK_MARKS: Record<CheckStatus, string> = { success: '✅ SUCCESS', warn: '⚠️ WARN ', fail: '❌ FAIL ' };

@@ -1,6 +1,6 @@
-// lakes-key.ts
+// database-key.ts
 //
-// LakesKey: makes the APP_KEY of encrypted columns and ids and writes it in the project's .env
+// DatabaseKeyCtl: makes the APP_KEY of encrypted columns and ids and writes it in the project's .env
 // (`bun run lakes key -g`). LakesCrypto (lakes-crypto.ts) is what uses the key.
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -58,6 +58,7 @@ export class DatabaseKeyCtl {
       throw new LakesError(`LakesORM: could not read ${path}: ${error.message}`, { cause: error });
     });
 
+    // no .env yet: a new one holding only the key
     const key = `APP_KEY="${this.generate()}"`;
     if (current === null) {
       // a new .env holds a secret: only its owner can read it

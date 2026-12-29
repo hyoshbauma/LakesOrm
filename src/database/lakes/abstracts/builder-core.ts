@@ -1,4 +1,6 @@
 // builder-core.ts
+// BuilderCore, the base class of every query and schema builder, and ColumnRef / column(), a column
+// used as a write value.
 import { LakesPool } from "../tools/lakes-pool";
 import type { LakesHydrator } from "../hydrator/lakes-hydrator";
 import type { LakesOrm } from "../interfaces/driver";
@@ -9,6 +11,7 @@ import type { LakesOrm } from "../interfaces/driver";
  * The name is typed, so only a column of the query can be given, never raw SQL.
  */
 export class ColumnRef<C extends string = string> {
+  // `name`: the column, bare or table-prefixed; qualified and checked when the SQL is written
   constructor(readonly name: C) {}
 }
 
@@ -47,16 +50,19 @@ export abstract class BuilderCore {
 
   /** The driver and where queries run (tests replace it with a fake). */
   protected get lakesOrm(): LakesOrm { return this.connection.lakesOrm; }
+  // tests set a fake driver ({ driver, db: { query } }) to capture the SQL
   protected set lakesOrm(lakesOrm: LakesOrm) { this.connection.lakesOrm = lakesOrm; }
 
   /** DB_DRIVER from .env when the builder was made. */
   get driver(): string { return this.connection.driver; }
 
+  /** Whether updates set updated_at = NOW() (the model's `timestamps`; on by default). */
   withTimestamps(on: boolean): this {
     this.touchesUpdatedAt = on;
     return this;
   }
 
+  /** The model's encrypted id columns: encrypted in writes and conditions, decrypted in rows. */
   withEncryptedIds(columns: string[]): this {
     this.encryptedIds = columns.map((column) => this.hydrator.camelToSnakeCase(column));
     return this;

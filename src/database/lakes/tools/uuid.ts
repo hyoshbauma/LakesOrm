@@ -27,6 +27,7 @@ let counter = 0;
  *   uuidv7()   // '019b4a8f-2c1e-7a3b-9f04-5d6e7a8b9c0d'
  */
 export function uuidv7(): string {
+  // bytes 0-1 of `random` seed the counter, bytes 2-9 fill the random part
   const now = Date.now();
   const random = new Uint8Array(10);
   getRandomValues(random);
@@ -55,12 +56,14 @@ export function uuidv7(): string {
   bytes.set(random.subarray(2), 8);           // 64 random bits...
   bytes[8] = (bytes[8]! & 0x3f) | 0x80;       // ...of which the first 2 are the RFC variant (10)
 
+  // 8-4-4-4-12 hex digits
   const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-/** The creation time written in a UUIDv7: `uuidv7Date(id)` gives a Date. */
+/** The creation time written in a UUIDv7: `uuidv7Date(id)` gives a Date. A text that is not a UUIDv7 throws a LakesError. */
 export function uuidv7Date(id: string): Date {
+  // 32 hex digits, and the version digit (the 13th) is 7
   const hex = id.replace(/-/g, "");
   if (!/^[0-9a-f]{32}$/i.test(hex) || hex[12] !== "7") {
     throw new LakesError(`LakesORM: ${id} is not a UUIDv7`);

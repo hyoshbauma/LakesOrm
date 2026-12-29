@@ -1,4 +1,4 @@
-// naming.ts
+// lakes-naming.ts
 
 /** How names change between TypeScript (camelCase) and SQL (snake_case). */
 export class LakesNamingStrategy {

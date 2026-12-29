@@ -4,8 +4,15 @@ import { describeFailure } from './lakes/tools/lakes-error';
 import { lakesLogger } from './lakes/tools/lakes-logger';
 
 
+/**
+ * The `lakes` CLI of a project: parses the command line and runs the command on `lakesCtl`. A project
+ * calls it from its src/database/lakes/ctl.ts. Any failure is printed and exits with code 1.
+ *
+ *   lakesOrmCtl(new LakesServiceProvider().getLakesCtlOf());
+ */
 export function lakesOrmCtl (lakesCtl : LakesCtlService){
 
+// the commands of the CLI
 const program = new Command();
 
 program
@@ -15,6 +22,7 @@ program
 
 
 program
+  // table -c / -a / -d: the model, interface and migrations of a table
   .command('table')
   .description('Create, alter or delete table files')
   .option('-c, --create <name>', 'Create Table Files (TableClass & Migration)')
@@ -44,6 +52,7 @@ program
   });
 
 program
+  // migrate -i / -s / -u / -d: the migration system
   .command('migrate')
   .description('Run pending migrations')
   .option('-i, --init', 'Initialize migration system')
@@ -53,6 +62,7 @@ program
   .action(async (options, command: Command) => {
     if (!options.init && !options.status && !options.up && !options.down) command.help({ error: true });
 
+    // several flags run in this order: init, status, up, down
     if(options.init) await lakesCtl.migrationInit() ;
 
     if(options.status) await lakesCtl.migrationStatus();
@@ -65,6 +75,7 @@ program
 
 
 program
+  // key -g / -s: APP_KEY, the key of encrypted columns and ids
   .command('key')
   .description('Generate the APP_KEY of encrypted columns and ids')
   .option('-g, --generate', 'Generate an APP_KEY and write it in .env')
@@ -80,6 +91,7 @@ program
 
 
 program
+  // database -c / -i / -k: write database-config.ts, import an existing database, or check the connections
   .command('database')
   .description('Configure the databases: write src/database/lakes/database-config.ts (write databases and read replicas), import a database, or check the connections')
   .option('-c, --config', 'Write database-config.ts; each database given by host, port, username, password, database')
@@ -112,6 +124,7 @@ program
   });
 
 
+// run the command line
 program.parseAsync().catch((error) => {
   lakesLogger().error(describeFailure(error));
   // exit now: after a failure the pool can still hold idle clients, which keep the process alive

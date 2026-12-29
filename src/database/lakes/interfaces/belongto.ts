@@ -14,6 +14,7 @@ export interface belongsTo<Source extends object = any, Target extends object = 
   foreignKey: string;    // The actual database foreign key column name
   isInverse?: boolean;    // True if this relationship is the "many" side of a 1:N link
   targetModel : Object;    // The name/class of the related model
+  /** The column of the declaring table the foreign key points at; 'id' when not set. */
   tableKey? : string
   name?: string           // the key the related rows are attached under; the related table's name when not set
   sourceModel?: Object    // the model that declared the relation (set by hasMany / hasOne / belongsTo)
@@ -32,9 +33,11 @@ export type RelationOf<T extends object> = Relation<T, any> | Relation<any, T>;
 
 // the model on the other side of a relation: it loads its own rows
 export interface RelatedQueryModel {
+  /** The related model's table (SQL name). */
   tableName: string;
   /** The related model's hidden columns. */
   hidden?: string[];
+  /** A SELECT on the related table: what loads its rows. */
   selectQuery(): {
     usePrimary(): unknown;
     makeVisible?(...columns: string[]): unknown;

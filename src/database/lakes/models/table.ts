@@ -2,7 +2,6 @@
 import { BaseModel } from "./model";
 import { RawQueryBuilder } from "../builder/query-raw";
 import { TransactionRunner } from "../builder/transaction-runner";
-import type { ColumnNames } from "../types/type-db";
 import { LakesPool } from "../tools/lakes-pool";
 import type { TableOptions } from '../interfaces/model';
 
@@ -12,6 +11,7 @@ import type { TableOptions } from '../interfaces/model';
  * insertUsing(), paginate()..., typed by T, the interface of a row.
  */
 export class Table<T extends object = Record<string, any>> extends BaseModel<T> {
+  /** The table `name` (its SQL name), with the settings of `options`; timestamps are off unless asked for. */
   constructor(name: string, options: TableOptions<T> = {}) {
     super(name, false);
     if (options.primaryKey) this.primaryKey = options.primaryKey;
@@ -33,6 +33,7 @@ export class Table<T extends object = Record<string, any>> extends BaseModel<T> 
  * DB.rawQuery(sql, params) runs SQL written by hand.
  */
 export const DB = {
+  /** The table `name`, queried like a model; T is the interface of a row. */
   table<T extends object = Record<string, any>>(name: string, options?: TableOptions<T>): Table<T> {
     return new Table<T>(name, options);
   },

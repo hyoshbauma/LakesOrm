@@ -2,7 +2,7 @@ import type { ColumnRef } from "../abstracts/builder-core";
 import type { DatabaseSchema } from "../interfaces/schema";
 
 
-// Create the generic helper type
+// The row type of a table of the project's DatabaseSchema: Table<'user'>
 export type Table<K extends keyof DatabaseSchema> = DatabaseSchema[K];
 
 /**
@@ -32,6 +32,7 @@ export type QualifiedType<T, K extends string> = T[Unqualified<K> & keyof T];
 // This allows selecting columns from joined tables
 export type JoinedTables<T, U> = T & U;
 
+// A when X and Y are exactly the same type, else B: tells a readonly key from a writable one
 type IfEquals<X, Y, A, B = never> = (<G>() => G extends X ? 1 : 2) extends (<G>() => G extends Y ? 1 : 2) ? A : B;
 
 /** The columns of T that are not readonly. */
@@ -76,6 +77,7 @@ export type AliasedRow<T, Q> = Q extends { readonly __aliases?: infer A }
 /** T without its readonly columns (the id, usually): what update() may change. */
 export type Writable<T> = Pick<T, WritableKeys<T>>;
 
+/** T with every column nullable: the joined side of a LEFT or RIGHT JOIN. */
 export type Nullable<T> = { [K in keyof T]: T[K] | null };
 
 // the columns of T whose type matches V, optional or not: a join never matches on null,
@@ -88,18 +90,24 @@ export type CompatibleColumnNames<T, V> = {
     : never;
 }[ColumnNames<T>];
 
+/** The SQL functions a column default can call. */
 export type defaultFn = 'uuidv7()' | 'gen_random_uuid()'| 'NOW()' | 'CURRENT_DATE' ;
 
 // Comparison operators for WHERE clauses
 export type ValueOperator = '=' | '!=' | '>' | '<' | '>=' | '<=' | 'LIKE'| 'IN' | 'NOT IN' | '->>' | '@>' | '->';
+/** The operators that take no value. */
 export type NullOperator = 'IS NULL' | 'IS NOT NULL';
+/** Every operator a WHERE condition takes. */
 export type Operator = ValueOperator | NullOperator;
+/** A value a JSON column holds, or that a JSON condition compares with. */
 export type JSONValue = string | number | boolean | null | object;
+/** A column type addColumn() takes; sqlType('mood') gives any other (an enum, an array...). */
 export type DataType = 'UUID'| 'SERIAL' | 'INT' | 'VARCHAR(255)'| `VARCHAR(${number})` | 'TEXT' | 'DATE' | 'BOOLEAN' | 'TIMESTAMP'| 'TIMESTAMP WITH TIME ZONE' | 'JSON' | 'JSONB'
   | 'SMALLINT' | 'BIGINT' | 'SMALLSERIAL' | 'BIGSERIAL' | 'REAL' | 'DOUBLE PRECISION'
   | 'NUMERIC' | `NUMERIC(${number})` | `NUMERIC(${number}, ${number})`
   | 'VARCHAR' | 'CHAR' | `CHAR(${number})`
   | 'TIME' | 'TIME WITH TIME ZONE' | 'INTERVAL' | 'BYTEA' | 'MONEY' | 'INET' | 'CIDR' | 'MACADDR' | 'XML' | 'TSVECTOR';
+/** What a foreign key does ON DELETE / ON UPDATE. */
 export type foreignKeyAction = 'NO ACTION' | 'RESTRICT' | 'CASCADE' | 'SET NULL' | 'SET DEFAULT';
 
 

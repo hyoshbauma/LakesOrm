@@ -12,9 +12,14 @@ import type { ImportOptions } from "../interfaces/introspection";
 import { LakesPoolCheckCtl } from "./lakes-pool-check";
 import type { CheckResult } from "../interfaces/check";
 
+/**
+ * What the CLI (src/database/ctl.ts) calls: one method per command (table, migrate, key, database),
+ * each printing its result through lakesLogger().
+ */
 @Injectable()
 export class LakesCtlService 
 {
+    /** The container injects the migration runner and the files service; the others default to new instances (tests pass fakes). */
     constructor( 
         protected migrationCtl : MigrationCtl,
         protected lakesFilesService:  LakesFilesService,
@@ -27,7 +32,7 @@ export class LakesCtlService
 
     /**
      * `lakes database --check`: checks database-config.ts (or DATABASE_URL), DB_DRIVER, CONNECTION_LIMIT,
-     * CONNECTION_WAIT_TIME and APP_KEY, connects once to every write database and replica, and prints one
+     * CONNECTION_WAIT_TIME, SSL_MODE, SSL_PATH and APP_KEY, connects once to every write database and replica, and prints one
      * line for each; a ConfigurationError at the end when something fails.
      */
     async checkDatabases(): Promise<CheckResult[]> {
@@ -72,6 +77,7 @@ export class LakesCtlService
         if (!options.config) return;
 
         const replicas = !options.removeReplicas;
+        // --remove-replicas on a file that is there: edit it in place, keeping the rest
         if (!replicas && !options.force) {
             const edited = await this.databaseConfigTemplate.removeReplicas();
             if (edited.found) {
@@ -88,6 +94,7 @@ export class LakesCtlService
         lakesLogger().info(`${written.path} ${written.replaced ? 'replaced' : 'created'}: `
             + (replicas ? 'writes go to its writes, SELECT queries to its replicas' : 'no replicas, every query goes to its write database'));
 
+        // the variables the new file reads, added to .env when not set
         const values = this.databaseConfigTemplate.envValues(style, undefined, { replicas });
         const env = await this.envTemplate.addMissing(values);
         if (env.added.length > 0) {
@@ -150,6 +157,7 @@ export class LakesCtlService
         }
     }
 
+    /** `lakes migrate -i`: creates the migrations table, when it is not there yet. */
     async migrationInit(){
         await this.withMigrations(async () => {
             await this.migrationCtl.initialize();
@@ -157,6 +165,7 @@ export class LakesCtlService
         });
     }
 
+    /** `lakes migrate -s`: prints the migrations already run and the pending ones. */
     async migrationStatus()
     {
         await this.withMigrations(async () => {
@@ -172,6 +181,7 @@ export class LakesCtlService
         });
     }
 
+    /** `lakes migrate -u`: runs the pending migrations (`steps`: only that many) and prints each result. */
     async migrationUp(options: { steps?: number } = {}){
         await this.withMigrations(async () => {
             await this.migrationCtl.initialize();
@@ -185,6 +195,7 @@ export class LakesCtlService
         });
     }
 
+    /** `lakes migrate -d`: rolls back the last migrations run (`steps` of them) and prints each result. */
     async migrationDown(options: { steps?: number } = {}){
         await this.withMigrations(async () => {
             await this.migrationCtl.initialize();
@@ -210,6 +221,7 @@ export class LakesCtlService
         }
     }
 
+    /** `lakes table -c`: the model, interface and create migration of a new table. */
     async createTableFiles(tableName :string)
     {
         // create the table files
@@ -217,21 +229,24 @@ export class LakesCtlService
 
     }
 
+    /** `lakes table -a`: a new migration that changes the table. */
     async alterTableFiles(tableName :string)
     {
         // a migration that changes the table with alterTable()
         await this.lakesFilesService.alterTableFiles(tableName);
     }
 
+    /** `lakes table -d -a`: deletes the alter migrations of the table. */
     async deleteAlterFiles(tableName :string)
     {
         // table -d -a: the alter migrations of the table, not its model nor its create migration
         await this.lakesFilesService.deleteAlterFiles(tableName);
     }
 
+    /** `lakes table -d`: deletes the files of the table (model, interface, migrations). */
     async deleteTableFiles(tableName :string)
     {
-        // create the table files
+        // delete the table files
         await this.lakesFilesService.deleteTableFiles(tableName);
 
     }

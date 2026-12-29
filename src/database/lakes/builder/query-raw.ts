@@ -1,4 +1,5 @@
 // query-raw.ts
+// RawQueryBuilder: what DB.rawQuery() runs.
 import { LakesPool } from "../tools/lakes-pool";
 
 /** Runs SQL written by hand, on the same connection pool as the other builders. */

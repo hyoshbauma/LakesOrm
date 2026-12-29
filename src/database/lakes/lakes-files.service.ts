@@ -1,4 +1,4 @@
-//
+// lakes-files.service.ts: the files of the tables (models, migrations, database.json, schema.ts) the CLI writes and deletes
 import { Injectable } from "../../../container";
 import { TableTemplate } from "./templates/table.template";
 import { ToolLakesService } from "./tools/tools.service";
@@ -11,9 +11,14 @@ import type { DbSchema, ImportOptions, ImportPlan } from "./interfaces/introspec
 import { lakesTablePath } from "./tools/files-location";
 import { lakesLogger } from "./tools/lakes-logger";
 
+// database.json: the tables made with the CLI, their migration times and alter migrations
 const structure = databaseDataPath + '/database.json';
 
 
+/**
+ * What `lakes table` and `lakes database -i` do to the project's files: writes and deletes the model and
+ * migrations of a table, keeps database.json in step, and rewrites schema.ts (the DatabaseSchema interface).
+ */
 @Injectable()
 export class LakesFilesService 
 {
@@ -25,7 +30,7 @@ export class LakesFilesService
         private importTemplate: ImportTemplate) {}
 
     
-    // set the name
+    // the names of a new table: the SQL name, the class name and a migration time
     private tableNamesFactory(name :string) : TableSchema{
         
         const tableName = name.toLowerCase();
@@ -38,10 +43,7 @@ export class LakesFilesService
         return tableNames;
     }
 
-    /**
-     * 
-     * get the JSON file 
-     */
+    /** database.json, made (empty) when it is not there yet. */
     private async getDbJsonSchema ()
     {
 
@@ -72,7 +74,7 @@ export class LakesFilesService
         }
     }
 
-    /***/
+    // rewrites schema.ts from the tables of database.json
     private async generatreSchemaFile()
     {
 
@@ -84,9 +86,10 @@ export class LakesFilesService
     }
 
 
+    // saves database.json, then rewrites schema.ts to match
     private async updateDbSchema (db: DatabaseJson)
     {
-        // Writes the data object into 'data.json' formatted with 2 spaces of indentation
+        // database.json, indented with 2 spaces
         await Bun.write(structure, JSON.stringify(db, null, 2));
 
         // regenerate the schema
@@ -94,6 +97,7 @@ export class LakesFilesService
     }
 
 
+    // the content of schema.ts: an import of each model and the DatabaseSchema interface that lists them
     private databaseInterface(tables : TableSchema[]): string
     {
         // import the files
@@ -104,7 +108,6 @@ export class LakesFilesService
 
         // looping in the tables
         for (let index = 0; index < tables.length; index++) {
-            //
             let table : TableSchema | undefined = tables[index];
 
             // import the table class files
@@ -136,9 +139,7 @@ export type ColumnType<T, K extends keyof T> = T[K];
 
     }
 
-    /*
-    *
-    **/
+    /** The tables listed in database.json. */
     protected async databaseTables(): Promise<TableSchema[]>
     {
 
@@ -151,6 +152,7 @@ export type ColumnType<T, K extends keyof T> = T[K];
         return tables;
     }
 
+    // the table of database.json with this name (any case), or null
     private async getDatabaseTable(tableName : string): Promise<TableSchema | null>
     {
         const tables: TableSchema[] = await this.databaseTables();
@@ -160,6 +162,7 @@ export type ColumnType<T, K extends keyof T> = T[K];
     }
 
 
+    // whether database.json already lists a table with this name (any case)
     private ifTableExist(tableName : string, database : DatabaseJson ): boolean
     {
 
@@ -170,6 +173,7 @@ export type ColumnType<T, K extends keyof T> = T[K];
     }
 
 
+    // adds a table to database.json; an error when one with that name is there
     private async addTableJson(tableSchema: TableSchema  )
     {
 
@@ -189,6 +193,7 @@ export type ColumnType<T, K extends keyof T> = T[K];
         await this.updateDbSchema(database);
     }
 
+    // removes a table from database.json
     private async deleteTableJson(tableName : string )
     {
 
@@ -209,7 +214,10 @@ export type ColumnType<T, K extends keyof T> = T[K];
     }
 
 
-    /****/
+    /**
+     * `lakes table -c <name>`: the model, the interface and the create migration of a new table, and the
+     * table added to database.json. The name must start with a letter, then letters, digits or _.
+     */
     public async createTableFiles(tableName : string): Promise<void>
     {
         
@@ -333,6 +341,10 @@ export type ColumnType<T, K extends keyof T> = T[K];
     }
 
 
+    /**
+     * `lakes table -d <name>`: deletes the model and the migrations of the table and removes it from
+     * database.json. Files only: roll the migration back first to drop the table itself.
+     */
     public async deleteTableFiles(tableName : string): Promise<string | void>
     {
         // factory of the table name

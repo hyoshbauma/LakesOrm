@@ -18,6 +18,7 @@ export interface DatabaseHostConfig {
 
 /** A database given by its connection string: `postgres://user:password@host:5432/database`. */
 export interface DatabaseUrlConfig {
+  /** The connection string; special characters of the user name and password percent-encoded. */
   url: string | undefined;
 }
 
@@ -59,7 +60,8 @@ export interface DatabaseConfig {
    * The primary databases: inserts, updates, deletes, schema changes, migrations, DB.rawQuery() and
    * transactions run on the first one; when it can't be reached, the next queries go to the next one
    * (failover). A database whose host, username and database (or url) are all not set is left out;
-   * with none left (or the list empty, or left out): DATABASE_URL.
+   * with none left (or the list empty, or left out), every query is a ConfigurationError: DATABASE_URL
+   * is not used in its place.
    */
   writes?: DatabaseConnectionConfig[];
   /**

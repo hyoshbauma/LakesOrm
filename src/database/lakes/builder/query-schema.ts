@@ -1,3 +1,6 @@
+// query-schema.ts
+// The schema builders migrations use: CreateTableBuilder (CREATE TABLE), AlterTableBuilder (ALTER TABLE)
+// and DeleteTableBuilder (DROP TABLE), and sqlType() for a column type DataType does not list.
 import type { BuiltQuery, ColumnType, IndexDefinition } from "../interfaces/structure";
 import type { AnySchema, ColumnNames, DataType, defaultFn, foreignKeyAction } from "../types/type-db";
 import { BuilderCore } from "../abstracts/builder-core";
@@ -15,7 +18,7 @@ export function sqlType(type: string): DataType {
   return type as DataType;
 }
 
-// Create builder with type-safe column values
+// CREATE TABLE, with typed column names (T) and indexes
 // S: the project's DatabaseSchema (src/database/lakes/interfaces/schema.ts), which foreignKey.table is checked against
 export class CreateTableBuilder<T extends object, S extends object = AnySchema> extends BuilderCore {
   protected tableName: string;
@@ -24,12 +27,16 @@ export class CreateTableBuilder<T extends object, S extends object = AnySchema> 
   // the columns of addPrimaryKeys()
   protected primaryKeys: ColumnNames<T>[] = [];
 
+  // the table name as written: userTable passes its pluralized tableName
   constructor(table: string,) {
     super();
     this.tableName = this.hydrator.camelToSnakeCase(table);
   }
 
-  /** Adds a column to the table with fluent constraint configurations */
+  /**
+   * Adds a column: its name, its type, and its constraints (nullable unless `nullable: false`, primary key,
+   * unique, a default value or function, a foreign key to a table of S).
+   */
   public addColumn(
     name: ColumnNames<T>, 
     type: DataType, 
@@ -96,7 +103,7 @@ export class CreateTableBuilder<T extends object, S extends object = AnySchema> 
     return this;
   }
 
-  /** Adds an index on column of the table */
+  /** Adds an index on columns of the table: CREATE INDEX IF NOT EXISTS, after the table. */
   addIndex(indexName: string, columns: ColumnNames<T>[]): this {
     this.indexes.push({ name: indexName, columns });
     return this;
@@ -147,6 +154,7 @@ export class CreateTableBuilder<T extends object, S extends object = AnySchema> 
     return `PRIMARY KEY (${names.map(name => `"${name}"`).join(', ')})`;
   }
 
+  /** The CREATE TABLE statement, then its CREATE INDEX statements. Throws a LakesError without any column. */
   build(): BuiltQuery {
     if (this.columns.length === 0) {
       throw new LakesError(`Cannot generate CREATE TABLE for '${this.tableName}' without columns.`);
@@ -203,15 +211,17 @@ export class CreateTableBuilder<T extends object, S extends object = AnySchema> 
 }
 
 
-// delete table query builder
-export class DeleteTableBuilder<T extends object, S extends object = AnySchema> extends BuilderCore {
+// DROP TABLE IF EXISTS ... CASCADE: what a migration's down() runs
+export class DeleteTableBuilder extends BuilderCore {
   protected tableName: string;
 
+  // the table name is checked for SQL
   constructor(table: string) {
     super();
     this.tableName = this.hydrator.sqlName(table, 'table');
   }
 
+  /** The DROP TABLE statement; it never takes parameters. */
   build(): BuiltQuery {
     return {
       sql: `DROP TABLE IF EXISTS ${this.tableName} CASCADE`,
@@ -225,18 +235,23 @@ export class DeleteTableBuilder<T extends object, S extends object = AnySchema> 
   }
 }
 
+/**
+ * ALTER TABLE: the columns added with addColumn() / addGeneratedColumn(), the ones dropColumn() removes,
+ * a key of addPrimaryKeys(), and indexes, in one statement. S is checked as in CreateTableBuilder.
+ */
 export class AlterTableBuilder<T extends object, S extends object = AnySchema> extends CreateTableBuilder<T, S> {
   protected override tableName: string;
   protected override columns: ColumnType[] = [];
   private columnsDrop: string[] = [];
   protected override indexes: IndexDefinition<T>[] = [];
 
+  // the table name as written (the model's tableName)
   constructor(table: string,) {
     super(table);
     this.tableName = this.hydrator.camelToSnakeCase(table);
   }
 
-  /** drops a column to the table with fluent constraint configurations */
+  /** Drops a column of the table (DROP COLUMN, in the same ALTER TABLE). */
   public dropColumn(
     name: string
   ): this {
@@ -244,7 +259,10 @@ export class AlterTableBuilder<T extends object, S extends object = AnySchema> e
     return this;
   }
 
-  /** build the sql query */
+  /**
+   * The ALTER TABLE statement (ADD COLUMN ..., DROP COLUMN ...), then its CREATE INDEX statements;
+   * only the indexes when nothing is added or dropped.
+   */
   public override build(): BuiltQuery {
 
     // the key may name columns the table already has

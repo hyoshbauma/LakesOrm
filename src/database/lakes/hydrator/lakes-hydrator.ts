@@ -5,8 +5,10 @@ import { LakesError } from '../tools/lakes-error';
 import { randomUUID } from 'crypto';
 import type { TableSettings } from '../interfaces/encryption';
 
+// the settings types, for the builders that import them from here
 export type { EncryptedColumns, TableSettings } from '../interfaces/encryption';
 
+// a hydrator made without a table: nothing encrypted, nothing hidden
 const NO_SETTINGS: TableSettings = { values: [], ids: [] };
 
 /**
@@ -94,6 +96,7 @@ export class LakesHydrator {
   // a name, or table.name, or * / table.*
   private static readonly IDENTIFIER = /^(?:[A-Za-z_][A-Za-z0-9_]*\.)?(?:[A-Za-z_][A-Za-z0-9_]*|\*)$/;
 
+  // the operators where() and joins accept
   private static readonly OPERATORS = new Set(['=', '!=', '<>', '>', '<', '>=', '<=', 'LIKE', 'ILIKE', '@>', 'IS NULL', 'IS NOT NULL']);
 
   // operators where() used to accept that never made valid SQL there

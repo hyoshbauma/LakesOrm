@@ -1,4 +1,6 @@
-// joins.ts
+// query-joins.ts
+// JoinableQueryBuilder: a SELECT with INNER / LEFT / RIGHT / CROSS JOINs, typed with the columns of
+// every joined table, and update() / delete() written through the joins.
 import type { DatabaseSchema } from "../interfaces/schema";
 import type { ColumnNames, ColumnType, CompatibleColumnNames, JoinedTables, Nullable, QualifiedColumn, QualifiedType } from "../types/type-db";
 import { QueryBuilder } from "./query-builder";
@@ -11,6 +13,7 @@ export type JoinOperator = '=' | '!=' | '<' | '>' | '<=' | '>=';
 
 /** A model to join: an instance, or its class. Matched on selectQuery() so its row type R is inferred. */
 type JoinableModel<R extends object> = { selectQuery(): QueryBuilder<R> };
+/** What join() takes: a model instance, or a model class (made with `new`). */
 export type JoinTarget<R extends object> = JoinableModel<R> | (new () => JoinableModel<R>);
 
 /** A column of R, bare or table-prefixed, whose type matches V: what the other side of `ON` may be. */
@@ -24,9 +27,13 @@ export type JoinColumn<R, V> = CompatibleColumnNames<R, V> | `${string}.${Compat
 export type JoinUpdate<O, J> = UpdateValues<O, J>;
 
 
-// Extended query builder with join support
+/**
+ * A QueryBuilder that can join other tables. T is the row type so far (every joined table's columns,
+ * as `table.column` too), S the schema whose keys innerJoin()/leftJoin() take, O the row type of the
+ * table itself, which update() writes.
+ */
 export class JoinableQueryBuilder<T extends object, S extends object = DatabaseSchema, O extends object = T>
-  extends QueryBuilder<T, S, O> {
+  extends QueryBuilder<T, O> {
 
   // the joins as parts, so update() can turn them into FROM + WHERE
   private joinParts: { kind: string; table: string; on?: string }[] = [];
@@ -80,8 +87,10 @@ export class JoinableQueryBuilder<T extends object, S extends object = DatabaseS
   // Joins by schema key (kept from earlier versions)
   // ---------------------------------------------------------------------------
 
-  // Inner join with type safety
-  // Returns a new builder that knows about both tables
+  /**
+   * INNER JOIN by schema key: innerJoin('user', 'userId', 'id') joins users ON orders.user_id = users.id.
+   * The key names the table without its s; the right column must have the left column's type.
+   */
   innerJoin<K extends keyof S, L extends ColumnNames<T>>(
     table: K,
     leftColumn: L,
@@ -107,6 +116,7 @@ export class JoinableQueryBuilder<T extends object, S extends object = DatabaseS
     return this;
   }
 
+  // a join on a model: `first` and `second` are qualified with their tables, the operator is checked
   private joinModel(kind: string, related: JoinTarget<any>, first: string, rest: string[]): this {
     // join(model, first, second) means join(model, first, '=', second)
     const [requested, second] = rest.length === 1 ? ['=', rest[0]!] : [rest[0]!, rest[1]!];
@@ -118,6 +128,7 @@ export class JoinableQueryBuilder<T extends object, S extends object = DatabaseS
     return this;
   }
 
+  // the SQL name of the joined model's table (a class is instantiated to read it)
   private joinedTable(related: JoinTarget<any>): string {
     const model = (typeof related === 'function' ? new related() : related) as unknown as { tableName: string; hidden?: string[] };
     const table = this.hydrator.sqlName(model.tableName, 'table');
@@ -128,6 +139,7 @@ export class JoinableQueryBuilder<T extends object, S extends object = DatabaseS
     return table;
   }
 
+  // keeps the join as SQL for the SELECT and as parts for writeJoins()
   private addJoin(kind: string, table: string, on?: string): void {
     this.joinParts.push({ kind, table, on });
     this.joins.push(on ? `${kind} ${table} ON ${on}` : `${kind} ${table}`);
