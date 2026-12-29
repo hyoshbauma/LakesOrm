@@ -37,7 +37,7 @@ export interface DatabaseConfig {
    * writes APP_KEY in .env). Not set: APP_KEY of .env; a project without encryption needs none.
    */
   appKey?: string | null;
-  /** How many connections each pool keeps open at most: a whole number, 1 or more. Not set: CONNECTION_LIMIT of .env, else 10. */
+  /** How many connections each pool keeps open at most: a whole number, 1 or more. Not set: CONNECTION_LIMIT of .env, else 15. */
   connectionLimit?: number | string;
   /**
    * How long a query waits for a connection, in seconds, or 'infinite' (pgsql). Not set:
@@ -78,7 +78,7 @@ export interface DatabaseConfig {
    * read needs it).
    */
   sticky?: boolean;
-  /** How long after a write the reads go to the write database, in seconds; 1 when left out. */
+  /** How long after a write the reads go to the write database, in seconds; 10 when left out. */
   stickySeconds?: number;
 }
 

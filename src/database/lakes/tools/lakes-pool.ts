@@ -42,7 +42,7 @@ export type PgPool = Pick<Pool, 'query' | 'connect' | 'end'> & Partial<Pick<Pool
  * of the open transaction. Made with a pg pool (LakesPool.open()), it is that pool.
  *
  * A pool decides everything about connections:
- * - Pool size: up to CONNECTION_LIMIT connections are open at once (10 by default); a query made
+ * - Pool size: up to CONNECTION_LIMIT connections are open at once (15 by default); a query made
  *   while they are all busy waits for one to be free.
  * - Wait time: how long a query waits for a connection before it fails, in seconds:
  *   CONNECTION_WAIT_TIME for pgsql ('infinite' by default), 10 seconds for mysql.
@@ -73,7 +73,7 @@ export class LakesPool {
   private static lastWrite = 0;
 
   /** How many connections a pool keeps open when CONNECTION_LIMIT is not set. */
-  static readonly DEFAULT_SIZE = 10;
+  static readonly DEFAULT_SIZE = 15;
 
   /** How long a query waits for a connection by default, per driver (DB_DRIVER), in seconds. */
   static readonly DEFAULT_WAIT_TIME: Readonly<Record<string, LakesPoolWaitTime>> = { pgsql: 'infinite', mysql: 10 };
@@ -252,7 +252,7 @@ export class LakesPool {
   }
 
   /** How long after a write the reads go to the write database, by default (stickySeconds of database-config.ts). */
-  static readonly STICKY_SECONDS = 1;
+  static readonly STICKY_SECONDS = 10;
 
   /** Whether a read that follows a write goes to the write database: `sticky` of the configuration, on when left out. */
   static stickyReads(): boolean {
@@ -424,7 +424,7 @@ export class LakesPool {
    * or the ones it gets when the first query opens it. No pool is opened, so it works with every
    * driver.
    *
-   *   LakesPool.settings();   // { connectionString, driver: 'pgsql', size: 10, waitTime: 'infinite', ... }
+   *   LakesPool.settings();   // { connectionString, driver: 'pgsql', size: 15, waitTime: 'infinite', ... }
    */
   static settings(): LakesPoolSettings {
     const { connectionString, driver } = LakesPool.environment();
@@ -438,7 +438,7 @@ export class LakesPool {
    * What the pool of DATABASE_URL is doing now. No pool is opened, so it works with every driver:
    * before the first query (or with a driver that has no pool open) every count is 0.
    *
-   *   LakesPool.stats();   // { size: 10, waitTime: 'infinite', open: 3, idle: 2, waiting: 0 }
+   *   LakesPool.stats();   // { size: 15, waitTime: 'infinite', open: 3, idle: 2, waiting: 0 }
    */
   static stats(): LakesPoolStats {
     const { connectionString, driver } = LakesPool.environment();

@@ -15,7 +15,7 @@ export class DatabaseConfigTemplate {
   static readonly SETTINGS: readonly [field: string, variable: string, value: string, comment: string][] = [
     ['driver', 'DB_DRIVER', 'pgsql', 'pgsql, the only driver supported'],
     ['appKey', 'APP_KEY', '', 'encrypted columns and ids: bun run lakes key -g writes it in .env'],
-    ['connectionLimit', 'CONNECTION_LIMIT', '10', 'connections each pool keeps open at most: 10 when not set'],
+    ['connectionLimit', 'CONNECTION_LIMIT', '15', 'connections each pool keeps open at most: 15 when not set'],
     ['connectionWaitTime', 'CONNECTION_WAIT_TIME', 'infinite', "seconds a query waits for a connection, or 'infinite' (when not set)"],
     ['sslMode', 'SSL_MODE', 'false', 'true: connections use SSL/TLS (certificate verified); false or not set: no SSL'],
     ['sslPath', 'SSL_PATH', '', 'the CA certificate (.pem or .crt file) to verify the server with; turns SSL on'],
@@ -46,7 +46,7 @@ export class DatabaseConfigTemplate {
 
   /**
    * The variables `lakes database --config` adds to .env (only those it does not set), with their values:
-   * DB_DRIVER=pgsql, an empty APP_KEY, CONNECTION_LIMIT=10, CONNECTION_WAIT_TIME=infinite, SSL_MODE=false, an empty SSL_PATH; the write
+   * DB_DRIVER=pgsql, an empty APP_KEY, CONNECTION_LIMIT=15, CONNECTION_WAIT_TIME=infinite, SSL_MODE=false, an empty SSL_PATH; the write
    * database filled from DATABASE_URL when it is set (its user name and password decoded); the replica
    * empty (port 5432). With every replica variable empty, all queries go to the write database.
    */
@@ -163,7 +163,7 @@ ${replicas}
   // within stickySeconds of a write to the write database, by itself. false: reads always go to the
   // replicas. .usePrimary() sends any single read to the write database.
   sticky: true,
-  stickySeconds: 1,
+  stickySeconds: 10,
 });
 `;
   }

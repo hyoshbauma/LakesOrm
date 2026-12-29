@@ -60,6 +60,33 @@ const NETWORK_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'ENOTFOUND', 'ETIME
 const CONNECTION_SQLSTATES = /^(08|28|3D|57P0[1-3])/;
 const NETWORK_MESSAGES = /Connection terminated|timeout exceeded when trying to connect|connect ECONNREFUSED/i;
 
+// the TLS errors of a connection made with SSL_MODE / SSL_PATH (node's tls codes), and pg's error for a server without SSL
+const TLS_UNTRUSTED_CODES = new Set([
+  'SELF_SIGNED_CERT_IN_CHAIN', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'UNABLE_TO_GET_ISSUER_CERT',
+  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'CERT_UNTRUSTED', 'CERT_SIGNATURE_FAILURE', 'CERT_REJECTED',
+]);
+const TLS_DATE_CODES = new Set(['CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID']);
+const TLS_HOST_CODES = new Set(['ERR_TLS_CERT_ALTNAME_INVALID', 'HOSTNAME_MISMATCH']);
+const NO_SSL_SERVER = /server does not support SSL connections/i;
+
+// what to do about a TLS failure; undefined for any other error
+function tlsReason(error: DriverError): string | undefined {
+  const code = error.code ?? '';
+  if (TLS_UNTRUSTED_CODES.has(code)) {
+    return `the server's SSL certificate could not be verified (${code}): set SSL_PATH to the CA certificate that signed it (.pem or .crt)`;
+  }
+  if (TLS_HOST_CODES.has(code)) {
+    return "the server's SSL certificate is not for this host name: connect with a host name the certificate names";
+  }
+  if (TLS_DATE_CODES.has(code)) {
+    return `the server's SSL certificate is not valid now (${code}): the server needs a new certificate`;
+  }
+  if (NO_SSL_SERVER.test(error.message ?? '')) {
+    return 'the server does not accept SSL connections: turn SSL on in PostgreSQL, or set SSL_MODE=false';
+  }
+  return undefined;
+}
+
 function isPostgresError(error: DriverError): boolean {
   return typeof error.code === 'string' && /^[0-9A-Z]{5}$/.test(error.code) && typeof error.severity === 'string';
 }
@@ -121,6 +148,12 @@ export function toLakesOrmError(error: unknown, context: { sql?: string; connect
   if (error instanceof LakesError || !(error instanceof Error)) return error;
   const driverError = error as unknown as DriverError;
 
+  const tls = tlsReason(driverError);
+  if (tls) {
+    return new ConnectionError(`could not connect to PostgreSQL at ${describeDatabase(context.connectionString)}: ${tls}`,
+      { cause: error, code: driverError.code });
+  }
+
   if (isConnectionError(driverError)) {
     const target = describeDatabase(context.connectionString);
     // pg's connectionTimeoutMillis: no connection came within CONNECTION_WAIT_TIME
@@ -134,6 +167,8 @@ export function toLakesOrmError(error: unknown, context: { sql?: string; connect
     const reason = driverError.code === '28P01' ? 'the user name or password is wrong'
       : driverError.code === '3D000' ? 'the database does not exist'
       : driverError.code === 'ECONNREFUSED' ? 'the connection was refused (no server listening on that host and port)'
+      // pg_hba.conf only accepts SSL connections from this host
+      : driverError.code === '28000' && /no encryption/i.test(driverError.message) ? `${driverError.message}: the server requires SSL, set SSL_MODE=true`
       // a host with several addresses (localhost: ::1 and 127.0.0.1) fails with an AggregateError without a message
       : driverError.message || (error instanceof AggregateError ? (error.errors[0] as Error | undefined)?.message : undefined) || driverError.code || 'unknown error';
     return new ConnectionError(

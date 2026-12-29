@@ -22,16 +22,16 @@ afterEach(() => {
 // the pg Pool inside a LakesPool, to check what it was given
 const pgOptions = (pool: LakesPool) => (pool as any).pool.options;
 
-test("pool size: CONNECTION_LIMIT from .env, 10 when it is not set", () => {
+test("pool size: CONNECTION_LIMIT from .env, 15 when it is not set", () => {
   delete process.env.CONNECTION_LIMIT;
-  expect(LakesPool.size()).toBe(10);
-  expect(LakesPool.DEFAULT_SIZE).toBe(10);
+  expect(LakesPool.size()).toBe(15);
+  expect(LakesPool.DEFAULT_SIZE).toBe(15);
 
   process.env.CONNECTION_LIMIT = "25";
   expect(LakesPool.size()).toBe(25);
 
   process.env.CONNECTION_LIMIT = " ";
-  expect(LakesPool.size()).toBe(10);
+  expect(LakesPool.size()).toBe(15);
 });
 
 test("a CONNECTION_LIMIT that is not a whole number of 1 or more is a ConfigurationError", () => {

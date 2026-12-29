@@ -60,13 +60,13 @@ Models use decorators, so your project's `tsconfig.json` needs:
 DATABASE_URL="postgres://postgres:secret@127.0.0.1:5432/my_app"   # required, unless database-config.ts sets writes
 DB_DRIVER=pgsql                                                   # required: pgsql is the only driver
 APP_KEY=                                                          # optional: only for encrypted columns or ids
-CONNECTION_LIMIT=10                                               # optional: connections per pool, 10 by default
+CONNECTION_LIMIT=15                                               # optional: connections per pool, 15 by default
 CONNECTION_WAIT_TIME=30                                           # optional: seconds, or infinite (the default)
 SSL_MODE=true                                                     # optional: true (SSL/TLS, certificate verified) or false; not set: no SSL
 SSL_PATH=./certs/ca.pem                                           # optional: CA certificate (.pem or .crt) to verify the server with
 ```
 
-`SSL_MODE=true` makes every pool connect over SSL/TLS and verify the server's certificate; `false` turns SSL off; any other value is a `ConfigurationError`. `SSL_PATH` is the CA certificate (a `.pem` or `.crt` file, in PEM or binary DER; a relative path is from the project's folder) the server's certificate is verified against: use it when the server's certificate isn't signed by a known authority (a cloud provider's CA bundle, a self-signed certificate). Setting it turns SSL on; with `SSL_MODE=false`, another extension, or a file that can't be read or holds no certificate, it is a `ConfigurationError`. An `sslmode=...` in the connection URL comes before both. A missing required variable is a `ConfigurationError` at the first query that needs it. Full reference: [.env.example](.env.example).
+`SSL_MODE` and `SSL_PATH` are explained in [SSL/TLS](#ssltls). A missing required variable is a `ConfigurationError` at the first query that needs it. Full reference: [.env.example](.env.example).
 
 ### The CLI
 
@@ -104,6 +104,75 @@ bun run lakes database -i -t users,orders   # ... only these tables
 bun run lakes database -k            # check the settings and connect to every database (see below)
 ```
 
+### SSL/TLS
+
+Two settings, in `.env` or in `database-config.ts` (`sslMode`, `sslPath`, which come first), decide how every pool connects. They apply to the write databases and the replicas alike, and to `lakes database -k`.
+
+| Setting | Values | Effect |
+|---|---|---|
+| `SSL_MODE` | `true`, `false` (any case) | `true`: connections use SSL/TLS, and the server's certificate must be signed by a known authority (the system's CAs) or by `SSL_PATH`. `false`: no SSL. Not set: no SSL, unless `SSL_PATH` is set. |
+| `SSL_PATH` | path to a `.pem` or `.crt` file | The CA certificate the server's certificate is checked against, in PEM (one or several certificates) or binary DER (turned into PEM). A relative path starts from the project's folder. Setting it turns SSL on. |
+
+```bash
+# a server whose certificate is signed by a known authority
+SSL_MODE=true
+
+# a cloud provider's CA bundle, or the CA of a self-signed certificate
+SSL_MODE=true
+SSL_PATH=./certs/ca.crt
+```
+
+How LakesPool turns them into the driver's `ssl` option, each time it opens a pool:
+
+```mermaid
+flowchart TD
+  open["LakesPool.open(url)"] --> url{"sslmode=... in the URL?"}
+  url -->|yes| fromUrl["the URL decides:<br/>it comes before both settings"]
+  url -->|no| path{"SSL_PATH set?"}
+  path -->|yes| off{"SSL_MODE=false?"}
+  off -->|yes| err1["❌ ConfigurationError<br/>SSL_PATH is set but SSL_MODE is false"]
+  off -->|"no (true or not set)"| file{"the file:<br/>.pem or .crt, readable,<br/>holds a certificate?"}
+  file -->|no| err2["❌ ConfigurationError<br/>naming the file"]
+  file -->|"PEM: as is<br/>DER: turned into PEM"| ca["✅ ssl: { ca }<br/>verified with your CA"]
+  path -->|no| mode{"SSL_MODE"}
+  mode -->|true| on["✅ ssl: true<br/>verified with the system's CAs"]
+  mode -->|false| none1["ssl: false<br/>no SSL"]
+  mode -->|not set| none2["no ssl option<br/>the driver's default: no SSL"]
+  mode -->|anything else| err3["❌ ConfigurationError<br/>SSL_MODE must be true or false"]
+```
+
+What happens when a connection opens with SSL on: the certificate is checked before the user name and password are sent.
+
+```mermaid
+sequenceDiagram
+  participant App as Your code / LakesPool
+  participant PG as pg (TLS)
+  participant DB as PostgreSQL server
+  App->>PG: first query: pool opened with the ssl option
+  PG->>DB: SSLRequest
+  DB-->>PG: S (SSL accepted), or N (no SSL)
+  DB-->>PG: the server's certificate
+  Note over PG: signed by the CA (SSL_PATH, or the system's CAs)?<br/>made for this host name? valid today?
+  alt certificate accepted
+    PG->>DB: user name, password, queries (encrypted)
+    DB-->>PG: rows (encrypted)
+    PG-->>App: rows
+  else certificate refused, or N
+    PG-->>App: ConnectionError that says what to fix (nothing else is sent)
+  end
+```
+
+| What goes wrong | Error |
+|---|---|
+| `SSL_MODE` is not `true`/`false`; `SSL_PATH` with `SSL_MODE=false`; `SSL_PATH` not `.pem`/`.crt`, unreadable, or holding no certificate | `ConfigurationError`, when the pool opens (at the first query) |
+| The certificate isn't signed by a CA the pool trusts (a self-signed certificate, a private CA) | `ConnectionError`: set `SSL_PATH` to the CA certificate that signed it |
+| The certificate is for another host name | `ConnectionError`: connect with a host name the certificate names |
+| The certificate has expired, or isn't valid yet | `ConnectionError`: the server needs a new certificate |
+| The server doesn't accept SSL | `ConnectionError`: turn SSL on in PostgreSQL, or set `SSL_MODE=false` |
+| The server only accepts SSL (`pg_hba.conf`: `no encryption`) | `ConnectionError`: set `SSL_MODE=true` |
+
+`bun run lakes database -k` shows both settings, reads the certificate file, and connects to every database with them, so a wrong certificate shows up before the application starts.
+
 ### Database configuration
 
 `bun run lakes database --config` writes `src/database/lakes/database-config.ts` and adds the variables it reads to `.env`. It never changes a variable that is already set and never prints a value.
@@ -127,14 +196,14 @@ export default defineDatabaseConfig({
       password: process.env.DB_READ_PASSWORD, database: process.env.DB_READ_DATABASE },
   ],
   sticky: true,
-  stickySeconds: 1,
+  stickySeconds: 10,
 });
 ```
 
 - **Writes** (inserts, updates, deletes, `DB.rawQuery()`, transactions, migrations) go to the first write database that can be reached.
-- **Reads** (`get()`, `first()`, `count()`, `paginate()`...) go to each replica in turn (round-robin), skipping a busy one: its connections in use plus the queries queued for one reach 60% of its connections (6 of 10). When every replica is busy, reads go to the write database, within the limit below. The standby write databases take no reads.
-- **The write database keeps its connections for writes.** Reads never use more than half of its pool (`CONNECTION_LIMIT` 10: 5 reads at once, the other 5 kept for writes); this covers reads that overflow from the replicas, sticky reads, `usePrimary()`, and every read when there is no replica (then at least 1). A read over that limit waits for a read slot (up to `CONNECTION_WAIT_TIME`, then a `ConnectionError`); writes never wait behind reads.
-- **Sticky reads** are automatic: for `stickySeconds` after a write, reads go to the write database, so they see it. `sticky: false` turns this off; `.usePrimary()` sends one read to the write database.
+- **Reads** (`get()`, `first()`, `count()`, `paginate()`...) go to each replica in turn (round-robin), skipping a busy one: its connections in use plus the queries queued for one reach 60% of its connections (9 of 15). When every replica is busy, reads go to the write database, within the limit below. The standby write databases take no reads.
+- **The write database keeps its connections for writes.** Reads never use more than half of its pool (`CONNECTION_LIMIT` 15: 7 reads at once, the other 8 kept for writes); this covers reads that overflow from the replicas, sticky reads, `usePrimary()`, and every read when there is no replica (then at least 1). A read over that limit waits for a read slot (up to `CONNECTION_WAIT_TIME`, then a `ConnectionError`); writes never wait behind reads.
+- **Sticky reads** are automatic: for `stickySeconds` after a write (10 by default), reads go to the write database, so they see it. `sticky: false` turns this off; `.usePrimary()` sends one read to the write database.
 - `--remove-replicas` (`-r`) sets `replicas: []` in the file (the rest is kept) and removes the replica variables from `.env`. Restart the application after a change.
 
 ### Checking the databases
@@ -146,7 +215,7 @@ flowchart LR
   cli["bun run lakes database -k"] --> s1
   subgraph check["LakesPoolCheckCtl (every step through LakesPool)"]
     direction TB
-    s1["1. Settings<br/>databaseConfig() · driver() · size()<br/>waitTime() · appKey()"] --> s2["2. Databases<br/>databaseEntries() · isUnset() · toUrl()"]
+    s1["1. Settings<br/>databaseConfig() · driver() · size()<br/>waitTime() · sslMode() · sslPath() · appKey()"] --> s2["2. Databases<br/>databaseEntries() · isUnset() · toUrl()"]
     s2 --> s3["3. Connect<br/>LakesPool.open(url, { waitTime })<br/>connectClient() · SELECT · end()"]
   end
   s3 --> w[("Write database<br/>writes[0]")]
@@ -158,12 +227,12 @@ flowchart LR
 ```
 ✅ SUCCESS  ./src/database/lakes/database-config.ts: loaded: 1 write database(s), 2 replica(s) listed
 ✅ SUCCESS  DB_DRIVER: pgsql
-✅ SUCCESS  CONNECTION_LIMIT: 10 connections per pool
+✅ SUCCESS  CONNECTION_LIMIT: 15 connections per pool
 ✅ SUCCESS  CONNECTION_WAIT_TIME: a query waits for a connection without a limit
 ✅ SUCCESS  SSL_MODE: on: connections use SSL/TLS, the certificate is verified
 ✅ SUCCESS  SSL_PATH: the server's certificate is verified with /app/certs/ca.pem
 ⚠️ WARN   APP_KEY: not set: only needed for encrypted columns and ids (bun run lakes key -g writes one)
-✅ SUCCESS  sticky reads: on: reads within 1 s of a write go to the write database
+✅ SUCCESS  sticky reads: on: reads within 10 s of a write go to the write database
 ✅ SUCCESS  write database 1 (db.example.com:5432/shop): connected as app to shop, PostgreSQL 17.2, 12 ms; takes the writes
 ❌ FAIL   replica 1 (replica-1.example.com:5432/shop): could not connect to PostgreSQL at replica-1.example.com:5432/shop: the user name or password is wrong
 ⚠️ WARN   replica 2: not set (the variables it reads are empty): left out, reads go to the other databases
@@ -531,7 +600,7 @@ try {
 }
 ```
 
-For a `ConfigurationError` or a `ConnectionError`, `bun run lakes database -k` checks every setting and every database at once and says which one is wrong (see [Checking the databases](#checking-the-databases)).
+For a `ConfigurationError` or a `ConnectionError`, `bun run lakes database -k` checks every setting and every database at once and says which one is wrong (see [Checking the databases](#checking-the-databases)); SSL failures are listed in [SSL/TLS](#ssltls).
 
 ### Logging
 

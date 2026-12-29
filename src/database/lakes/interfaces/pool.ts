@@ -7,7 +7,7 @@ export interface LakesPoolSettings {
   connectionString: string;
   /** DB_DRIVER: the driver the pool is for (pgsql, mysql ...). */
   driver: string;
-  /** How many connections are kept open at most: CONNECTION_LIMIT, 10 when it is not set. */
+  /** How many connections are kept open at most: CONNECTION_LIMIT, 15 when it is not set. */
   size: number;
   /**
    * How long a query waits for a connection (one of the `size` to be free, or the server to accept

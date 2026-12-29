@@ -298,7 +298,8 @@ test("reads go back to the replicas stickySeconds after the last write", async (
   LakesPool.useDatabaseConfig({ stickySeconds: -1 });
   expect(() => LakesPool.stickySeconds()).toThrow("stickySeconds in");
   LakesPool.useDatabaseConfig({});
-  expect(LakesPool.stickySeconds()).toBe(1);
+  expect(LakesPool.stickySeconds()).toBe(10);
+  expect(LakesPool.STICKY_SECONDS).toBe(10);
 });
 
 test("sticky reads are automatic: no wrapper to call, and every read after a write goes to the write database", async () => {
@@ -474,7 +475,7 @@ test("database-config.ts is written next to ctl.ts, with writes and replicas giv
   for (const variable of template.variables("host")) expect(content).toContain(`process.env.${variable},`);
   expect(content).not.toContain("url: process.env");
   expect(content).toContain("sticky: true,");
-  expect(content).toContain("stickySeconds: 1,");
+  expect(content).toContain("stickySeconds: 10,");
 
   await writeFile(file, "// the project's own settings\n");
   await expect(template.writeConfig({}, file)).rejects.toThrow("already exists. Edit it to change the databases, or run the command again with --force");
@@ -741,7 +742,7 @@ test("lakes database --config adds the variables .env does not set, filled from 
   const template = new DatabaseConfigTemplate();
   const values = template.envValues("host", "postgres://app%20user:p%40ss$HOME%23w@db.example:6543/shop");
   expect(values).toEqual([
-    ["DB_DRIVER", "pgsql"], ["APP_KEY", ""], ["CONNECTION_LIMIT", "10"], ["CONNECTION_WAIT_TIME", "infinite"], ["SSL_MODE", "false"], ["SSL_PATH", ""],
+    ["DB_DRIVER", "pgsql"], ["APP_KEY", ""], ["CONNECTION_LIMIT", "15"], ["CONNECTION_WAIT_TIME", "infinite"], ["SSL_MODE", "false"], ["SSL_PATH", ""],
     ["DB_HOST", "db.example"], ["DB_PORT", "6543"], ["DB_USERNAME", "app user"], ["DB_PASSWORD", "p@ss$HOME#w"], ["DB_DATABASE", "shop"],
     ["DB_READ_HOST", ""], ["DB_READ_PORT", "5432"], ["DB_READ_USERNAME", ""], ["DB_READ_PASSWORD", ""], ["DB_READ_DATABASE", ""],
   ]);
@@ -753,7 +754,7 @@ test("lakes database --config adds the variables .env does not set, filled from 
 
   const content = await readFile(envFile, "utf8");
   expect(content).toStartWith("DATABASE_URL=postgres://x\nDB_DRIVER=pgsql\nexport DB_PASSWORD=mine\n");
-  expect(content).toContain("\n\nAPP_KEY=\nCONNECTION_LIMIT=10\nCONNECTION_WAIT_TIME=infinite\nSSL_MODE=false\nSSL_PATH=\nDB_HOST=db.example\nDB_PORT=6543\nDB_USERNAME=`app user`\n");
+  expect(content).toContain("\n\nAPP_KEY=\nCONNECTION_LIMIT=15\nCONNECTION_WAIT_TIME=infinite\nSSL_MODE=false\nSSL_PATH=\nDB_HOST=db.example\nDB_PORT=6543\nDB_USERNAME=`app user`\n");
 
   // Bun reads every value back as it was given
   expect(await bunReads(dir, ["DB_HOST", "DB_PORT", "DB_USERNAME", "DB_PASSWORD", "DB_DATABASE", "DB_READ_HOST", "DB_READ_PORT"])).toEqual({
@@ -780,7 +781,7 @@ test("values with $, #, quotes and spaces are written so that Bun reads them bac
 test("with --url, .env gets DATABASE_URL (when it is not set) and an empty DATABASE_READ_URL", () => {
   const template = new DatabaseConfigTemplate();
   expect(template.envValues("url", "postgres://x")).toEqual([
-    ["DB_DRIVER", "pgsql"], ["APP_KEY", ""], ["CONNECTION_LIMIT", "10"], ["CONNECTION_WAIT_TIME", "infinite"], ["SSL_MODE", "false"], ["SSL_PATH", ""],
+    ["DB_DRIVER", "pgsql"], ["APP_KEY", ""], ["CONNECTION_LIMIT", "15"], ["CONNECTION_WAIT_TIME", "infinite"], ["SSL_MODE", "false"], ["SSL_PATH", ""],
     ["DATABASE_URL", "postgres://x"], ["DATABASE_READ_URL", ""],
   ]);
   expect(template.envValues("host", "")[6]).toEqual(["DB_HOST", ""]);
@@ -825,7 +826,7 @@ test("lakes database -c / --config --url --force reach createDatabaseConfig; wit
 test("--remove-replicas empties the replicas of a database-config.ts that is there and keeps the rest of it", async () => {
   const file = path.join(dir, "database-config.ts");
   const template = new DatabaseConfigTemplate();
-  const own = template.content("host").replace("stickySeconds: 1,", "stickySeconds: 3, // mine: replicas: [ 'not this' ]")
+  const own = template.content("host").replace("stickySeconds: 10,", "stickySeconds: 3, // mine: replicas: [ 'not this' ]")
     .replace('"lakesorm"', JSON.stringify(library));
   await writeFile(file, own);
 

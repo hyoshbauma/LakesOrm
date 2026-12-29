@@ -95,6 +95,30 @@ test("a connection failure becomes a ConnectionError naming the server, never th
   expect((toLakesOrmError(pgError("3D000", "database does not exist")) as Error).message).toContain("the database does not exist");
 });
 
+test("an SSL failure is a ConnectionError that says what to set: SSL_PATH, the host name, a new certificate, SSL_MODE", () => {
+  const url = { connectionString: "postgres://app:s3cret@db.example:5432/shop" };
+  const tls = (code: string, message = "tls failure") => toLakesOrmError(Object.assign(new Error(message), { code }), url) as ConnectionError;
+
+  for (const code of ["SELF_SIGNED_CERT_IN_CHAIN", "DEPTH_ZERO_SELF_SIGNED_CERT", "UNABLE_TO_VERIFY_LEAF_SIGNATURE"]) {
+    const error = tls(code);
+    expect(error).toBeInstanceOf(ConnectionError);
+    expect(error.code).toBe(code);
+    expect(error.message).toBe(`LakesORM: could not connect to PostgreSQL at db.example:5432/shop: the server's SSL certificate could not be verified (${code}): set SSL_PATH to the CA certificate that signed it (.pem or .crt)`);
+  }
+  expect(tls("ERR_TLS_CERT_ALTNAME_INVALID").message).toContain("is not for this host name");
+  expect(tls("CERT_HAS_EXPIRED").message).toContain("is not valid now (CERT_HAS_EXPIRED)");
+
+  const noSsl = toLakesOrmError(new Error("The server does not support SSL connections"), url) as ConnectionError;
+  expect(noSsl).toBeInstanceOf(ConnectionError);
+  expect(noSsl.message).toContain("the server does not accept SSL connections: turn SSL on in PostgreSQL, or set SSL_MODE=false");
+  expect(noSsl.message).not.toContain("s3cret");
+
+  // the server only accepts SSL connections
+  const required = toLakesOrmError(pgError("28000", 'no pg_hba.conf entry for host "10.0.0.5", user "app", database "shop", no encryption')) as ConnectionError;
+  expect(required).toBeInstanceOf(ConnectionError);
+  expect(required.message).toContain("no encryption: the server requires SSL, set SSL_MODE=true");
+});
+
 test("an application's own error, and a LakesError, are passed through unchanged", () => {
   const own = new Error("payment refused");
   const lakes = new LakesError("already explained");
