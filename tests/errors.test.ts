@@ -7,7 +7,7 @@ import { TransactionBuilder } from "../src/database/lakes/builder/query-transact
 import { LakesFilesService } from "../src/database/lakes/lakes-files.service";
 import { LakesCrypto } from "../src/database/lakes/tools/lakes-crypto";
 import { Container } from "../container";
-import { LakesPool } from "../src/database/lakes/tools/lakes-pool";
+import { LakesPool } from "../src/database/lakes/pools/lakes-pool";
 
 process.env.DB_DRIVER = "pgsql";
 spyOn(console, "log").mockImplementation(() => {});

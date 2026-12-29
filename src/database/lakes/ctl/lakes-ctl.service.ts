@@ -11,6 +11,11 @@ import { ImportTemplate } from "../templates/import.template";
 import type { ImportOptions } from "../interfaces/introspection";
 import { LakesPoolCheckCtl } from "./lakes-pool-check";
 import type { CheckResult } from "../interfaces/check";
+import { LakesPool } from "../pools/lakes-pool";
+import { SQLITE_MEMORY } from "../pools/sqlite-pool";
+import { ConfigurationError } from "../tools/lakes-error";
+import { mkdir } from "node:fs/promises";
+import path from "node:path";
 
 /**
  * What the CLI (src/database/ctl.ts) calls: one method per command (table, migrate, key, database),
@@ -45,6 +50,9 @@ export class LakesCtlService
      * those migrations as run, since their tables are already there. `tables` keeps only the ones named.
      */
     async importDatabase(options: ImportOptions = {}){
+        if (LakesPool.driver() === 'sqlite') {
+            throw new ConfigurationError('LakesORM: database --import reads the catalog of a PostgreSQL database; importing a SQLite database is not supported yet');
+        }
         await this.withMigrations(async () => {
             const schema = await this.introspector.readSchema();
             const plan = await this.lakesFilesService.importDatabase(schema, options);
@@ -73,8 +81,14 @@ export class LakesCtlService
      * `removeReplicas` empties the replicas of the file that is there (the rest of it kept as it is),
      * or writes one without replicas (no file, or `force`), then removes the replica variables from .env.
      */
-    async createDatabaseConfig(options: { config?: boolean; url?: boolean; force?: boolean; removeReplicas?: boolean } = {}){
+    async createDatabaseConfig(options: { config?: boolean; url?: boolean; force?: boolean; removeReplicas?: boolean; sqlite?: boolean } = {}){
         if (!options.config) return;
+
+        // SQLite: asked with --sqlite, or the project's .env already says so
+        if (options.sqlite || process.env.DB_DRIVER === 'sqlite' || DatabaseConfigTemplate.sqliteFile(process.env.DATABASE_URL)) {
+            await this.createSqliteConfig(Boolean(options.force));
+            return;
+        }
 
         const replicas = !options.removeReplicas;
         // --remove-replicas on a file that is there: edit it in place, keeping the rest
@@ -123,6 +137,31 @@ export class LakesCtlService
 
         const replica = style === 'url' ? 'DATABASE_READ_URL' : 'DB_READ_HOST, DB_READ_USERNAME, DB_READ_PASSWORD, DB_READ_DATABASE';
         lakesLogger().info(`Fill ${replica} in .env for the read replica: while ${style === 'url' ? 'it is' : 'they are'} empty, every query goes to the write database`);
+    }
+
+    // database-config.ts of a SQLite project ({ file: process.env.DB_FILE }), the variables it reads added to .env,
+    // and the folder of the file made, so that the first migration can make the file
+    private async createSqliteConfig(force: boolean) {
+        const written = await this.databaseConfigTemplate.writeConfig({ force, style: 'sqlite' });
+        lakesLogger().info(`${written.path} ${written.replaced ? 'replaced' : 'created'}: every query goes to the SQLite file of DB_FILE`);
+
+        const values = this.databaseConfigTemplate.envValues('sqlite');
+        const env = await this.envTemplate.addMissing(values);
+        if (env.added.length > 0) lakesLogger().info(`${env.path} ${env.created ? 'created' : 'updated'}: added ${env.added.join(', ')}`);
+        if (env.kept.length > 0) lakesLogger().info(`${env.path}: kept ${env.kept.join(', ')}, already set`);
+
+        const value = (name: string) => env.added.includes(name) ? values.find(([variable]) => variable === name)?.[1] ?? '' : process.env[name] ?? '';
+        const driver = value('DB_DRIVER').trim();
+        if (driver !== 'sqlite') {
+            lakesLogger().warn(`LakesORM: DB_DRIVER is '${driver}' in .env: set DB_DRIVER=sqlite to use the SQLite file`);
+        }
+
+        const file = value('DB_FILE').trim();
+        if (file === '') {
+            lakesLogger().warn(`LakesORM: DB_FILE is empty in .env: set it to the SQLite file (${DatabaseConfigTemplate.SQLITE_FILE}). Until then, every query fails with a ConfigurationError`);
+        } else if (file !== SQLITE_MEMORY) {
+            await mkdir(path.dirname(path.resolve(process.cwd(), file)), { recursive: true });
+        }
     }
 
     /**

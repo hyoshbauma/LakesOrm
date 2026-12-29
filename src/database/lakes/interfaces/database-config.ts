@@ -22,8 +22,14 @@ export interface DatabaseUrlConfig {
   url: string | undefined;
 }
 
-/** One database of database-config.ts: by its parts (the default), or by its URL. */
-export type DatabaseConnectionConfig = DatabaseHostConfig | DatabaseUrlConfig;
+/** A SQLite database (DB_DRIVER=sqlite): its file, relative to the project's folder (./data/app.db), or :memory:. */
+export interface DatabaseFileConfig {
+  /** The database file; created, with its tables, by the first migration. Its folder must exist. */
+  file: string | undefined;
+}
+
+/** One database of database-config.ts: by its parts (the default), by its URL, or a SQLite file. */
+export type DatabaseConnectionConfig = DatabaseHostConfig | DatabaseUrlConfig | DatabaseFileConfig;
 
 /**
  * What the project's src/database/lakes/database-config.ts gives LakesORM (made by
@@ -31,7 +37,7 @@ export type DatabaseConnectionConfig = DatabaseHostConfig | DatabaseUrlConfig;
  * environment variable that is not set), falls back to the variable of .env.
  */
 export interface DatabaseConfig {
-  /** The driver: pgsql, the only one supported. Not set: DB_DRIVER of .env. */
+  /** The driver: pgsql (PostgreSQL) or sqlite. Not set: DB_DRIVER of .env. */
   driver?: string;
   /**
    * The key of encrypted columns and ids: 32 random bytes, base64-encoded (`bun run lakes key -g`
@@ -85,7 +91,7 @@ export interface DatabaseConfig {
 }
 
 /** How `lakes database --config` gives each database: by its parts (the default), or by its URL (--url). */
-export type DatabaseConfigStyle = 'host' | 'url';
+export type DatabaseConfigStyle = 'host' | 'url' | 'sqlite';
 
 /** What `lakes database --config` wrote. */
 export interface DatabaseConfigWritten {

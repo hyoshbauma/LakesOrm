@@ -1,19 +1,22 @@
 // lakes-pool.ts
-import { Pool, type PoolClient, type QueryResult } from 'pg';
-import { ConfigurationError, ConnectionError, LakesError, toLakesOrmError } from './lakes-error';
+import { Pool } from 'pg';
+import { ConfigurationError, ConnectionError, LakesError, toLakesOrmError } from '../tools/lakes-error';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { TransactionContext } from '../interfaces/transaction';
 import type { BuiltQuery } from '../interfaces/structure';
-import type { LakesOrm } from '../interfaces/driver';
+import type { LakesOrm, LakesResult, LakesTransactionClient } from '../interfaces/driver';
+import type { Dialect } from '../interfaces/dialect';
+import { dialectFor } from '../tools/dialects';
 import type { TableSettings } from '../interfaces/encryption';
 import { LakesHydrator } from '../hydrator/lakes-hydrator';
-import type { LakesPoolSettings, LakesPoolStats, LakesPoolWaitTime } from '../interfaces/pool';
+import type { DriverPool, LakesPoolSettings, LakesPoolStats, LakesPoolWaitTime } from '../interfaces/pool';
+import { SQLITE_MEMORY, SqlitePool } from './sqlite-pool';
 import { existsSync, readFileSync } from 'node:fs';
 import { X509Certificate } from 'node:crypto';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { databaseConfigPath } from './files-location';
-import { warnOnce, lakesLogger } from './lakes-logger';
+import { databaseConfigPath } from '../tools/files-location';
+import { warnOnce, lakesLogger } from '../tools/lakes-logger';
 import type { DatabaseConfig, DatabaseConnectionConfig } from '../interfaces/database-config';
 
 // the two lists of databases in database-config.ts
@@ -30,9 +33,6 @@ export const transactions = new AsyncLocalStorage<TransactionContext>();
  * so every other query made there (models, execute(), DB.rawQuery(), DB.transaction()) is refused.
  */
 export const transactionOperations = new AsyncLocalStorage<true>();
-
-/** The pg Pool calls a LakesPool uses; a pg Pool, or a fake one in tests. */
-export type PgPool = Pick<Pool, 'query' | 'connect' | 'end'> & Partial<Pick<Pool, 'ending' | 'totalCount' | 'idleCount' | 'waitingCount'>>;
 
 /**
  * How LakesORM reaches the database: the connection pools and every query sent on them.
@@ -77,14 +77,24 @@ export class LakesPool {
   static readonly DEFAULT_SIZE = 15;
 
   /** How long a query waits for a connection by default, per driver (DB_DRIVER), in seconds. */
-  static readonly DEFAULT_WAIT_TIME: Readonly<Record<string, LakesPoolWaitTime>> = { pgsql: 'infinite', mysql: 10 };
+  static readonly DEFAULT_WAIT_TIME: Readonly<Record<string, LakesPoolWaitTime>> = { pgsql: 'infinite', sqlite: 5, mysql: 10 };
 
   /** The drivers whose wait time can be set with CONNECTION_WAIT_TIME. */
-  static readonly WAIT_TIME_DRIVERS: readonly string[] = ['pgsql'];
+  static readonly WAIT_TIME_DRIVERS: readonly string[] = ['pgsql', 'sqlite'];
 
-  /** The driver of its settings, or else the driver of the project (LakesPool.driver(), read on every use); only pgsql is supported. */
+  /** The drivers LakesORM runs on (DB_DRIVER): PostgreSQL, and SQLite through Bun's bun:sqlite. */
+  static readonly DRIVERS: readonly string[] = ['pgsql', 'sqlite'];
+
+  /** The driver of its settings, or else the driver of the project (LakesPool.driver(), read on every use): pgsql or sqlite. */
   get driver(): string {
     return this.settings?.driver ?? LakesPool.driver();
+  }
+  /**
+   * The SQL dialect of its driver (the driver of lakesOrm, so a fake one in tests counts): what the
+   * builders ask for the SQL that differs between databases.
+   */
+  get dialect(): Dialect {
+    return dialectFor(this.lakesOrm.driver);
   }
   /** DATABASE_URL when it was made, or the connection string of its settings. */
   readonly connectionString?: string;
@@ -98,7 +108,7 @@ export class LakesPool {
    * @param hydrator The names, rows and encryption of the table the connection works on.
    */
   constructor(
-    private readonly pool?: PgPool,
+    private readonly pool?: DriverPool,
     readonly settings?: LakesPoolSettings,
     readonly hydrator: LakesHydrator = new LakesHydrator(),
   ) {
@@ -113,7 +123,7 @@ export class LakesPool {
 
   /** The error of a missing DB_DRIVER. */
   static readonly MISSING_DRIVER = "LakesORM: DB_DRIVER is not set. Add it to the project's .env: DB_DRIVER=pgsql "
-    + "(or set driver in src/database/lakes/database-config.ts)";
+    + "(PostgreSQL) or DB_DRIVER=sqlite (or set driver in src/database/lakes/database-config.ts)";
 
   /**
    * A database connection for one table: its queries go to the shared pool of DATABASE_URL (or the open
@@ -145,7 +155,7 @@ export class LakesPool {
   }
 
   /** Use `pool` for `connectionString`: a pg pool made by the application, or a fake one in tests. */
-  static set(connectionString: string | undefined, pool: LakesPool | PgPool): void {
+  static set(connectionString: string | undefined, pool: LakesPool | DriverPool): void {
     LakesPool.pools.set(connectionString, pool instanceof LakesPool ? pool : new LakesPool(pool));
   }
 
@@ -286,6 +296,9 @@ export class LakesPool {
 
     const writes = LakesPool.configured('writes');
     if (writes.length === 0) throw new ConfigurationError(LakesPool.MISSING_WRITE);
+    if (writes.length > 1 && LakesPool.driver() === 'sqlite') {
+      throw new ConfigurationError(`LakesORM: ${databaseConfigPath} lists ${writes.length} write databases; a SQLite database is one file: keep one in writes (DB_DRIVER=sqlite)`);
+    }
 
     const { entry, index } = writes[LakesPool.writeIndex % writes.length]!;
     return LakesPool.toUrl(entry, 'writes', index);
@@ -320,8 +333,16 @@ export class LakesPool {
    * that is not set is left out; one set only in part, or with a wrong port or URL, is left out with a warning.
    */
   static replicaUrls(): string[] {
+    const configured = LakesPool.configured('replicas');
+    if (configured.length > 0 && LakesPool.driver() === 'sqlite') {
+      throw new ConfigurationError(
+        `LakesORM: ${databaseConfigPath} lists read replicas; a SQLite database is one local file, which has none: `
+        + `remove them (bun run lakes database --config --remove-replicas)`
+      );
+    }
+
     const replicas: string[] = [];
-    for (const { entry, index } of LakesPool.configured('replicas')) {
+    for (const { entry, index } of configured) {
       try {
         replicas.push(LakesPool.toUrl(entry, 'replicas', index));
       } catch (error) {
@@ -352,6 +373,7 @@ export class LakesPool {
     if (blank(entry)) return true;
     if (typeof entry !== 'object' || entry === null) return false;
     if ('url' in entry) return blank(entry.url);
+    if ('file' in entry) return blank(entry.file);
     return blank(entry.host) && blank(entry.username) && blank(entry.database);
   }
 
@@ -376,8 +398,16 @@ export class LakesPool {
 
     if (typeof entry !== 'object' || entry === null) {
       throw new ConfigurationError(
-        `LakesORM: ${name} must be { host, port, username, password, database } or { url }`
+        `LakesORM: ${name} must be { host, port, username, password, database }, { url } or { file } (SQLite)`
       );
+    }
+
+    // a SQLite file: sqlite:<file>
+    if ('file' in entry) {
+      if (typeof entry.file !== 'string' || entry.file.trim() === '') {
+        throw new ConfigurationError(`LakesORM: ${name} has no file. Set the variable it reads in .env, for example ./data/app.db, or remove it from ${list}`);
+      }
+      return `sqlite:${entry.file.trim()}`;
     }
 
     const missing = (['host', 'username', 'database'] as const).filter((field) => {
@@ -468,8 +498,17 @@ export class LakesPool {
    * (`lakes database --check` gives its own wait time). The pool is not kept: pool() keeps the shared ones.
    */
   static open(connectionString: string, driver: string = 'pgsql', overrides: Partial<Pick<LakesPoolSettings, 'size' | 'waitTime'>> = {}): LakesPool {
+    const file = LakesPool.sqliteFile(connectionString, driver);
     LakesPool.checkUrl(connectionString);
     const settings = { ...LakesPool.settingsFor(connectionString, driver), ...overrides };
+
+    if (file !== undefined) {
+      // a SQLite database is a local file: SSL is for the connections to a PostgreSQL server
+      if (settings.ssl || settings.sslPath) {
+        throw new ConfigurationError('LakesORM: SSL_MODE and SSL_PATH are for a PostgreSQL server; a SQLite database is a local file: remove them (DB_DRIVER=sqlite)');
+      }
+      return new LakesPool(new SqlitePool(file, settings.size, settings.waitTime), settings);
+    }
 
     return new LakesPool(new Pool({
       connectionString: settings.connectionString,
@@ -499,6 +538,31 @@ export class LakesPool {
         + "(# as %23, / as %2F, @ as %40, : as %3A)"
       );
     }
+  }
+
+  /**
+   * The file of a SQLite database (DB_DRIVER=sqlite): the connection string is `sqlite:<file>`, the file
+   * relative to the project's folder (sqlite:./data/app.db) or absolute (sqlite:/var/data/app.db), or
+   * sqlite::memory: for a database in memory. Undefined for another driver. A connection string that does
+   * not go with the driver (a sqlite: one with pgsql, or the other way round) is a ConfigurationError.
+   */
+  static sqliteFile(connectionString: string, driver: string): string | undefined {
+    const match = /^sqlite:(?:\/\/)?(.*)$/i.exec(connectionString.trim());
+
+    if (driver !== 'sqlite') {
+      if (match) throw new ConfigurationError(`LakesORM: the database is a SQLite file (sqlite:...) but DB_DRIVER is '${driver}': set DB_DRIVER=sqlite`);
+      return undefined;
+    }
+
+    if (!match || match[1]!.trim() === '') {
+      throw new ConfigurationError(
+        "LakesORM: DB_DRIVER is sqlite, so the database must be a file: set DATABASE_URL=sqlite:./data/app.db "
+        + "(relative to the project's folder), or { file } in the writes of src/database/lakes/database-config.ts"
+      );
+    }
+
+    const file = match[1]!.trim();
+    return file === SQLITE_MEMORY ? file : path.resolve(process.cwd(), file);
   }
 
   /** The settings a pool for `connectionString` gets from .env. */
@@ -644,25 +708,25 @@ export class LakesPool {
    * Gives a client taken with connect() back. It goes back open, for the next query; a `broken`
    * one (its ROLLBACK or COMMIT failed, so it may still be inside its transaction) is closed.
    */
-  static release(client: PoolClient, broken: boolean = false): void {
+  static release(client: LakesTransactionClient, broken: boolean = false): void {
     client.release(broken || undefined);
   }
 
   // ---- the pool ----
 
-  // the pg pool: its own, or for a connection the one of the shared pool of DATABASE_URL (opened if it is not yet)
-  private pgPool(): PgPool {
+  // the driver's pool: its own, or for a connection the one of the shared pool of DATABASE_URL (opened if it is not yet)
+  private driverPool(): DriverPool {
     return this.pool ?? LakesPool.pool(this.primaryUrl(), this.driver).pool!;
   }
 
   /** Runs one query on an open connection, which goes back to the pool when the query is done. */
-  query(sql: string, params: unknown[] = []): Promise<QueryResult | QueryResult[]> {
-    return this.pgPool().query(sql, params) as Promise<QueryResult | QueryResult[]>;
+  query(sql: string, params: unknown[] = []): Promise<LakesResult | LakesResult[]> {
+    return this.driverPool().query(sql, params) as Promise<LakesResult | LakesResult[]>;
   }
 
   /** A client of its own, for a transaction: give it back with release(). */
-  connect(): Promise<PoolClient> {
-    return this.pgPool().connect();
+  connect(): Promise<LakesTransactionClient> {
+    return this.driverPool().connect();
   }
 
   /** Closes every connection; the pool can't be used after. A connection ends the shared pool of its DATABASE_URL. */
@@ -703,7 +767,7 @@ export class LakesPool {
   }
 
   /** Where a query runs now: the client of the open DB.transaction() around it, or the shared pool. */
-  queryConnection(): LakesPool | PoolClient {
+  queryConnection(): LakesPool | LakesTransactionClient {
     if (transactionOperations.getStore()) {
       throw new LakesError(
         "LakesORM: inside tx.addOperation() only c.query() runs in the transaction; a model query, execute(), "
@@ -733,7 +797,7 @@ export class LakesPool {
    * A write database of one connection lends none: then the read waits on the least busy replica.
    * With no replica, the write database (the shared pool).
    */
-  replicaConnection(): LakesPool | PoolClient {
+  replicaConnection(): LakesPool | LakesTransactionClient {
     const primary = this.queryConnection();
     if (!(primary instanceof LakesPool)) return primary;
     // sticky session: a read that follows a write goes where the write went
@@ -796,7 +860,7 @@ export class LakesPool {
   }
 
   // whether `target` is the pool of the write database of database-config.ts (reads there are limited)
-  private static isWritePool(target: LakesPool | PoolClient): target is LakesPool {
+  private static isWritePool(target: LakesPool | LakesTransactionClient): target is LakesPool {
     if (!(target instanceof LakesPool) || LakesPool.databaseConfig() === null) return false;
     const url = LakesPool.writeUrl();
     return url !== undefined && LakesPool.get(url) === target;
@@ -844,7 +908,7 @@ export class LakesPool {
    * Sends one query and returns pg's result: a ConnectionError when PostgreSQL can't be reached,
    * a QueryError (with the SQL, the SQLSTATE code and a readable message) when it rejects the query.
    */
-  async sendQuery(sql: string, params: unknown[] = [], connection?: LakesPool | PoolClient): Promise<QueryResult | QueryResult[]> {
+  async sendQuery(sql: string, params: unknown[] = [], connection?: LakesPool | LakesTransactionClient): Promise<LakesResult | LakesResult[]> {
     // anything but a read may write: the reads that follow it go to the write database
     LakesPool.wrote();
 
@@ -855,7 +919,7 @@ export class LakesPool {
 
   // runs one query on a pool or a client, counting it in the pool's inFlight while it runs (what load() reads);
   // a failure becomes a LakesError through failure()
-  private async send(sql: string, params: unknown[], target: LakesPool | PoolClient): Promise<QueryResult | QueryResult[]> {
+  private async send(sql: string, params: unknown[], target: LakesPool | LakesTransactionClient): Promise<LakesResult | LakesResult[]> {
     const pool = target instanceof LakesPool ? target : undefined;
     if (pool) pool.inFlight++;
     try {
@@ -930,7 +994,7 @@ export class LakesPool {
    * Gives a transaction's client back to the pool, open, for the next query. A `broken` client (its
    * ROLLBACK or COMMIT failed, so it may still be inside the transaction) is closed instead.
    */
-  release(client: PoolClient, broken: boolean = false): void {
+  release(client: LakesTransactionClient, broken: boolean = false): void {
     LakesPool.release(client, broken);
   }
 
@@ -944,7 +1008,7 @@ export class LakesPool {
   }
 
   /** A client of the pool, for a transaction; a failure to connect is a ConnectionError. */
-  async connectClient(pool?: LakesPool): Promise<PoolClient> {
+  async connectClient(pool?: LakesPool): Promise<LakesTransactionClient> {
     const target = pool ?? this.sharedPool();
 
     try {
@@ -957,7 +1021,7 @@ export class LakesPool {
   // the LakesError of a failed query or connection, naming the database it was sent to (a replica or a
   // write database of database-config.ts, not DATABASE_URL); a write database that can't be reached
   // gives its place to the next one of database-config.ts
-  private failure(error: unknown, target: LakesPool | PoolClient, sql?: string): unknown {
+  private failure(error: unknown, target: LakesPool | LakesTransactionClient, sql?: string): unknown {
     const connectionString = target instanceof LakesPool ? target.connectionString ?? this.connectionString : this.connectionString;
     const failure = toLakesOrmError(error, { sql, connectionString });
 
@@ -990,9 +1054,9 @@ export class LakesPool {
       const driver = connection.driver;
       if (!driver) throw new ConfigurationError(LakesPool.MISSING_DRIVER);
       // any other driver (mysql included) is not supported yet
-      if (driver !== 'pgsql') {
+      if (!LakesPool.DRIVERS.includes(driver)) {
         throw new ConfigurationError(
-          `LakesORM: DB_DRIVER '${driver}' is not supported; LakesORM runs on PostgreSQL: set DB_DRIVER=pgsql or remove it`
+          `LakesORM: DB_DRIVER '${driver}' is not supported; LakesORM runs on PostgreSQL or SQLite: set DB_DRIVER=pgsql or DB_DRIVER=sqlite`
         );
       }
     };

@@ -1,6 +1,6 @@
 import { Injectable } from "../../../../container";
 import type { DbColumn, DbConstraint, DbEnum, DbIndex, DbSchema, DbTable } from "../interfaces/introspection";
-import { LakesPool } from "./lakes-pool";
+import { LakesPool } from "../pools/lakes-pool";
 
 // the schema that is read: the one the models' unqualified table names resolve to
 const SCHEMA = 'public';

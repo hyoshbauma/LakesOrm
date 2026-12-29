@@ -1,11 +1,11 @@
 
 // migration.ts: the shapes the migration runner (ctl/migration.ts) works with
-import type { QueryResult } from 'pg';
+import type { LakesResult } from './driver';
 
 /** What a migration's up() and down() are given by the runner. */
 export interface MigrationContext {
   /** Runs SQL on the migration's connection. */
-  query: (sql: string, params?: unknown[]) => Promise<QueryResult>;
+  query: (sql: string, params?: unknown[]) => Promise<LakesResult>;
   /** Writes a message through the LakesORM logger. */
   log: (message: string) => void;
 }

@@ -1,9 +1,9 @@
-import type { PoolClient } from 'pg';
+import type { LakesTransactionClient } from './driver';
 
 /** The open transaction of the code running now (DB.transaction() or DB.beginTransaction()): its client, while it is open. */
 export interface TransactionContext {
   // the connection the transaction runs on, out of the pool until it ends
-  client: PoolClient;
+  client: LakesTransactionClient;
   // false once COMMIT or ROLLBACK ran
   open: boolean;
   // savepoints made so far (nested transactions, DB.savePoint()), to name the next one

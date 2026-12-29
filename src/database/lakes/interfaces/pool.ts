@@ -1,3 +1,5 @@
+import type { LakesResult, LakesTransactionClient } from './driver';
+
 /** How long a query waits for a connection, in seconds, or without a limit. */
 export type LakesPoolWaitTime = number | 'infinite';
 
@@ -5,14 +7,14 @@ export type LakesPoolWaitTime = number | 'infinite';
 export interface LakesPoolSettings {
   /** DATABASE_URL. */
   connectionString: string;
-  /** DB_DRIVER: the driver the pool is for (pgsql, mysql ...). */
+  /** DB_DRIVER: the driver the pool is for (pgsql or sqlite). */
   driver: string;
   /** How many connections are kept open at most: CONNECTION_LIMIT, 15 when it is not set. */
   size: number;
   /**
    * How long a query waits for a connection (one of the `size` to be free, or the server to accept
-   * a new one) before it fails with a ConnectionError, in seconds: CONNECTION_WAIT_TIME for pgsql
-   * ('infinite' when it is not set); 10 seconds for mysql.
+   * a new one) before it fails with a ConnectionError, in seconds: CONNECTION_WAIT_TIME ('infinite' when it
+   * is not set for pgsql, 5 for sqlite, where it is how long a write waits for a transaction to end).
    */
   waitTime: LakesPoolWaitTime;
   /**
@@ -42,4 +44,18 @@ export interface LakesPoolStats {
   idle: number;
   /** Queries waiting for a connection because all of them are busy. */
   waiting: number;
+}
+
+/**
+ * The connections a LakesPool runs its queries on: a pg Pool (pgsql), a SqlitePool (sqlite), or a fake
+ * one in tests. The counts say how busy it is (left out: 0).
+ */
+export interface DriverPool {
+  query(sql: string, params?: unknown[]): Promise<LakesResult | LakesResult[]>;
+  connect(): Promise<LakesTransactionClient>;
+  end(): Promise<void>;
+  ending?: boolean;
+  totalCount?: number;
+  idleCount?: number;
+  waitingCount?: number;
 }

@@ -13,11 +13,13 @@ export interface CheckResult {
 
 /** What a connection test reads from a database. */
 export interface DatabaseProbe {
-  /** current_database(): the database connected to. */
+  /** The driver it was read with: pgsql when left out. */
+  driver?: 'pgsql' | 'sqlite';
+  /** current_database(): the database connected to; for SQLite, its file (or :memory:). */
   database: string;
   /** current_user: the user connected as. */
   user: string;
-  /** pg_is_in_recovery(): the server is a standby that only reads. */
+  /** pg_is_in_recovery(): the server is a standby that only reads; for SQLite, the file (or its folder) can't be written. */
   readOnly: boolean;
   /** server_version: '17.2'. */
   version: string;
@@ -25,6 +27,10 @@ export interface DatabaseProbe {
   maxConnections: number;
   /** How long connecting and the query took, in milliseconds. */
   ms: number;
+  /** SQLite: the file is not there yet (the first migration makes it). */
+  missing?: boolean;
+  /** SQLite: its journal mode (wal once LakesORM opened it). */
+  journalMode?: string;
 }
 
 /** Opens one connection to `url`, waiting at most `waitSeconds`, reads a DatabaseProbe and closes it. */

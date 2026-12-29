@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { Container, Injectable, Singleton } from "../container";
 import { BaseModel } from "../src/database/lakes/models/model";
-import { LakesPool } from "../src/database/lakes/tools/lakes-pool";
+import { LakesPool } from "../src/database/lakes/pools/lakes-pool";
 
 interface Account { readonly id?: number; email: string }
 

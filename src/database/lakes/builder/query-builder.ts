@@ -245,6 +245,7 @@ export class QueryBuilder<T extends object, O extends object = T> extends Builde
 
     // checked: the column name and the operator go into the SQL, the value goes in params
     const condition = this.hydrator.whereCondition(column, requested, value);
+    condition.operator = this.dialect.operator(condition.operator);
 
     // the placeholder this condition will use
     this.whereParams.push(this.params.length + 1);
@@ -271,25 +272,21 @@ export class QueryBuilder<T extends object, O extends object = T> extends Builde
     return this;
   }
 
-  // Where a jsonb key contains a value (using @> containment operator)
+  // Where a JSON column contains a JSON value (PostgreSQL: settings @> $1::jsonb)
   whereJsonContains<K extends ColumnNames<T>>(path: K, value: JSONValue): this {
-    const paramKey = `$${this.params.length+1}`;
-    // Converts path like "metadata" and checks containment
-    this.conditions.push(
-      `${this.hydrator.sqlName(path)} @> ${paramKey}::jsonb`
-    );
     this.params.push(JSON.stringify(value));
+    this.conditions.push(this.dialect.jsonContains(this.hydrator.sqlName(path), `$${this.params.length}`));
     return this;
   }
 
-  // Where a nested jsonb property equals a text/number value (using ->>)
+  // Where a nested JSON property equals a text/number value (PostgreSQL: settings -> $1::text ->> $2::text = $3)
   whereJsonEquals<K extends ColumnNames<T>>(column: K, jsonPath: string[], value: JSONValue): this {
-    // the key names are parameters too, never SQL: settings -> $1::text ->> $2::text = $3
-    const accessor = jsonPath.reduce((acc, key, idx) => {
-      const op = idx === jsonPath.length - 1 ? '->>' : '->';
+    // the key names are parameters too, never SQL
+    const keys = jsonPath.map((key) => {
       this.params.push(key);
-      return `${acc} ${op} $${this.params.length}::text`;
-    }, this.hydrator.sqlName(column));
+      return `$${this.params.length}`;
+    });
+    const accessor = this.dialect.jsonText(this.hydrator.sqlName(column), keys);
 
     this.params.push(value);
     this.conditions.push(`${accessor} = $${this.params.length}`);
@@ -449,7 +446,7 @@ export class QueryBuilder<T extends object, O extends object = T> extends Builde
       throw new LakesError("LakesORM: update() needs at least one column to set");
     }
     // updated_at is set by the database unless the values set it themselves
-    if (this.touchesUpdatedAt && values.updatedAt === undefined) sets.push('updated_at = NOW()');
+    if (this.touchesUpdatedAt && values.updatedAt === undefined) sets.push(`updated_at = ${this.dialect.now()}`);
 
     const conditions = [...through.conditions, ...[this.whereConditionsSql()].filter(Boolean)];
 
@@ -457,7 +454,7 @@ export class QueryBuilder<T extends object, O extends object = T> extends Builde
     if (through.tables.length > 0) sql += ` FROM ${through.tables.join(', ')}`;
     if (conditions.length > 0) sql += ` WHERE ${conditions.join(' AND ')}`;
 
-    return { sql: `${sql} RETURNING ${this.tableName}.*`, params };
+    return { sql: `${sql} RETURNING ${this.dialect.returningAll(this.tableName)}`, params };
   }
 
   /**
@@ -569,10 +566,10 @@ export class QueryBuilder<T extends object, O extends object = T> extends Builde
       params: this.whereValues()
     };
 
-    // { count: "5" }: PostgreSQL returns COUNT(*) as a string
-    const data = await this.readFirstRow(query) as { count: string | number };
+    // the row's one column: { count: "5" } (PostgreSQL, as a string), { "COUNT(*)": 5 } (SQLite)
+    const data = await this.readFirstRow(query) as Record<string, string | number>;
 
-    return  Number(data.count);
+    return Number(Object.values(data)[0]);
   }
 
   /**

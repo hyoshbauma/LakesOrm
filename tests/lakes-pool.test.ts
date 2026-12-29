@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { LakesPool } from "../src/database/lakes/tools/lakes-pool";
+import { LakesPool } from "../src/database/lakes/pools/lakes-pool";
 import { ConfigurationError } from "../src/database/lakes/tools/lakes-error";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { X509Certificate } from "node:crypto";
@@ -154,12 +154,13 @@ test("SSL_PATH: a missing file, a file that is not PEM, or SSL_MODE=false is a C
   }
 });
 
-test("wait time: infinite for pgsql and 10 seconds for mysql by default", () => {
+test("wait time: infinite for pgsql, 5 seconds for sqlite and 10 seconds for mysql by default", () => {
   delete process.env.CONNECTION_WAIT_TIME;
   expect(LakesPool.waitTime("pgsql")).toBe("infinite");
   expect(LakesPool.waitTime()).toBe("infinite");
+  expect(LakesPool.waitTime("sqlite")).toBe(5);
   expect(LakesPool.waitTime("mysql")).toBe(10);
-  expect(LakesPool.DEFAULT_WAIT_TIME).toEqual({ pgsql: "infinite", mysql: 10 });
+  expect(LakesPool.DEFAULT_WAIT_TIME).toEqual({ pgsql: "infinite", sqlite: 5, mysql: 10 });
 });
 
 test("CONNECTION_WAIT_TIME sets the pgsql wait time in seconds, or infinite; mysql keeps 10 seconds", () => {
