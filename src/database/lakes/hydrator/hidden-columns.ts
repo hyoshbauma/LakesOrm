@@ -18,6 +18,7 @@ export function registerHidden(table: string, model: Function, hidden: () => rea
 /** The hidden columns (as the models wrote them) of a table, from every model class made so far. */
 export function hiddenOf(table: string): string[] {
   const models = tables.get(table);
+  // no model class of this table made yet: nothing hidden
   if (!models) return [];
   return [...new Set([...models.values()].flatMap((hidden) => [...hidden()]))];
 }

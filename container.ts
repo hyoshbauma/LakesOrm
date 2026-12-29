@@ -2,14 +2,20 @@ import 'reflect-metadata'
 import { LakesError } from './src/database/lakes/tools/lakes-error';
 import { lakesLogger } from './src/database/lakes/tools/lakes-logger';
 
-// Decorator factory with configuration options transient
+/**
+ * Marks a class the container can build: it reads the types of its constructor parameters
+ * (design:paramtypes) and builds them first. Each register() builds the class once.
+ */
 export function Injectable() {
   return function (target: Function) {
     Reflect.defineMetadata('injectable', true, target);
   };
 }
 
-// Decorator factory with configuration options 
+/**
+ * Makes a class a singleton: every `new` returns the first instance made. The wrapper keeps the class's
+ * name, since the container stores instances by name.
+ */
 export function Singleton<T extends { new (...args: any[]): {} }>(constructor: T) {
   let instance: T | null = null;
 
@@ -39,11 +45,19 @@ type Constructor<T = object> = new (...args: any[]) => T;
 // constructor parameter types with no class to build: interfaces and unions come out as Object
 const NOT_INJECTABLE = new Set<unknown>([Object, String, Number, Boolean, Symbol, BigInt, Array, Function, Promise]);
 
+/**
+ * A small dependency-injection container: register() builds each class, and the classes its
+ * constructor needs, once; get() returns the instance.
+ *
+ *   const container = new Container().register([UserService]);
+ *   const service = container.get(UserService);
+ */
 export class Container {
 
   // instances by class name (@Singleton keeps the original name for this reason)
   protected dependencies = new Map<string, object>();
 
+  /** Builds every class of `deps` (and what their constructors need) once; returns the container, for chaining. */
   register(deps: Constructor[]) {
     for (const target of deps) {
       this.resolve(target);
@@ -74,12 +88,14 @@ export class Container {
     return this.instantiate(target, children);
   }
 
+  // makes the instance and keeps it under the class name
   private instantiate(target: Constructor, args: unknown[] = []): object {
     const instance = new target(...args);
     this.dependencies.set(target.name, instance);
     return instance;
   }
 
+  /** The instance of `serviceClass`; a LakesError when it was not registered. */
   public get<T extends Constructor>(serviceClass: T): InstanceType<T> {
     const instance = this.dependencies.get(serviceClass.name);
     if (!instance) {
@@ -88,10 +104,12 @@ export class Container {
     return instance as InstanceType<T>;
   }
 
+  /** The same as get(). */
   getInstanceOf<T extends Constructor>(serviceClass: T): InstanceType<T> {
     return this.get(serviceClass);
   }
 
+  /** Logs the names of the registered classes. */
   showDependencies(): void
   {
     lakesLogger().info(`Registered: ${[...this.dependencies.keys()].join(', ')}`);

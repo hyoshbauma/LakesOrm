@@ -16,6 +16,7 @@ const MIGRATION_TABLES = new Set(['schema_migrations', 'schema_migrations_lock']
 // the names the generated files import: a table class can't take one of them
 const RESERVED = new Set(['BaseModel', 'Injectable', 'Singleton', 'DB', 'AbstractMigration', 'DatabaseSchema', 'ColumnNames', 'Migration', 'sqlType']);
 
+// a name a TypeScript identifier and an unquoted SQL name can both be
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 // format_type() of PostgreSQL -> the DataType of addColumn()
@@ -37,10 +38,13 @@ const TS_TYPES: Record<string, string> = {
   json: 'unknown', jsonb: 'unknown', bytea: 'Buffer',
 };
 
+// pg_type.typname of a column filled by a sequence (nextval) -> the SERIAL type that makes one
 const SERIALS: Record<string, string> = { int2: 'SMALLSERIAL', int4: 'SERIAL', int8: 'BIGSERIAL' };
 
+// confdeltype / confupdtype -> the foreignKeyAction of addColumn(); 'a' (no action) is left out
 const ACTIONS: Record<string, string> = { r: 'RESTRICT', c: 'CASCADE', n: 'SET NULL', d: 'SET DEFAULT' };
 
+// a column default PostgreSQL shows -> the defaultFn of addColumn()
 const DEFAULT_FNS: Record<string, string> = {
   'now()': 'NOW()', 'current_timestamp': 'NOW()', 'current_date': 'CURRENT_DATE',
   'gen_random_uuid()': 'gen_random_uuid()', 'uuidv7()': 'uuidv7()',
@@ -64,6 +68,7 @@ const tsLiteral = (text: string) => `'${text.replaceAll('\\', '\\\\').replaceAll
 @Injectable()
 export class ImportTemplate {
 
+  /** @param toolServices names and migration timestamps */
   constructor(protected toolServices: ToolLakesService) {}
 
   /** database.json's name of a table: users -> user, as table -c names the table of user users; null when it can't be one */
@@ -387,6 +392,7 @@ ${settings.join('\n')}
 `;
   }
 
+  // the columns of the table's primary key; none when it has no primary key
   private primaryKey(table: DbTable): string[] {
     return table.constraints.find((c: DbConstraint) => c.kind === 'p')?.columns ?? [];
   }

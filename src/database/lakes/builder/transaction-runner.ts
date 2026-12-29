@@ -5,6 +5,7 @@ import type { TransactionContext } from "../interfaces/transaction";
 import { lakesLogger } from "../tools/lakes-logger";
 import { LakesError } from "../tools/lakes-error";
 
+// the SQL name of savepoint n, numbered per transaction: lakes_savepoint_1, lakes_savepoint_2...
 const savepointName = (n: number) => `lakes_savepoint_${n}`;
 
 /**
@@ -13,8 +14,13 @@ const savepointName = (n: number) => `lakes_savepoint_${n}`;
  */
 export class TransactionRunner {
 
+  // a plain LakesPool connection: clients come from the shared pool of the write database
   constructor(private readonly connection: LakesPool = new LakesPool()) {}
 
+  /**
+   * DB.transaction(work): runs `work` inside BEGIN ... COMMIT on one client, which every query made in
+   * `work` uses. Throws what `work` throws, after ROLLBACK. Inside an open transaction: a savepoint instead.
+   */
   async run<R>(work: () => Promise<R>): Promise<R> {
     const current = transactions.getStore();
     if (current?.open) return this.savepoint(current, work);
@@ -142,6 +148,7 @@ export class TransactionRunner {
     return this.connection.connectClient();
   }
 
+  // a client of its own and BEGIN on it; a client whose BEGIN failed is closed
   private async open(context: TransactionContext): Promise<void> {
     const client = await this.connect();
     try {
@@ -154,12 +161,14 @@ export class TransactionRunner {
     context.open = true;
   }
 
+  // a nested DB.beginTransaction(): a savepoint, ended by the next DB.commit() / DB.rollBack()
   private async beginLevel(context: TransactionContext): Promise<void> {
     const n = ++context.savepoints;
     await this.command(context.client, `SAVEPOINT ${savepointName(n)}`);
     (context.levels ??= []).push(n);
   }
 
+  // the open transaction of this code path, or a LakesError naming `method`
   private current(method: string): TransactionContext {
     const context = transactions.getStore();
     if (!context?.open) {
@@ -177,12 +186,14 @@ export class TransactionRunner {
     }
   }
 
+  // DB.commit() / DB.rollBack() end only a transaction DB.beginTransaction() opened
   private ownedByBegin(context: TransactionContext, method: string): void {
     if (!context.manual) {
       throw new LakesError(`LakesORM: DB.${method}() cannot end a DB.transaction(): it commits when its callback returns and rolls back when it throws`);
     }
   }
 
+  // the callback's work can't be released when the transaction it ran in has already ended
   private stillOpen(context: TransactionContext): void {
     if (!context.open) {
       throw new LakesError("LakesORM: the transaction ended inside a DB.transaction() callback; its work is not committed");

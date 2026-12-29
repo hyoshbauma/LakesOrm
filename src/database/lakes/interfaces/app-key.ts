@@ -1,4 +1,4 @@
-/** What writeToEnv() did. */
+/** What DatabaseKeyCtl.writeToEnv() did. */
 export interface AppKeyWritten {
   /** The .env file written. */
   path: string;

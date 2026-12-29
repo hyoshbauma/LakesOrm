@@ -5,6 +5,7 @@ import { LakesPool } from "./lakes-pool";
 // the schema that is read: the one the models' unqualified table names resolve to
 const SCHEMA = 'public';
 
+// the ordinary and partitioned tables (partitions left out), by name
 const TABLES_SQL = `
 SELECT c.relname::text AS name
 FROM pg_class c
@@ -12,6 +13,8 @@ JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = $1 AND c.relkind IN ('r', 'p') AND NOT c.relispartition
 ORDER BY c.relname`;
 
+// every column, in table order: its full type, the type's name and kind (enum, array element...), nullability,
+// default, identity and generated flags
 const COLUMNS_SQL = `
 SELECT c.relname::text AS table_name, a.attname::text AS name,
   format_type(a.atttypid, a.atttypmod) AS type,
@@ -29,6 +32,7 @@ LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
 WHERE n.nspname = $1 AND c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped
 ORDER BY c.relname, a.attnum`;
 
+// primary keys, uniques, foreign keys, checks and exclusions, with their columns in order and the target of a foreign key
 const CONSTRAINTS_SQL = `
 SELECT c.relname::text AS table_name, con.conname::text AS name, con.contype::text AS kind,
   ARRAY(SELECT a.attname::text FROM unnest(con.conkey) WITH ORDINALITY k(attnum, ord)
@@ -65,6 +69,7 @@ WHERE n.nspname = $1 AND c.relkind IN ('r', 'p')
                   WHERE con.conindid = ix.indexrelid AND con.conrelid = ix.indrelid AND con.contype IN ('p', 'u', 'x'))
 ORDER BY c.relname, i.relname`;
 
+// the enum types and their labels, in order
 const ENUMS_SQL = `
 SELECT t.typname::text AS name,
   ARRAY(SELECT e.enumlabel::text FROM pg_enum e WHERE e.enumtypid = t.oid ORDER BY e.enumsortorder) AS labels
@@ -73,6 +78,7 @@ JOIN pg_namespace n ON n.oid = t.typnamespace
 WHERE n.nspname = $1 AND t.typtype = 'e'
 ORDER BY t.typname`;
 
+// a catalog row, snake_case as PostgreSQL sends it
 type Row = Record<string, any>;
 
 /**
@@ -84,6 +90,7 @@ export class LakesIntrospector {
   // not a constructor parameter, so the container does not inject one
   readonly connection = new LakesPool();
 
+  /** Reads every table of the schema (columns, constraints, indexes) and every enum type, camelCased into a DbSchema. */
   async readSchema(): Promise<DbSchema> {
     const query = (sql: string) => this.connection.rows<Row>({ sql, params: [SCHEMA] });
 
@@ -93,6 +100,7 @@ export class LakesIntrospector {
     const indexRows = await query(INDEXES_SQL);
     const enumRows = await query(ENUMS_SQL);
 
+    // the rows of one table, then each table put together from them
     const of = (rows: Row[], table: string) => rows.filter((row) => row.table_name === table);
 
     const tables: DbTable[] = tableRows.map((row) => ({

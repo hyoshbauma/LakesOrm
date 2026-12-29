@@ -14,6 +14,7 @@ import type { Paginated } from '../interfaces/model';
 /** A primary key value. */
 export type ModelKey = string | number;
 
+// the writable columns of a row type, exported for the projects' own types
 export type { WritableKeys, Writable };
 
 /**
@@ -33,6 +34,7 @@ export type ReadonlyKeys<T> = Exclude<keyof T, WritableKeys<T>>;
  * the whole model.
  */
 type ModelLike<R extends object> = { selectQuery(): QueryBuilder<R> };
+/** What hasMany(), hasOne() and belongsTo() take: the related model, or its class. */
 export type RelatedModel<R extends object> = ModelLike<R> | (new () => ModelLike<R>);
 
 
@@ -46,6 +48,7 @@ export type RelatedModel<R extends object> = ModelLike<R> | (new () => ModelLike
  */
 export abstract class BaseModel<T extends object = DatabaseSchema> {
 
+  // the table's SQL name (users, order_items)
   protected tableName: string;
   // the primary key column
   protected primaryKey: ColumnNames<T> = 'id' as ColumnNames<T>;
@@ -83,8 +86,8 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
   }
 
   /** DROP TABLE */
-  dropTable(): DeleteTableBuilder<T> {
-    return new DeleteTableBuilder<T>(this.tableName);
+  dropTable(): DeleteTableBuilder {
+    return new DeleteTableBuilder(this.tableName);
   }
 
   // ---------------------------------------------------------------------------
@@ -551,6 +554,7 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
     return model.tableName.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase());
   }
 
+  // the model instance of a relation given as a class or an instance (a @Singleton class gives its one instance)
   private resolve<R extends object>(related: RelatedModel<R>): BaseModel<R> {
     return (typeof related === 'function' ? new related() : related) as BaseModel<R>;
   }

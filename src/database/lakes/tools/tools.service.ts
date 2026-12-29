@@ -4,12 +4,11 @@ import type { DateTimeLakes } from "../interfaces/structure";
 import { uuidv4, uuidv7 } from "./uuid";
 
 
+/** Small helpers the CLI services share: names, UUIDs, and the timestamps of migration file names. */
 @Injectable()
 export class ToolLakesService 
 {
-    /*
-    * capitalize First Letter
-    **/
+    /** `str` with its first letter in upper case: 'user' → 'User'. An empty text is returned as it is. */
     capitalizeFirstLetter(str: string): string {
         if (!str) return str;
         return str.charAt(0).toUpperCase() + str.slice(1);
@@ -27,6 +26,7 @@ export class ToolLakesService
         return uuidv7();
     }
 
+    /** The parts of `date` (local time), each but the year padded to two digits: { yeah: 2026, month: '12', day: '05', ... }. */
     getDateTime(date:Date = new Date()): DateTimeLakes {
         // getMonth() is 0-indexed, so add 1
         const dateTime:  DateTimeLakes = {

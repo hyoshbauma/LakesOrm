@@ -39,6 +39,7 @@ export class CreateBuilder<T extends object> extends BuilderCore {
   protected tableName: string;
   private data: Record<string, unknown> = {};
 
+  // the table name is checked for SQL, and the encrypted columns kept in snake_case, as rows are written
   constructor(table: string, encryptedColumns: string[]) {
     super();
     this.tableName = this.hydrator.sqlName(table, 'table');
@@ -57,6 +58,7 @@ export class CreateBuilder<T extends object> extends BuilderCore {
     return this;
   }
 
+  /** The INSERT ... RETURNING * and its parameters; DEFAULT VALUES when no column is set. */
   build(): BuiltQuery {
     // the database cannot generate an encrypted id: it is generated here, once, so build() is repeatable
     if (this.encryptedIds.includes('id') && this.data.id == null) this.data.id = this.hydrator.newId();
@@ -91,6 +93,7 @@ export class InsertBuilder<T extends object> extends BuilderCore {
   protected tableName: string;
   private rows: T[] = [];
 
+  // the table name is checked for SQL, and the encrypted columns kept in snake_case, as rows are written
   constructor(table: string, encryptedColumns: string[]) {
     super();
     this.tableName = this.hydrator.sqlName(table, 'table');
@@ -103,6 +106,7 @@ export class InsertBuilder<T extends object> extends BuilderCore {
     return this;
   }
 
+  /** The INSERT of every row, in one statement. Throws a LakesError without any row. */
   build(): BuiltQuery {
     if (this.rows.length === 0) {
       throw new LakesError("LakesORM: insertQuery() needs at least one row in values()");
@@ -140,6 +144,7 @@ export class UpsertQueryBuilder<T extends object> extends BuilderCore {
   private conflictColumns: string[] = [];
   private updateColumns: string[] = [];
 
+  // the table name is checked for SQL, and the encrypted columns kept in snake_case, as rows are written
   constructor(table: string, encryptedColumns: string[]) {
     super();
     this.tableName = this.hydrator.sqlName(table, 'table');
@@ -164,6 +169,7 @@ export class UpsertQueryBuilder<T extends object> extends BuilderCore {
     return this;
   }
 
+  /** The INSERT ... ON CONFLICT. Throws a LakesError without any row or without conflictOn(). */
   build(): BuiltQuery {
     if (this.rows.length === 0) {
       throw new LakesError("LakesORM: upsertQuery() needs at least one row in values()");
@@ -172,6 +178,7 @@ export class UpsertQueryBuilder<T extends object> extends BuilderCore {
       throw new LakesError("LakesORM: upsertQuery() needs the conflictOn() columns");
     }
 
+    // encrypted ids are generated once, so build() is repeatable
     this.rows = this.hydrator.withIds(this.rows);
 
     const rows = this.rows.map(row => this.hydrator.convertKeysToSnakeCase(definedOnly(row)) as Record<string, unknown>);
@@ -214,6 +221,7 @@ abstract class FilteredWrite<T extends object> extends BuilderCore {
   private filtered = false;
   private everyRow = false;
 
+  // `statement` names the model method in the error of checkFiltered()
   constructor(table: string, encryptedColumns: string[], private readonly statement: 'updateQuery' | 'deleteQuery') {
     super();
     this.tableName = this.hydrator.sqlName(table, 'table');
@@ -227,6 +235,7 @@ abstract class FilteredWrite<T extends object> extends BuilderCore {
     return super.withEncryptedIds(columns);
   }
 
+  // updated_at is set by the inner query's buildUpdate(), so it needs the setting too
   override withTimestamps(on: boolean): this {
     this.query.withTimestamps(on);
     return super.withTimestamps(on);
@@ -248,12 +257,14 @@ abstract class FilteredWrite<T extends object> extends BuilderCore {
     return this;
   }
 
+  /** WHERE column IS NULL. */
   whereNull<K extends ColumnNames<T>>(column: K): this {
     this.query.whereNull(column);
     this.filtered = true;
     return this;
   }
 
+  /** WHERE column IS NOT NULL. */
   whereNotNull<K extends ColumnNames<T>>(column: K): this {
     this.query.whereNotNull(column);
     this.filtered = true;
@@ -266,6 +277,7 @@ abstract class FilteredWrite<T extends object> extends BuilderCore {
     return this;
   }
 
+  /** Throws a LakesError when there is no condition and all() was not called. */
   protected checkFiltered(): void {
     if (!this.filtered && !this.everyRow) {
       throw new LakesError(`LakesORM: ${this.statement}() without where() would change every row of ${this.tableName}; call all() if that is meant`);
@@ -278,6 +290,7 @@ abstract class FilteredWrite<T extends object> extends BuilderCore {
 export class UpdateBuilder<T extends object> extends FilteredWrite<T> {
   private updates: Record<string, unknown> = {};
 
+  // the inner query keeps the conditions; this builder keeps the new values
   constructor(table: string, encryptedColumns: string[]) {
     super(table, encryptedColumns, 'updateQuery');
   }
@@ -291,6 +304,7 @@ export class UpdateBuilder<T extends object> extends FilteredWrite<T> {
     return this;
   }
 
+  /** The UPDATE ... RETURNING * and its parameters. Throws a LakesError without where() or all(). */
   build(): BuiltQuery {
     this.checkFiltered();
     return this.query.buildUpdate(this.updates, true);
@@ -308,10 +322,12 @@ export class UpdateBuilder<T extends object> extends FilteredWrite<T> {
 /** DELETE the rows that match: `orderTable.deleteQuery().where('status', 'cancelled').execute()`. */
 export class DeleteQueryBuilder<T extends object> extends FilteredWrite<T> {
 
+  // encrypted columns are needed to encrypt the values of the conditions
   constructor(table: string, encryptedColumns: string[] = []) {
     super(table, encryptedColumns, 'deleteQuery');
   }
 
+  /** The DELETE and its parameters. Throws a LakesError without where() or all(). */
   build(): BuiltQuery {
     this.checkFiltered();
     return this.query.buildDelete(true);
@@ -347,6 +363,7 @@ export class InsertUsingBuilder<T extends object> extends BuilderCore {
   private source?: SelectSource;
   private constants: Record<string, unknown> = {};
 
+  // the table name is checked for SQL, and the encrypted columns kept in snake_case, as rows are written
   constructor(table: string, encryptedColumns: string[]) {
     super();
     this.tableName = this.hydrator.sqlName(table, 'table');
@@ -371,6 +388,7 @@ export class InsertUsingBuilder<T extends object> extends BuilderCore {
     return this;
   }
 
+  /** The INSERT ... SELECT and its parameters. Throws a LakesError without columns() or from(). */
   build(): BuiltQuery {
     if (this.targetColumns.length === 0) {
       throw new LakesError("LakesORM: insertUsingQuery() needs at least one column in columns()");

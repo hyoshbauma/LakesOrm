@@ -1,3 +1,6 @@
+// query-transaction.ts
+// TransactionBuilder: operations queued with addOperation() (and savepoints) that commit() runs in one
+// transaction on one client; build() prints the SQL without running it.
 import type { PoolClient } from "pg";
 import { LakesPool, transactionOperations } from "../tools/lakes-pool";
 import { lakesLogger } from "../tools/lakes-logger";
@@ -6,14 +9,14 @@ import { LakesError, toLakesOrmError } from "../tools/lakes-error";
 
 
 /**
- * Defines the types of operations that can occur within a transaction.
+ * An operation queued in a TransactionBuilder: it sends its queries with `client.query(sql, params)`.
  */
 type TransactionOperation = (client: PoolClient) => Promise<void>;
 
 // what commit() runs, in order: an operation, or a savepoint made by savePoint()
 type TransactionStep = { operation: TransactionOperation } | { savepoint: string };
 
-// The Transaction Manager Class
+// A transaction built step by step: begin(), addOperation() / savePoint(), then commit()
 export class TransactionBuilder {
 
     private client: PoolClient | null = null;
@@ -25,7 +28,7 @@ export class TransactionBuilder {
     private readonly connection = new LakesPool();
 
     /**
-     *  Start the transaction
+     * Starts the queue: addOperation() and savePoint() need it. BEGIN itself is sent by commit().
      */
     async begin(): Promise<void>{
         // no connection is taken yet: commit() takes one and always gives it back, so code that throws
@@ -33,10 +36,7 @@ export class TransactionBuilder {
         this.isTransactionActive = true;
     }
 
-    /**
-     *  Acquire a client from the pool
-     * @param PoolClient The async function to get PoolClient.
-     */
+    // a client of its own from the pool, kept in this.client until commit() gives it back
     private async getPoolClient (): Promise<PoolClient>{
         return this.client = await this.connection.connectClient();
     }

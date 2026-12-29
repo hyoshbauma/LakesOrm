@@ -7,10 +7,11 @@ import { LakesError } from "../tools/lakes-error";
 import { lakesLogger } from "../tools/lakes-logger";
 
 
+/** Writes and deletes the model file of a table (src/database/lakes/tables/<name>.ts): its interface and its model class. */
 @Injectable()
 export class TableTemplate {
 
-  // Define the structure of each table
+  /** `table -c`: writes the model file of `table`, with an interface holding id, createdAt and updatedAt to fill in. */
   async createFile(table: TableSchema) : Promise<void> {
 
   const tableName = table.name;
@@ -70,9 +71,7 @@ export class ${tableClass}Table extends BaseModel<${tableClass}>{
   }
 
 
-  /**
-   *  drop table
-   * **/
+  /** `table -d`: deletes the model file of `table`; a warning when it is not there. */
   async  deleteFile(table: TableSchema)
   {
 
@@ -83,7 +82,7 @@ export class ${tableClass}Table extends BaseModel<${tableClass}>{
     // Check if the file exists (returns a Promise<boolean>)
     const fileExists = await file.exists(); 
 
-    // create file if it doesn't exist
+    // nothing to delete: say so and stop
     if (!fileExists)
     {
       lakesLogger().warn(`LakesORM: ${tablePath} does not exist; nothing to delete`);

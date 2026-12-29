@@ -8,12 +8,20 @@ import { LakesError } from "../tools/lakes-error";
 import { lakesLogger } from "../tools/lakes-logger";
 
 
+/**
+ * Writes and deletes the migration files of a table (src/database/lakes/migration/): the create migration of
+ * `table -c` and the alter migrations of `table -a`.
+ */
 @Injectable()
 export class MigrationTemplate {
 
+  /** @param toolServices names and timestamps */
   constructor(protected toolServices : ToolLakesService){}
 
-  // Define the structure of each table
+  /**
+   * `table -c`: writes `<timestamp>_create_<name>.ts`, a migration whose up() creates the table (id and
+   * timestamps to start with) and whose down() drops it. Returns the file name.
+   */
   async createFile(table: TableSchema) : Promise<string> {
 
   const tableName = table.name;
@@ -135,9 +143,7 @@ export class Migration implements AbstractMigration<${tableClass}> {
   }
 
 
-  /**
-   *  delete Table Migration File, and the alter migrations of the table
-   * **/
+  /** `table -d`: deletes the create migration of the table and its alter migrations; a warning for a file that is not there. */
   async  deleteFile(table: TableSchema)
   {
     await this.deleteAlterFiles(table);
@@ -145,7 +151,7 @@ export class Migration implements AbstractMigration<${tableClass}> {
     await this.deleteMigrationFile(`${table.migration}_create_${table.name}`, `table ${table.class} Migration file`);
   }
 
-  /** delete the alter migrations `table -a` made for the table; returns their file names */
+  /** Deletes the alter migrations `table -a` made for the table; returns their file names. */
   async deleteAlterFiles(table: TableSchema): Promise<string[]>
   {
     const names = (table.alterations ?? []).map((timestamp) => `${timestamp}_alter_${table.name}`);
@@ -155,6 +161,7 @@ export class Migration implements AbstractMigration<${tableClass}> {
     return names;
   }
 
+  // deletes one migration file; `label` names it in the messages
   private async deleteMigrationFile(fileName: string, label: string)
   {
     const tableMigrationPath: string = `${lakesTableMigrationPath}/migration/${fileName}.ts`;
@@ -164,7 +171,7 @@ export class Migration implements AbstractMigration<${tableClass}> {
     // Check if the file exists (returns a Promise<boolean>)
     const fileExists = await file.exists(); 
 
-    // create file if it doesn't exist
+    // nothing to delete: say so and stop
     if (!fileExists)
     {
       lakesLogger().warn(`LakesORM: ${tableMigrationPath} does not exist; nothing to delete`);

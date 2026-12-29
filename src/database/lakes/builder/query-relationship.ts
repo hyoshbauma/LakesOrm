@@ -1,6 +1,7 @@
-// query-builder.ts
+// query-relationship.ts
+// QueryWithBuilder: a SELECT of the parent rows, then one query per relation of withOnly(), whose rows
+// are attached to their parents under the relation's name (eager loading, no N+1 queries).
 import type { BuiltQuery, WhereCondition } from "../interfaces/structure";
-import type { DatabaseSchema } from "../interfaces/schema";
 import type { ColumnNames, ColumnType, JSONValue, Operator, ValueOperator } from "../types/type-db";
 import { BuilderCore } from "../abstracts/builder-core";
 import { belongsTo } from "../interfaces/belongto";
@@ -10,9 +11,9 @@ import type { RelatedQueryModel } from '../interfaces/belongto';
 // a row as loaded, before the relations are attached
 type Row = Record<string, unknown>;
 
-// The main query builder class
-// T is the current table type, S is the full schema
-export class QueryWithBuilder<T extends object, S extends object = DatabaseSchema> extends BuilderCore {
+// The query of with(): the parents' SELECT and the relations to attach to them
+// T is the current table type
+export class QueryWithBuilder<T extends object> extends BuilderCore {
   protected tableName: string;
   private selectedColumns: string[] = [];
   private whereConditions: WhereCondition[] = [];
@@ -30,6 +31,7 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
   // usePrimary(): these queries run on the write database (DATABASE_URL, or the writes of database-config.ts), not on a read replica
   private onPrimary = false;
 
+  // the table name is checked for SQL; the encrypted columns are kept in snake_case, as in the rows
   constructor(table: string, encryptedColumns: string[]  = []) {
     super();
     this.tableName = this.hydrator.sqlName(table, 'table');
@@ -61,7 +63,11 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
     return this;
   }
 
-  // selete also  only this table
+  /**
+   * A relation to load with the parents: its rows come from the related model's own query and are
+   * attached under the relation's name (or the related table's). Throws a LakesError for a second
+   * relation under the same key.
+   */
   withOnly(table: belongsTo):this{
 
     const tableTwoRepository = table.targetModel as RelatedQueryModel;
@@ -78,7 +84,7 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
     // push the foreign key
     this.foreignKeys.push(table.foreignKey);
 
-    // push the foreign key
+    // push the parent's column the foreign key points at (id by default)
     this.tableKeys.push(table.tableKey ?? 'id');
 
     // keep the related model: it loads its own rows
@@ -89,6 +95,7 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
     return this;
   }
 
+  /** WHERE on the parent rows; where('status', 'paid') means where('status', '=', 'paid'). The value is a parameter. */
   where<K extends ColumnNames<T>>(
     column: K,
     value: ColumnType<T, K>
@@ -103,6 +110,7 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
     operatorOrValue: unknown,
     ...rest: unknown[]
   ): this {
+    // two arguments: an equality, unless the second one is IS NULL / IS NOT NULL
     const isNullCheck = operatorOrValue === 'IS NULL' || operatorOrValue === 'IS NOT NULL';
     const requested = (rest.length === 0 && !isNullCheck ? '=' : operatorOrValue) as string;
     const value = rest.length === 0 ? (isNullCheck ? undefined : operatorOrValue) : rest[0];
@@ -117,6 +125,7 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
     return this;
   }
 
+  /** WHERE column IN (...) on the parent rows; an empty list matches no row. */
   whereIn<K extends ColumnNames<T>>(column: K, values: ColumnType<T, K>[]):this{
     // an empty list matches nothing
     if (values.length === 0) {
@@ -188,7 +197,8 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
     return this;
   }
 
-  // Build the final SQL query
+  // The parents' SELECT, as a list of one query: the relations' queries depend on the parent rows,
+  // so execute() builds them
   build(): BuiltQuery[] {
     const parts: string[] = [];
 
@@ -309,7 +319,7 @@ export class QueryWithBuilder<T extends object, S extends object = DatabaseSchem
       // the column of this table the foreign key points at: id unless tableKey says otherwise
       const tableKey: string = this.tableKeys[relation];
 
-      // Use the map() method to iterate over the list and return a new array of just the keys.
+      // the parents' key values, which the related rows are fetched by
       const keysList: unknown[] = responseOne.map(item => item[tableKey]);
 
       if (keysList.some(key => key === undefined)) {

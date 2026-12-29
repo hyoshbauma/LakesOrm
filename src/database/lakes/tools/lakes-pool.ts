@@ -16,6 +16,7 @@ import { databaseConfigPath } from './files-location';
 import { warnOnce, lakesLogger } from './lakes-logger';
 import type { DatabaseConfig, DatabaseConnectionConfig } from '../interfaces/database-config';
 
+// the two lists of databases in database-config.ts
 type DatabaseList = 'writes' | 'replicas';
 
 /**
@@ -405,6 +406,7 @@ export class LakesPool {
     return url;
   }
 
+  // a postgres:// URL of an entry that can't be parsed: a ConfigurationError that names the entry, never the URL (it holds the password)
   private static checkEntryUrl(url: string, name: string): void {
     if (!/^postgres(ql)?:\/\//i.test(url)) return;
     try {
@@ -514,14 +516,14 @@ export class LakesPool {
     };
   }
 
+  /** The longest CONNECTION_WAIT_TIME, in seconds: the longest timer JavaScript runs (2^31 - 1 ms, about 24.8 days). */
+  static readonly MAX_WAIT_TIME = 2_147_483.647;
+
   /**
    * How long a query waits for a connection with `driver`, in seconds. For pgsql, CONNECTION_WAIT_TIME
    * from .env: 'infinite', or a number of seconds above 0 (30, 2.5); 'infinite' when it is not set.
    * For mysql, always 10. Anything else in CONNECTION_WAIT_TIME is a ConfigurationError.
    */
-  /** The longest CONNECTION_WAIT_TIME, in seconds: the longest timer JavaScript runs (2^31 - 1 ms, about 24.8 days). */
-  static readonly MAX_WAIT_TIME = 2_147_483.647;
-
   static waitTime(driver: string = 'pgsql'): LakesPoolWaitTime {
     const fallback = LakesPool.DEFAULT_WAIT_TIME[driver] ?? LakesPool.DEFAULT_WAIT_TIME.pgsql!;
     if (!LakesPool.WAIT_TIME_DRIVERS.includes(driver)) return fallback;
@@ -851,6 +853,8 @@ export class LakesPool {
     return this.send(sql, params, connection ?? this.lakesOrm.db);
   }
 
+  // runs one query on a pool or a client, counting it in the pool's inFlight while it runs (what load() reads);
+  // a failure becomes a LakesError through failure()
   private async send(sql: string, params: unknown[], target: LakesPool | PoolClient): Promise<QueryResult | QueryResult[]> {
     const pool = target instanceof LakesPool ? target : undefined;
     if (pool) pool.inFlight++;

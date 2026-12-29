@@ -8,6 +8,10 @@ import { LakesError } from '../tools/lakes-error';
 import { databaseConfigPath } from '../tools/files-location';
 import type { DatabaseConfigStyle, DatabaseConfigWritten, DatabaseReplicasRemoved } from '../interfaces/database-config';
 
+/**
+ * Writes the project's src/database/lakes/database-config.ts (`lakes database -c`), lists the .env variables it
+ * reads with the values a new .env gets, and removes its read replicas (`-c -r`).
+ */
 @Injectable()
 export class DatabaseConfigTemplate {
 
@@ -60,6 +64,7 @@ export class DatabaseConfigTemplate {
     return options.replicas === false ? values.filter(([name]) => !DatabaseConfigTemplate.isReplicaVariable(name)) : values;
   }
 
+  // every variable of the file of `style`, with the value a new .env gets
   private allEnvValues(style: DatabaseConfigStyle, databaseUrl: string | undefined): [string, string][] {
     const settings = DatabaseConfigTemplate.SETTINGS.map(([, variable, value]): [string, string] => [variable, value]);
     if (style === 'url') return [...settings, ['DATABASE_URL', databaseUrl ?? ''], ['DATABASE_READ_URL', '']];

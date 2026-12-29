@@ -9,6 +9,10 @@ import type { TableSettings } from '../interfaces/encryption';
  * leave out the table's hidden columns.
  */
 export class RowMapper {
+  /**
+   * @param encrypted The table's encrypted columns and ids and its hidden columns (snake_case).
+   * @param names How keys turn into column names and back.
+   */
   constructor(
     private readonly encrypted: TableSettings,
     private readonly names: LakesNamingStrategy = naming,
@@ -62,6 +66,7 @@ export class RowMapper {
     return rows.map((row) => this.fromDatabase(row));
   }
 
+  // the value of one key of a row read back: decrypted when it is an encrypted column, camelCased inside when it is JSON
   private readColumn(key: string, value: unknown, nested: boolean): unknown {
     // encrypted ids are columns of the row itself, not keys inside a JSON value
     if (!nested && this.encrypted.ids.includes(key)) return LakesCrypto.decryptId(value);

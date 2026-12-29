@@ -1,6 +1,7 @@
 // query-builder.ts
+// QueryBuilder: a typed SELECT on one table (select, where, order, limit, aggregates), and update() /
+// delete() on the rows it matches. Reads go to a read replica when there is one (LakesPool.readRows()).
 import type { BuiltQuery, WhereCondition } from "../interfaces/structure";
-import type { DatabaseSchema } from "../interfaces/schema";
 import type { Aliased, AliasedRow, ColumnNames, JSONValue, Operator, QualifiedColumn, QualifiedType, SelectAliases, SelectColumn, Selected, SelectedTypes, ValueOperator } from "../types/type-db";
 import { BuilderCore, ColumnRef } from "../abstracts/builder-core";
 import type { UpdateValues } from "../types/type-db";
@@ -8,9 +9,9 @@ import { LakesError } from "../tools/lakes-error";
 import { LakesCrypto } from "../tools/lakes-crypto";
 
 // The main query builder class
-// T is the current table type, S is the full schema
+// T is the current table type
 // O is the row type of the table itself, what update() writes: T until joins add other tables' columns
-export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O extends object = T> extends BuilderCore {
+export class QueryBuilder<T extends object, O extends object = T> extends BuilderCore {
   protected tableName: string;
   private selectedColumns: string[] = [];
   private whereConditions: WhereCondition[] = [];
@@ -35,6 +36,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
   // type only: the keys aliases add to the rows ({ contact: string }). Unknown without aliases.
   declare readonly __aliases?: unknown;
 
+  // the table name is checked for SQL; the encrypted columns are kept in snake_case, as in the rows
   constructor(table: string, encryptedColumns: string[]  = []) {
     super();
     this.tableName = this.hydrator.sqlName(table, 'table');
@@ -86,6 +88,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
     return this;
   }
 
+  // 'column as alias' in select(), and the names an alias may have
   private static readonly ALIAS = /^\s*(\S+)\s+as\s+(\S+)\s*$/i;
   private static readonly ALIAS_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
@@ -109,6 +112,8 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
     return `${source} AS ${name}`;
   }
 
+  // adds FN(column) AS alias to the SELECT; COUNT/SUM/AVG are read back as numbers. Throws a LakesError
+  // for * with another function than COUNT, or for an encrypted column (except COUNT)
   private aggregate(fn: 'COUNT' | 'SUM' | 'AVG' | 'MIN' | 'MAX', column: string, alias: string, reader?: 'number'): any {
     const source = column === '*' && fn === 'COUNT' ? '*' : this.hydrator.sqlName(column);
     const call = `select${fn[0]}${fn.slice(1).toLowerCase()}('${column}')`;
@@ -214,6 +219,10 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
     return this;
   }
 
+  /**
+   * WHERE column operator value, joined to the other conditions by AND; the value is sent as a parameter.
+   * where('status', 'paid') means where('status', '=', 'paid'). The column may carry its table ('orders.id').
+   */
   where<K extends QualifiedColumn<T>>(
     column: K,
     value: QualifiedType<T, K>
@@ -244,6 +253,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
     return this;
   }
 
+  /** WHERE column IN (...), each value a parameter; an empty list matches no row. */
   whereIn<K extends QualifiedColumn<T>>(column: K, values: QualifiedType<T, K>[]):this{
     // an empty list matches nothing
     if (values.length === 0) {
@@ -530,8 +540,8 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
   }
 
   /**
-   * Transforms the QueryBuilder into a COUNT operation.
-   * Modifies the generic token to change downstream execution return types.
+   * The number of rows the query matches (SELECT COUNT(*) with the same joins and conditions; select(),
+   * order, limit and offset are ignored). With groupBy(), the number of groups.
    */
   async count(): Promise<number> {
     const parts: string[] = [];
@@ -565,14 +575,6 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
     return  Number(data.count);
   }
 
-  // get all the data from the query
-  async getRows(): Promise<T[]>
-  {
-    const query =  this.build();
-
-    return this.readRows(query);
-  }
-
   /**
    * Run this SELECT on the write database (DATABASE_URL, or the writes of database-config.ts) instead of a read replica: for a read
    * that must see a write made just before, which a replica may not have received yet.
@@ -593,6 +595,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
     return this.connection.readRows<R>(query, { primary: this.onPrimary });
   }
 
+  // the first row of a SELECT of this builder, or null; same database as readRows()
   private async readFirstRow<R>(query: BuiltQuery): Promise<R | null>
   {
     const rows = await this.readRows<R>(query);
@@ -623,7 +626,7 @@ export class QueryBuilder<T extends object, S extends object = DatabaseSchema, O
     return rows[0] ?? null;
   }
 
-  // the first row, or an error when there is none
+  // the first row, or a LakesError when there is none
   async firstOrFail<Q extends this>(this: Q): Promise<AliasedRow<T, Q>>
   {
     const row = await this.first();

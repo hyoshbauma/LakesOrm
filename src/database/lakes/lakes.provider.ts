@@ -12,16 +12,19 @@ import { ImportTemplate } from "./templates/import.template";
 import { LakesIntrospector } from "./tools/lakes-introspector";
 import { LakesPoolCheckCtl } from "./ctl/lakes-pool-check";
 
-// 
+/**
+ * The container of the CLI: builds every service the `lakes` commands use (templates, file service,
+ * migration runner, key, database configuration, import and check) once.
+ */
 @Injectable()
 export class LakesServiceProvider extends Container
 {
 
+  /** Builds every service of the CLI. */
   constructor(){
     super();
 
-    // Lakes Service Provider Initialization
-    // Register an on-demand generation factory function
+    // build every CLI service once; LakesCtlService, last, gets the others injected
     this.register([
       ToolLakesService, 
       TableTemplate, 
@@ -39,13 +42,12 @@ export class LakesServiceProvider extends Container
     
   }
 
-  /**
-   * GET the Migration 
-   * */
+  /** The migration runner. */
   getMigration(){
     return this.get(MigrationCtl);
   }
 
+  /** LakesCtlService: what the CLI runs, given to lakesOrmCtl(). */
   getLakesCtlOf(){
     return this.get(LakesCtlService);
   }

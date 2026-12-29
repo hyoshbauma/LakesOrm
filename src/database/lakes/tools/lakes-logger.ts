@@ -1,4 +1,4 @@
-// lakes-logger.service.ts
+// lakes-logger.ts
 //
 // Where LakesORM's messages go: progress of the CLI and of migrations, TransactionBuilder's report,
 // and warnings (APP_KEY not set...). The console by default; an application can send them to its
@@ -13,14 +13,17 @@ import type { LakesLogger } from '../interfaces/logger';
 
 /** Writes to the console; it looks the console methods up on every call, so spies and mocks of console still see the messages. */
 export class ConsoleLogger implements LakesLogger {
+  /** console.log */
   info(message: string): void {
     console.log(message);
   }
 
+  /** console.warn, with `detail` after the message when there is one */
   warn(message: string, detail?: unknown): void {
     if (detail === undefined) console.warn(message); else console.warn(message, detail);
   }
 
+  /** console.error, with `detail` after the message when there is one */
   error(message: string, detail?: unknown): void {
     if (detail === undefined) console.error(message); else console.error(message, detail);
   }
@@ -33,6 +36,7 @@ export class SilentLogger implements LakesLogger {
   error(): void {}
 }
 
+// the logger every message goes to: the console until setLakesLogger() is called
 let current: LakesLogger = new ConsoleLogger();
 
 /** Sends LakesORM's messages to `logger`; `null` silences them. */

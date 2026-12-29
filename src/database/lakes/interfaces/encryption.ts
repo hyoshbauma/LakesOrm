@@ -13,10 +13,15 @@ export interface HashOptions {
   cost?: number;
 }
 
+/** An encrypted value before it is base64-encoded: what LakesCrypto stores in an encrypted column. */
 export interface EncryptionResult {
+  /** The random initialisation vector, in hex. */
   iv: string;
+  /** The ciphertext, in hex. */
   encryptedData: string;
+  /** The HMAC of the IV and the ciphertext, in hex: a changed value fails to decrypt. */
   mac: string;
+  /** The authentication tag of an AEAD cipher, when the cipher makes one. */
   tag?: string;
 }
 
