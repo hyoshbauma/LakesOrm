@@ -71,10 +71,17 @@ export class ImportTemplate {
   /** @param toolServices names and migration timestamps */
   constructor(protected toolServices: ToolLakesService) {}
 
-  /** database.json's name of a table: users -> user, as table -c names the table of user users; null when it can't be one */
+  /**
+   * database.json's key of a table, in camelCase as table -c makes it: users -> user, order_items -> orderItem,
+   * person -> person (the model keeps the real SQL name); null when the name can't be one.
+   */
   static tableKey(table: string): string | null {
-    const key = table.endsWith('s') ? table.slice(0, -1) : table;
-    return /^[a-z][a-z0-9_]*$/.test(key) ? key : null;
+    const singular = table.endsWith('s') ? table.slice(0, -1) : table;
+    // snake_case: words of lowercase letters and digits joined by single _ (not order__item, item_)
+    if (!/^[a-z][a-z0-9]*(_[a-z0-9]+)*$/.test(singular)) return null;
+    const key = naming.toCamel(singular);
+    // the SQL table must come back from the key: naming.toTableName(key)
+    return naming.toSnake(key) === singular ? key : null;
   }
 
   /** The name of the migration that creates an imported table: its SQL name, as table -c names its migrations. */
@@ -98,9 +105,9 @@ export class ImportTemplate {
       }
     }
 
-    // the tables database.json already has: key -> its SQL name, made with the `s` of table -c
+    // the tables database.json already has: their SQL name (naming.toTableName(), as table -c makes it) -> key
     const known = new Map<string, { key: string; order: number }>();
-    for (const table of existing) known.set(`${table.name}s`, { key: table.name, order: -1 });
+    for (const table of existing) known.set(naming.toTableName(table.name), { key: table.name, order: -1 });
     const keys = new Set(existing.map((t) => t.name));
     const classes = new Set(existing.map((t) => t.class));
 
@@ -113,9 +120,9 @@ export class ImportTemplate {
       if (known.has(table.name)) { skip('already in database.json'); continue; }
 
       const key = ImportTemplate.tableKey(table.name);
-      if (!key) { skip('its name is not lowercase letters, digits and _ starting with a letter, which a model needs'); continue; }
+      if (!key) { skip('its name is not snake_case (lowercase letters, digits and single _, starting with a letter), which a model needs'); continue; }
       if (keys.has(key)) { skip(`database.json already has a table named ${key}`); continue; }
-      if (options.fileExists?.has(key)) { skip(`${lakesTablePath}/${key}.ts already exists`); continue; }
+      if (options.fileExists?.has(key)) { skip(`${lakesTablePath}/${naming.toFileName(key)}.ts already exists`); continue; }
       if (table.columns.length === 0) { skip('it has no columns'); continue; }
 
       const badColumn = table.columns.find((c) => !IDENTIFIER.test(c.name));
@@ -127,8 +134,7 @@ export class ImportTemplate {
         }
       }
 
-      let className = this.className(key);
-      if (classes.has(className) || RESERVED.has(className)) className = this.toolServices.capitalizeFirstLetter(key);
+      let className = this.toolServices.capitalizeFirstLetter(key);
       if (classes.has(className) || RESERVED.has(className)) className = `${className}Record`;
 
       keys.add(key);
@@ -197,7 +203,7 @@ export class ImportTemplate {
         const target = constraint.foreignSchema === SCHEMA && constraint.foreignTable ? known.get(constraint.foreignTable) : undefined;
         const inline = target !== undefined
           && target.order <= order
-          && `${target.key}s` === constraint.foreignTable
+          && naming.toTableName(target.key) === constraint.foreignTable
           && constraint.columns.length === 1
           && constraint.foreignColumns.length === 1
           && IDENTIFIER.test(constraint.foreignColumns[0]!)
@@ -230,11 +236,6 @@ export class ImportTemplate {
     });
 
     return { tables, skipped, warnings };
-  }
-
-  /** order_item -> OrderItem */
-  private className(key: string): string {
-    return key.split('_').filter(Boolean).map((part) => this.toolServices.capitalizeFirstLetter(part)).join('');
   }
 
   // a table after the tables its foreign keys reference; in a cycle, the first by name goes first and the
@@ -431,7 +432,7 @@ ${settings.join('\n')}
 
     return `
 import { ${imports.join(', ')} } from "lakesorm";
-import { ${lakeTableClass}, type ${tableClass} } from "../tables/${schema.name}";
+import { ${lakeTableClass}, type ${tableClass} } from "../tables/${naming.toFileName(schema.name)}";
 import type { DatabaseSchema } from "../interfaces/schema";
 
 export class Migration implements AbstractMigration<${tableClass}> {
@@ -456,8 +457,8 @@ ${down}
   /** Writes the model and the migration of an imported table. */
   async writeFiles(imported: ImportedTable, enums: DbEnum[] = []): Promise<void> {
     const files: [string, string][] = [
-      [`${lakesTablePath}/${imported.schema.name}.ts`, this.tableContent(imported, enums)],
-      [`${lakesTableMigrationPath}/migration/${imported.schema.migration}_create_${imported.schema.name}.ts`, this.migrationContent(imported)],
+      [`${lakesTablePath}/${naming.toFileName(imported.schema.name)}.ts`, this.tableContent(imported, enums)],
+      [`${lakesTableMigrationPath}/migration/${imported.schema.migration}_create_${naming.toFileName(imported.schema.name)}.ts`, this.migrationContent(imported)],
     ];
 
     for (const [path, content] of files) {

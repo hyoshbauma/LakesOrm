@@ -186,3 +186,48 @@ test("an alter migration uses alterTable() in up() and down(), and table -d dele
     "2026_12_26_100000_create_commande.ts",
   ]);
 });
+
+test("a two-word table's files are in kebab-case and its SQL table in snake_case: order-item.ts, order_items", async () => {
+  const { spyOn } = await import("bun:test");
+  const { MigrationTemplate } = await import("../src/database/lakes/templates/migration.template");
+  const { TableTemplate } = await import("../src/database/lakes/templates/table.template");
+  const { ToolLakesService } = await import("../src/database/lakes/tools/tools.service");
+
+  const written: [string, string][] = [];
+  const deleted: string[] = [];
+  const write = spyOn(Bun, "write").mockImplementation((async (path: unknown, content: unknown) => {
+    written.push([String(path).split("/").pop()!, String(content)]);
+    return 0;
+  }) as any);
+  const file = spyOn(Bun, "file").mockImplementation(((path: string) => ({
+    exists: async () => true,
+    delete: async () => { deleted.push(path.split("/").pop()!); },
+  })) as any);
+  const log = spyOn(console, "log").mockImplementation(() => {});
+
+  const table = { name: "orderItem", class: "OrderItem", migration: "2026_12_29_100000", alterations: ["2026_12_29_110000"] };
+  try {
+    const migrations = new MigrationTemplate(new ToolLakesService());
+    await new TableTemplate().createFile(table);
+    await migrations.createFile(table);
+    await migrations.createAlterFile(table, "2026_12_29_110000");
+    await new TableTemplate().deleteFile(table);
+    await migrations.deleteFile(table);
+  } finally {
+    write.mockRestore();
+    file.mockRestore();
+    log.mockRestore();
+  }
+
+  const [model, create, alter] = written;
+  expect(model![0]).toBe("order-item.ts");
+  expect(model![1]).toContain("protected override tableName = 'order_items';");
+  expect(model![1]).toContain("export class OrderItemTable extends BaseModel<OrderItem>");
+  expect(create![0]).toBe("2026_12_29_100000_create_order-item.ts");
+  expect(create![1]).toContain('import { OrderItemTable, type OrderItem } from "../tables/order-item";');
+  expect(create![1]).toContain("protected name: string  = 'order_items';");
+  expect(alter![0]).toBe("2026_12_29_110000_alter_order-item.ts");
+  expect(alter![1]).toContain('from "../tables/order-item";');
+  expect(alter![1]).toContain("protected name: string  = 'alter_order_items_20261229110000';");
+  expect(deleted).toEqual(["order-item.ts", "2026_12_29_110000_alter_order-item.ts", "2026_12_29_100000_create_order-item.ts"]);
+});

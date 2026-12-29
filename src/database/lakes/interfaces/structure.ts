@@ -79,7 +79,7 @@ export interface TableSchema
     class: string;
     /** The timestamp of its create migration (the file's leading digits). */
     migration: string;
-    /** timestamps of the alter migrations made with `table -a` (files <timestamp>_alter_<name>.ts) */
+    /** timestamps of the alter migrations made with `table -a` (files <timestamp>_alter_<name>.ts, the name in kebab-case) */
     alterations?: string[];
 }
 

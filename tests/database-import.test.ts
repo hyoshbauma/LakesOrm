@@ -82,7 +82,7 @@ test("tables are named as table -c names them and ordered after the tables their
   expect(order.indexOf("person")).toBeLessThan(order.indexOf("orders"));
   expect(order.indexOf("orders")).toBeLessThan(order.indexOf("order_items"));
   expect(entry(plan, "users").schema).toMatchObject({ name: "user", class: "User" });
-  expect(entry(plan, "order_items").schema).toMatchObject({ name: "order_item", class: "OrderItem" });
+  expect(entry(plan, "order_items").schema).toMatchObject({ name: "orderItem", class: "OrderItem" });
   expect(entry(plan, "person").schema).toMatchObject({ name: "person", class: "Person" });
   expect(plan.skipped).toEqual([{ table: "schema_migrations", reason: "LakesORM's migration table" }]);
 
@@ -288,4 +288,70 @@ test("lakes database -i [--tables] reaches importDatabase", async () => {
     process.argv = argv;
     exit.mockRestore();
   }
+});
+
+test("table keys follow the naming strategy: camelCase keys, snake_case plural SQL tables", () => {
+  expect(ImportTemplate.tableKey("users")).toBe("user");
+  expect(ImportTemplate.tableKey("order_items")).toBe("orderItem");
+  expect(ImportTemplate.tableKey("user_login_events")).toBe("userLoginEvent");
+  expect(ImportTemplate.tableKey("person")).toBe("person");
+  expect(ImportTemplate.tableKey("item_2s")).toBe("item_2");
+  // names a camelCase key can't give back, and names that aren't snake_case
+  expect(ImportTemplate.tableKey("order__items")).toBeNull();
+  expect(ImportTemplate.tableKey("items_")).toBeNull();
+  expect(ImportTemplate.tableKey("OrderItems")).toBeNull();
+});
+
+test("an imported table with a two-word name gets a camelCase key, file and foreign keys, and keeps its SQL name", () => {
+  const shop: DbSchema = {
+    enums: [],
+    tables: [
+      table("users", [id("users")], [pk("users")]),
+      table("order_items", [id("order_items"), col("user_id", "integer", "int4")], [pk("order_items"), fk("order_items_user_id_fkey", "user_id", "users")]),
+      table("item_reviews", [id("item_reviews"), col("order_item_id", "integer", "int4")],
+        [pk("item_reviews"), fk("item_reviews_order_item_id_fkey", "order_item_id", "order_items")]),
+    ],
+  };
+  const template = new ImportTemplate(new ToolLakesService());
+  const plan = template.plan(shop, [], { now: new Date("2026-12-29T12:00:00Z") });
+  const items = entry(plan, "order_items");
+  const reviews = entry(plan, "item_reviews");
+
+  expect(items.schema).toMatchObject({ name: "orderItem", class: "OrderItem" });
+  expect(reviews.schema).toMatchObject({ name: "itemReview", class: "ItemReview" });
+
+  const model = template.tableContent(items);
+  expect(model).toContain("protected override tableName = 'order_items';");
+  expect(model).toContain("userId?: number | null;");
+
+  // the foreign key to order_items is written with createTable(), by its camelCase key
+  const migration = template.migrationContent(reviews, plan);
+  expect(migration).toContain('import { ItemReviewTable, type ItemReview } from "../tables/item-review";');
+  expect(migration).toContain(".addColumn('orderItemId', 'INT', { foreignKey: { table: 'orderItem', column: 'id' } })");
+  expect(plan.tables.flatMap((t) => t.after)).toEqual([]);
+});
+
+test("an imported table's files are named in kebab-case: tables/order-item.ts and <time>_create_order-item.ts", async () => {
+  const shop: DbSchema = { enums: [], tables: [table("order_items", [id("order_items")], [pk("order_items")])] };
+  const template = new ImportTemplate(new ToolLakesService());
+  const imported = template.plan(shop, [], { now: new Date("2026-12-29T12:00:00Z") }).tables[0]!;
+
+  const paths: string[] = [];
+  const write = spyOn(Bun, "write").mockImplementation((async (path: unknown) => { paths.push(String(path)); return 0; }) as any);
+  try {
+    await template.writeFiles(imported);
+  } finally {
+    write.mockRestore();
+  }
+  expect(paths).toEqual([
+    "./src/database/lakes/tables/order-item.ts",
+    `./src/database/lakes/migration/${imported.schema.migration}_create_order-item.ts`,
+  ]);
+});
+
+test("an imported table is matched with a table -c table of database.json by its camelCase key", () => {
+  const shop: DbSchema = { enums: [], tables: [table("order_items", [id("order_items")], [pk("order_items")])] };
+  const plan = new ImportTemplate(new ToolLakesService()).plan(shop, [{ name: "orderItem", class: "OrderItem", migration: "2026_12_01_100000" }]);
+  expect(plan.tables).toEqual([]);
+  expect(plan.skipped).toEqual([{ table: "order_items", reason: "already in database.json" }]);
 });
