@@ -5,6 +5,7 @@ import type { BuiltQuery, ColumnType, IndexDefinition } from "../interfaces/stru
 import type { AnySchema, ColumnNames, DataType, defaultFn, foreignKeyAction } from "../types/type-db";
 import { BuilderCore } from "../abstracts/builder-core";
 import { LakesError } from "../tools/lakes-error";
+import { naming } from "../hydrator/lakes-naming";
 
 /**
  * A column type that DataType does not list (an enum or a domain of the project, an extension's type,
@@ -174,7 +175,7 @@ export class CreateTableBuilder<T extends object, S extends object = AnySchema> 
       // Foreign Key Constraint
       // References for the Foreign key
       if(col.references !== undefined ) {
-        let sql: string = ` REFERENCES ${this.hydrator.sqlName(col.references.table, 'table')}s ("${this.hydrator.sqlName(col.references.column)}")`
+        let sql: string = ` REFERENCES ${naming.toTableName(this.hydrator.sqlName(col.references.table, 'table'))} ("${this.hydrator.sqlName(col.references.column)}")`
         if (col.references.onDelete) sql += ` ON DELETE ${col.references.onDelete}`;
         if (col.references.onUpdate) sql += ` ON UPDATE ${col.references.onUpdate}`;
         parts.push(sql)
@@ -277,7 +278,7 @@ export class AlterTableBuilder<T extends object, S extends object = AnySchema> e
       if (col.defaultValue !== undefined) parts.push(`DEFAULT ${col.defaultValue}`);
       // references
       if(col.references !== undefined ) {
-        let sql: string = ` REFERENCES ${this.hydrator.sqlName(col.references.table, 'table')}s ("${this.hydrator.sqlName(col.references.column)}")`
+        let sql: string = ` REFERENCES ${naming.toTableName(this.hydrator.sqlName(col.references.table, 'table'))} ("${this.hydrator.sqlName(col.references.column)}")`
         if (col.references.onDelete) sql += ` ON DELETE ${col.references.onDelete}`;
         if (col.references.onUpdate) sql += ` ON UPDATE ${col.references.onUpdate}`;
         parts.push (sql)

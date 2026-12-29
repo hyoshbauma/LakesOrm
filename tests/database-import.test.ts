@@ -296,6 +296,10 @@ test("table keys follow the naming strategy: camelCase keys, snake_case plural S
   expect(ImportTemplate.tableKey("user_login_events")).toBe("userLoginEvent");
   expect(ImportTemplate.tableKey("person")).toBe("person");
   expect(ImportTemplate.tableKey("item_2s")).toBe("item_2");
+  expect(ImportTemplate.tableKey("categories")).toBe("category");
+  expect(ImportTemplate.tableKey("statuses")).toBe("status");
+  expect(ImportTemplate.tableKey("addresses")).toBe("address");
+  expect(ImportTemplate.tableKey("houses")).toBe("house");
   // names a camelCase key can't give back, and names that aren't snake_case
   expect(ImportTemplate.tableKey("order__items")).toBeNull();
   expect(ImportTemplate.tableKey("items_")).toBeNull();

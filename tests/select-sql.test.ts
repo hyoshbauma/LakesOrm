@@ -42,6 +42,12 @@ test("a join converts a camelCase table key and right-hand column to snake_case"
   expect(sql(left.sql)).toBe("SELECT *, orders.* FROM orders LEFT JOIN order_items ON orders.id = order_items.order_id");
 });
 
+test("a join on a table key adds an s only where it goes: category -> categories", () => {
+  interface Category { id: number }
+  const built = new JoinableQueryBuilder<Order & { categoryId: number }, { category: Category }>("orders").innerJoin("category", "categoryId", "id").build();
+  expect(sql(built.sql)).toBe("SELECT *, orders.* FROM orders INNER JOIN categories ON orders.category_id = categories.id");
+});
+
 test("selected columns on a join are kept as they are", () => {
   const built = new JoinableQueryBuilder<Order, Schema>("orders").innerJoin("user", "userId", "id").select("status").build();
   expect(sql(built.sql)).toBe("SELECT status FROM orders INNER JOIN users ON orders.user_id = users.id");

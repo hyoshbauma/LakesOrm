@@ -79,13 +79,38 @@ test("a table name that is not a plain identifier is refused before any file is 
 
 test("table -c names follow the naming strategy: a camelCase key and class, a snake_case plural SQL table", async () => {
   const { naming } = await import("../src/database/lakes/hydrator/lakes-naming");
-  for (const name of ["OrderItem", "orderItem", "order_item", "ORDER_ITEM", "Order_Item"]) {
+  for (const name of ["OrderItem", "orderItem", "order_item", "ORDER_ITEM", "Order_Item", "OrderItems", "order_items", "ORDER_ITEMS"]) {
     expect(naming.toTableKey(name)).toBe("orderItem");
   }
   expect(naming.toTableKey("User")).toBe("user");
-  expect(naming.toTableKey("USERS")).toBe("users");
+  expect(naming.toTableKey("USERS")).toBe("user");
   expect(naming.toTableName("orderItem")).toBe("order_items");
   expect(naming.toTableName("user")).toBe("users");
+});
+
+test("a table name gets an s only where English adds one, and never a second one", async () => {
+  const { naming } = await import("../src/database/lakes/hydrator/lakes-naming");
+  const cases: [string, string, string][] = [
+    // name given to table -c, key, SQL table
+    ["OrderItems", "orderItem", "order_items"],
+    ["Users", "user", "users"],
+    ["Category", "category", "categories"],
+    ["ProductCategories", "productCategory", "product_categories"],
+    ["Status", "status", "statuses"],
+    ["statuses", "status", "statuses"],
+    ["Address", "address", "addresses"],
+    ["Box", "box", "boxes"],
+    ["Branch", "branch", "branches"],
+    ["House", "house", "houses"],
+    ["houses", "house", "houses"],
+    ["Key", "key", "keys"],
+    ["Person", "person", "persons"],
+  ];
+  for (const [name, key, table] of cases) {
+    expect(naming.toTableKey(name)).toBe(key);
+    expect(naming.toTableName(key)).toBe(table);
+    expect(naming.toTableName(name)).toBe(table);
+  }
   expect(naming.toFileName("orderItem")).toBe("order-item");
   expect(naming.toFileName("userLoginEvent")).toBe("user-login-event");
   expect(naming.toFileName("user")).toBe("user");
