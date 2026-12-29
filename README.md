@@ -58,7 +58,7 @@ Models use decorators, so your project's `tsconfig.json` needs:
 
 ```bash
 DATABASE_URL="postgres://postgres:secret@127.0.0.1:5432/my_app"   # required, unless database-config.ts sets writes
-DB_DRIVER=pgsql                                                   # required: pgsql (PostgreSQL) or sqlite (see SQLite)
+DB_DRIVER=pgsql                                                   # required: pgsql (PostgreSQL) or sqlite (see SQLite); mysql is not supported yet
 APP_KEY=                                                          # optional: only for encrypted columns or ids
 CONNECTION_LIMIT=15                                               # optional: connections per pool, 15 by default
 CONNECTION_WAIT_TIME=30                                           # optional: seconds, or infinite (the default)
@@ -436,6 +436,16 @@ new UserTable() === container.get(UserTable);                // true
 | Reads and writes routed for you | Writes go to the write database, reads to a replica first, a read right after a write to the write database. |
 | Safe under concurrency | The model is shared but holds no query state: each `where()` starts a new builder, so two requests never mix their conditions. |
 | Settings read when the query runs | `database-config.ts` and `.env` are read at the first query, not when the model is made. |
+
+`LakesPool` is the ORM's one pool, whatever the database: models, builders, transactions, migrations and the CLI all go through it, and it gives the same behaviour (pool size, wait time, read routing, transactions, errors) on every driver. Under it, each database has a pool of its own, picked by `DB_DRIVER`:
+
+| `DB_DRIVER` | Pool | Connections |
+|---|---|---|
+| `pgsql` | `PostgresPool` | pg's `Pool` (bundled), with SSL from `SSL_MODE`/`SSL_PATH` |
+| `sqlite` | `SqlitePool` | Bun's `bun:sqlite`, one writer at a time (see SQLite) |
+| `mysql` | `MySqlPool` | not supported yet: `DB_DRIVER=mysql` is a `ConfigurationError` at the first query |
+
+You never use these pools directly: `DB_DRIVER` chooses one, and the SQL each database needs comes from its dialect.
 
 Keep both decorators on every model (the CLI writes them). A constructor parameter must be an `@Injectable()` class: an interface or a primitive can't be built and throws. Your `tsconfig.json` needs `experimentalDecorators` and `emitDecoratorMetadata`.
 

@@ -5,7 +5,7 @@ import type { TransactionContext } from '../interfaces/transaction';
 import type { BuiltQuery } from '../interfaces/structure';
 import type { LakesOrm, LakesResult, LakesTransactionClient } from '../interfaces/driver';
 import type { Dialect } from '../interfaces/dialect';
-import { dialectFor } from '../tools/dialects';
+import { dialectFor } from '../dialects/dialects';
 import type { TableSettings } from '../interfaces/encryption';
 import { LakesHydrator } from '../hydrator/lakes-hydrator';
 import type { DriverPool, LakesPoolSettings, LakesPoolStats, LakesPoolWaitTime, PoolDriver } from '../interfaces/pool';

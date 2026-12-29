@@ -3,8 +3,8 @@
 /**
  * How a database writes the SQL that isn't the same everywhere. The builders and the migration runner
  * write everything else themselves, with $1, $2... placeholders, and ask the dialect of their connection
- * (`connection.dialect`, from its driver) for the rest: PgDialect (tools/pg-dialect.ts) for PostgreSQL, SqliteDialect
- * (tools/sqlite-dialect.ts) for SQLite.
+ * (`connection.dialect`, from its driver) for the rest: PgDialect (dialects/pg-dialect.ts) for PostgreSQL, SqliteDialect
+ * (dialects/sqlite-dialect.ts) for SQLite.
  */
 export interface Dialect {
   /** The driver it is for (DB_DRIVER). */

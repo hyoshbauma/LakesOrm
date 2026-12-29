@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { PgDialect } from "../src/database/lakes/tools/pg-dialect";
-import { dialectFor } from "../src/database/lakes/tools/dialects";
+import { PgDialect } from "../src/database/lakes/dialects/pg-dialect";
+import { dialectFor } from "../src/database/lakes/dialects/dialects";
 import { QueryBuilder } from "../src/database/lakes/builder/query-builder";
 import { QueryWithBuilder } from "../src/database/lakes/builder/query-relationship";
 import { UpsertQueryBuilder } from "../src/database/lakes/builder/query-mutations";

@@ -1,6 +1,6 @@
 // sqlite-dialect.ts: SQLite's SQL
 import type { Dialect } from '../interfaces/dialect';
-import { LakesError } from './lakes-error';
+import { LakesError } from '../tools/lakes-error';
 
 // the current time as SQLite writes it for LakesORM: ISO 8601 in UTC, as JavaScript dates are sent (sqliteValue()),
 // so that dates written by the database and by the application compare as text
