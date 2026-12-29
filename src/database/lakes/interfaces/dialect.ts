@@ -3,7 +3,8 @@
 /**
  * How a database writes the SQL that isn't the same everywhere. The builders and the migration runner
  * write everything else themselves, with $1, $2... placeholders, and ask the dialect of their connection
- * (`connection.dialect`, from its driver) for the rest. PgDialect (tools/pg-dialect.ts) is PostgreSQL's.
+ * (`connection.dialect`, from its driver) for the rest: PgDialect (tools/pg-dialect.ts) for PostgreSQL, SqliteDialect
+ * (tools/sqlite-dialect.ts) for SQLite.
  */
 export interface Dialect {
   /** The driver it is for (DB_DRIVER). */
@@ -29,6 +30,12 @@ export interface Dialect {
    * its DROP COLUMN clauses (one at least, in all).
    */
   alterTable(table: string, adds: string[], drops: string[]): string;
+
+  /** A comparison operator (checked by the hydrator) as the database writes it: SQLite has no ILIKE. */
+  operator(operator: string): string;
+
+  /** What RETURNING gives for every column of the changed `table` (an UPDATE may join other tables). */
+  returningAll(table: string): string;
 
   /** The condition that a JSON column contains the JSON value of the placeholder `param` (whereJsonContains()). */
   jsonContains(column: string, param: string): string;

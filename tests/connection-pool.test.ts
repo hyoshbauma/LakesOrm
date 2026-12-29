@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { LakesPool } from "../src/database/lakes/tools/lakes-pool";
+import { LakesPool } from "../src/database/lakes/pools/lakes-pool";
 
 // a builder's connection: where its queries run, and the pool a transaction takes its client from
 class Probe {

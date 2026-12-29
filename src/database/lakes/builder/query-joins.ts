@@ -121,7 +121,7 @@ export class JoinableQueryBuilder<T extends object, S extends object = DatabaseS
   private joinModel(kind: string, related: JoinTarget<any>, first: string, rest: string[]): this {
     // join(model, first, second) means join(model, first, '=', second)
     const [requested, second] = rest.length === 1 ? ['=', rest[0]!] : [rest[0]!, rest[1]!];
-    const operator = this.hydrator.sqlOperator(requested);
+    const operator = this.dialect.operator(this.hydrator.sqlOperator(requested));
     const joined = this.joinedTable(related);
 
     this.addJoin(kind, joined, `${this.qualify(first, this.tableName)} ${operator} ${this.qualify(second, joined)}`);

@@ -39,7 +39,7 @@ export class MigrationCtl {
         id ${dialect.autoIncrementKey()},
         name VARCHAR(255) NOT NULL UNIQUE,
         timestamp BIGINT NOT NULL,
-        executed_at ${dialect.columnType('TIMESTAMP WITH TIME ZONE')} DEFAULT ${dialect.now()},
+        executed_at ${dialect.columnType('TIMESTAMP WITH TIME ZONE')} DEFAULT ${dialect.columnDefault('NOW()')},
         checksum VARCHAR(64) NOT NULL
       )
     `);

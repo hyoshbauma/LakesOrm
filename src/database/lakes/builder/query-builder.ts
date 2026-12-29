@@ -245,6 +245,7 @@ export class QueryBuilder<T extends object, O extends object = T> extends Builde
 
     // checked: the column name and the operator go into the SQL, the value goes in params
     const condition = this.hydrator.whereCondition(column, requested, value);
+    condition.operator = this.dialect.operator(condition.operator);
 
     // the placeholder this condition will use
     this.whereParams.push(this.params.length + 1);
@@ -453,7 +454,7 @@ export class QueryBuilder<T extends object, O extends object = T> extends Builde
     if (through.tables.length > 0) sql += ` FROM ${through.tables.join(', ')}`;
     if (conditions.length > 0) sql += ` WHERE ${conditions.join(' AND ')}`;
 
-    return { sql: `${sql} RETURNING ${this.tableName}.*`, params };
+    return { sql: `${sql} RETURNING ${this.dialect.returningAll(this.tableName)}`, params };
   }
 
   /**
@@ -565,10 +566,10 @@ export class QueryBuilder<T extends object, O extends object = T> extends Builde
       params: this.whereValues()
     };
 
-    // { count: "5" }: PostgreSQL returns COUNT(*) as a string
-    const data = await this.readFirstRow(query) as { count: string | number };
+    // the row's one column: { count: "5" } (PostgreSQL, as a string), { "COUNT(*)": 5 } (SQLite)
+    const data = await this.readFirstRow(query) as Record<string, string | number>;
 
-    return  Number(data.count);
+    return Number(Object.values(data)[0]);
   }
 
   /**

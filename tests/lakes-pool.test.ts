@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { LakesPool } from "../src/database/lakes/tools/lakes-pool";
+import { LakesPool } from "../src/database/lakes/pools/lakes-pool";
 import { ConfigurationError } from "../src/database/lakes/tools/lakes-error";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { X509Certificate } from "node:crypto";

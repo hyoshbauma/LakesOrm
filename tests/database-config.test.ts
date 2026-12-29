@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DB } from "../src/database/lakes/models/table";
-import { LakesPool, defineDatabaseConfig } from "../src/database/lakes/tools/lakes-pool";
+import { LakesPool, defineDatabaseConfig } from "../src/database/lakes/pools/lakes-pool";
 import { DatabaseConfigTemplate } from "../src/database/lakes/templates/database-config.template";
 import { LakesCtlService } from "../src/database/lakes/ctl/lakes-ctl.service";
 import { MigrationCtl } from "../src/database/lakes/ctl/migration";
@@ -415,7 +415,7 @@ let dir: string;
 beforeEach(async () => { dir = await mkdtemp(path.join(tmpdir(), "lakes-config-")); });
 afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
 
-const library = path.resolve(import.meta.dir, "../src/database/lakes/tools/lakes-pool.ts");
+const library = path.resolve(import.meta.dir, "../src/database/lakes/pools/lakes-pool.ts");
 
 test("LakesPool loads database-config.ts and uses it", async () => {
   const file = path.join(dir, "database-config.ts");

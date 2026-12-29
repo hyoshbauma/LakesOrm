@@ -1,0 +1,94 @@
+// sqlite-dialect.ts: SQLite's SQL
+import type { Dialect } from '../interfaces/dialect';
+import { LakesError } from './lakes-error';
+
+// the current time as SQLite writes it for LakesORM: ISO 8601 in UTC, as JavaScript dates are sent (sqliteValue()),
+// so that dates written by the database and by the application compare as text
+const NOW = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
+
+// PostgreSQL's types that SQLite has nothing for
+const POSTGRES_ONLY_TYPES = new Set(['INTERVAL', 'MONEY', 'INET', 'CIDR', 'MACADDR', 'XML', 'TSVECTOR']);
+
+/**
+ * The SQL of SQLite (DB_DRIVER=sqlite). SQLite takes PostgreSQL's type names (TIMESTAMP WITH TIME ZONE,
+ * VARCHAR(255), JSONB...) and keeps them, which tells LakesORM how to read the values back; only the
+ * numbered types become INTEGER, and the types SQLite has nothing for are refused.
+ */
+export class SqliteDialect implements Dialect {
+  readonly driver = 'sqlite';
+
+  now(): string {
+    return NOW;
+  }
+
+  // SERIAL: a column INTEGER PRIMARY KEY is numbered by SQLite (it is the row's id)
+  columnType(type: string): string {
+    const upper = type.trim().toUpperCase();
+    if (upper === 'SERIAL' || upper === 'SMALLSERIAL' || upper === 'BIGSERIAL') return 'INTEGER';
+    if (upper === 'BYTEA') return 'BLOB';
+    if (POSTGRES_ONLY_TYPES.has(upper)) {
+      throw new LakesError(`LakesORM: SQLite has no ${upper} type: use TEXT (or another type of DataType), or sqlType() for a type SQLite knows`);
+    }
+    return type;
+  }
+
+  // an expression goes between parentheses in a DEFAULT; values (numbers, 'text') as they are
+  columnDefault(expression: string | number): string {
+    const text = String(expression).trim();
+    if (text.toUpperCase() === 'NOW()') return `(${NOW})`;
+    if (/^(gen_random_uuid|uuidv7)\(\)$/i.test(text)) {
+      throw new LakesError(
+        `LakesORM: SQLite can't make ids with ${text}: give them from the application (uuidv7() of lakesorm), `
+        + `or number them with SERIAL`
+      );
+    }
+    return text;
+  }
+
+  autoIncrementKey(): string {
+    return 'INTEGER PRIMARY KEY AUTOINCREMENT';
+  }
+
+  // no CASCADE: SQLite drops the table alone (foreign keys pointing to it fail on their next write)
+  dropTable(table: string): string {
+    return `DROP TABLE IF EXISTS ${table}`;
+  }
+
+  // one ALTER TABLE per clause: SQLite takes a single ADD COLUMN or DROP COLUMN each time
+  alterTable(table: string, adds: string[], drops: string[]): string {
+    const key = adds.find((clause) => /^ADD PRIMARY KEY/i.test(clause));
+    if (key) {
+      throw new LakesError(`LakesORM: SQLite can't add a primary key to the table ${table}: give it in createTable() (addPrimaryKeys()), or make a new table`);
+    }
+    return [...adds, ...drops].map((clause) => `ALTER TABLE ${table} ${clause};`).join('\n');
+  }
+
+  operator(operator: string): string {
+    // LIKE: SQLite's LIKE ignores case (for ASCII letters)
+    if (operator === 'ILIKE') return 'LIKE';
+    if (operator === '@>') throw new LakesError(SqliteDialect.NO_CONTAINS);
+    return operator;
+  }
+
+  // RETURNING gives the columns of the changed table: SQLite takes no table.*
+  returningAll(_table: string): string {
+    return '*';
+  }
+
+  jsonContains(_column: string, _param: string): string {
+    throw new LakesError(SqliteDialect.NO_CONTAINS);
+  }
+
+  // settings -> ?1 ->> ?2 as text, as PostgreSQL's ->> gives it (so 2 and '2' both match a 2)
+  jsonText(column: string, keys: string[]): string {
+    const path = keys.reduce((json, key, index) => `${json} ${index === keys.length - 1 ? '->>' : '->'} ${key}`, column);
+    return `CAST(${path} AS TEXT)`;
+  }
+
+  olderThan(column: string, minutes: number): string {
+    return `${column} < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-${Math.trunc(minutes)} minutes')`;
+  }
+
+  /** The error of a JSON containment (@>), which SQLite does not have. */
+  static readonly NO_CONTAINS = "LakesORM: SQLite has no JSON containment (@>, whereJsonContains()): compare one value with whereJsonEquals(column, path, value)";
+}

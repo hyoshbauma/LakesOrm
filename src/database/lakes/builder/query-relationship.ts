@@ -117,6 +117,7 @@ export class QueryWithBuilder<T extends object> extends BuilderCore {
 
     // checked: the column name and the operator go into the SQL, the value goes in params
     const condition = this.hydrator.whereCondition(column, requested, value);
+    condition.operator = this.dialect.operator(condition.operator);
 
     // the placeholder this condition will use
     this.whereParams.push(this.params.length + 1);

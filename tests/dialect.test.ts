@@ -20,6 +20,8 @@ const marked: Dialect = {
   autoIncrementKey: () => "KEY_X",
   dropTable: (table) => `DROP_X ${table}`,
   alterTable: (table, adds, drops) => `ALTER_X ${table} [${adds.join(" | ")}] [${drops.join(" | ")}]`,
+  operator: (operator) => `OP_X(${operator})`,
+  returningAll: (table) => `ALL_X(${table})`,
   jsonContains: (column, param) => `CONTAINS_X(${column}, ${param})`,
   jsonText: (column, keys) => `TEXT_X(${column}, ${keys.join(", ")})`,
   olderThan: (column, minutes) => `OLDER_X(${column}, ${minutes})`,
@@ -48,6 +50,8 @@ test("PgDialect writes PostgreSQL's SQL", () => {
   expect(pg.jsonContains("settings", "$1")).toBe("settings @> $1::jsonb");
   expect(pg.jsonText("settings", ["$1", "$2"])).toBe("settings -> $1::text ->> $2::text");
   expect(pg.olderThan("locked_at", 10)).toBe("locked_at < NOW() - INTERVAL '10 minutes'");
+  expect(pg.operator("ILIKE")).toBe("ILIKE");
+  expect(pg.returningAll("users")).toBe("users.*");
 });
 
 test("the query builders take JSON conditions and updated_at from their connection's dialect", () => {
@@ -59,7 +63,10 @@ test("the query builders take JSON conditions and updated_at from their connecti
   expect(sql(related[0]!.sql)).toContain("CONTAINS_X(settings, $1)");
 
   const update = withDialect(new QueryBuilder<any>("users"), marked).withTimestamps(true).where("id", 1).buildUpdate({ age: 3 });
-  expect(sql(update.sql)).toBe("UPDATE users SET age = $2, updated_at = NOW_X WHERE id = $1 RETURNING users.*");
+  expect(sql(update.sql)).toBe("UPDATE users SET age = $2, updated_at = NOW_X WHERE id OP_X(=) $1 RETURNING ALL_X(users)");
+
+  const like = withDialect(new QueryBuilder<any>("users"), marked).where("email", "ILIKE", "%a%").build();
+  expect(sql(like.sql)).toBe("SELECT * FROM users WHERE email OP_X(ILIKE) $1");
 
   const upsert = withDialect(new UpsertQueryBuilder<any>("users", []), marked).withTimestamps(true).values([{ id: 1, email: "a" }]).conflictOn("id").build();
   expect(sql(upsert.sql)).toContain("updated_at = NOW_X");

@@ -3,8 +3,8 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DB } from "../src/database/lakes/models/table";
-import { LakesPool, transactions } from "../src/database/lakes/tools/lakes-pool";
-import { SqlitePool, sqliteStatements, sqliteValue } from "../src/database/lakes/tools/sqlite-pool";
+import { LakesPool, transactions } from "../src/database/lakes/pools/lakes-pool";
+import { SqlitePool, sqliteStatements, sqliteValue } from "../src/database/lakes/pools/sqlite-pool";
 import { ConfigurationError, ConnectionError, QueryError } from "../src/database/lakes/tools/lakes-error";
 
 // SQLite needs no server: these tests run on real databases, in memory and in files of a temporary folder
@@ -26,7 +26,11 @@ async function createUsers(): Promise<void> {
 const users = () => DB.table<User>("users");
 const emails = async () => (await DB.rawQuery<{ email: string }>("SELECT email FROM users ORDER BY id")).map((row) => row.email);
 
-beforeAll(() => { delete process.env.CONNECTION_WAIT_TIME; });
+beforeAll(() => {
+  delete process.env.CONNECTION_WAIT_TIME;
+  // the fake pools other test files left (DB.disconnect() would try to end them)
+  (LakesPool as unknown as { pools: Map<unknown, unknown> }).pools.clear();
+});
 beforeEach(() => LakesPool.forgetWrites());
 afterEach(async () => {
   await DB.disconnect();

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { LakesPool } from "../src/database/lakes/tools/lakes-pool";
+import { LakesPool } from "../src/database/lakes/pools/lakes-pool";
 import { RowMapper } from "../src/database/lakes/hydrator/row-mapper";
 import { LakesHydrator } from "../src/database/lakes/hydrator/lakes-hydrator";
 import { LakesCrypto } from "../src/database/lakes/tools/lakes-crypto";

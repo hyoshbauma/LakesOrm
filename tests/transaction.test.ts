@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { TransactionBuilder } from "../src/database/lakes/builder/query-transaction";
 import { DB } from "../src/database/lakes/models/table";
-import { LakesPool } from "../src/database/lakes/tools/lakes-pool";
+import { LakesPool } from "../src/database/lakes/pools/lakes-pool";
 
 process.env.DB_DRIVER = "pgsql";
 

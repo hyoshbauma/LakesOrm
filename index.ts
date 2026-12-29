@@ -33,7 +33,7 @@ export { sqlType } from './src/database/lakes/builder/query-schema.ts';
 // DB: tables without a model, raw queries, transactions
 export * from './src/database/lakes/models/table.ts';
 // connections, pools and the database configuration
-export { LakesPool, defineDatabaseConfig } from './src/database/lakes/tools/lakes-pool.ts';
+export { LakesPool, defineDatabaseConfig } from './src/database/lakes/pools/lakes-pool.ts';
 export * from './src/database/lakes/interfaces/pool.ts';
 // the public interfaces
 export * from './src/database/lakes/interfaces/model.ts';

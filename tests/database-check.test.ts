@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { LakesPoolCheckCtl } from "../src/database/lakes/ctl/lakes-pool-check";
-import { LakesPool } from "../src/database/lakes/tools/lakes-pool";
+import { LakesPool } from "../src/database/lakes/pools/lakes-pool";
 import { setLakesLogger } from "../src/database/lakes/tools/lakes-logger";
 import { lakesOrmCtl } from "../src/database/ctl";
 import type { DatabaseProbe } from "../src/database/lakes/interfaces/check";

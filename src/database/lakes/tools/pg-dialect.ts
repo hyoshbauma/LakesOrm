@@ -33,6 +33,15 @@ export class PgDialect implements Dialect {
     return `ALTER TABLE ${table}${addKey}${adds.join(',\n')}${addComma}${drops.join(',\n')};`.trim();
   }
 
+  operator(operator: string): string {
+    return operator;
+  }
+
+  // only the changed table's columns, not those of the tables an UPDATE ... FROM joins
+  returningAll(table: string): string {
+    return `${table}.*`;
+  }
+
   // jsonb containment: settings @> $1::jsonb
   jsonContains(column: string, param: string): string {
     return `${column} @> ${param}::jsonb`;
