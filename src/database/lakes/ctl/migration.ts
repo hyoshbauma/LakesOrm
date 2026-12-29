@@ -2,7 +2,7 @@ import * as crypto from 'crypto';
 import * as path from 'path';
 import { readdir } from "node:fs/promises";
 import type { Migration, MigrationContext, MigrationRecord, MigrationResult } from '../interfaces/migration';
-import { LakesPool, transactions } from '../tools/lakes-pool';
+import { LakesPool, transactions } from '../pools/lakes-pool';
 import type { TransactionContext } from '../interfaces/transaction';
 import { Injectable } from '../../../../container';
 import { lakesTableMigrationPath } from '../tools/files-location';

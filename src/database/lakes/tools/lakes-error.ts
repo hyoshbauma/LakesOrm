@@ -20,7 +20,7 @@ export class LakesError extends Error {
 /** The environment or the setup is wrong: DATABASE_URL, DB_DRIVER, APP_KEY, the project files. */
 export class ConfigurationError extends LakesError {}
 
-/** PostgreSQL could not be reached, or refused the connection. */
+/** The database could not be reached (PostgreSQL), opened or locked (SQLite), or refused the connection. */
 export class ConnectionError extends LakesError {
   /** The driver's error code, such as ECONNREFUSED or 28P01. */
   readonly code?: string;
@@ -32,7 +32,7 @@ export class ConnectionError extends LakesError {
   }
 }
 
-/** PostgreSQL rejected a query. The parameters are left out of the message: they can hold personal data. */
+/** The database rejected a query. The parameters are left out of the message: they can hold personal data. */
 export class QueryError extends LakesError {
   /** The SQL that failed, with $1, $2... placeholders. */
   readonly sql?: string;
@@ -98,6 +98,51 @@ function tlsReason(error: DriverError): string | undefined {
   return undefined;
 }
 
+// bun:sqlite's errors: SQLiteError, with SQLite's result code in errno (the extended one: its low byte is the primary code)
+// and, for some, its name in code (SQLITE_CONSTRAINT_UNIQUE)
+function isSqliteError(error: DriverError): boolean {
+  return error.name === 'SQLiteError' && typeof error.errno === 'number';
+}
+
+// SQLite's primary result codes LakesORM explains
+const SQLITE_BUSY = 5, SQLITE_LOCKED = 6, SQLITE_READONLY = 8, SQLITE_CANTOPEN = 14, SQLITE_CONSTRAINT = 19, SQLITE_NOTADB = 26;
+// the names of SQLite's primary codes, for an error that comes without one
+const SQLITE_CODES: Record<number, string> = {
+  1: 'SQLITE_ERROR', 5: 'SQLITE_BUSY', 6: 'SQLITE_LOCKED', 8: 'SQLITE_READONLY', 11: 'SQLITE_CORRUPT',
+  14: 'SQLITE_CANTOPEN', 19: 'SQLITE_CONSTRAINT', 20: 'SQLITE_MISMATCH', 25: 'SQLITE_RANGE', 26: 'SQLITE_NOTADB',
+};
+
+// the LakesError of a SQLite failure: SQLite's messages name the table and column, never a value
+function sqliteFailure(error: Error, context: { sql?: string; connectionString?: string }): LakesError {
+  const driverError = error as unknown as DriverError;
+  const primary = driverError.errno! & 0xff;
+  const code = driverError.code ?? SQLITE_CODES[primary] ?? `SQLITE_${primary}`;
+  const target = describeDatabase(context.connectionString);
+
+  if (primary === SQLITE_BUSY || primary === SQLITE_LOCKED) {
+    return new ConnectionError(
+      `${target} is locked by another connection (another process, such as a migration run in another terminal): `
+      + `try again once it is done, or keep its transactions short`,
+      { cause: error, code },
+    );
+  }
+  if (primary === SQLITE_CANTOPEN || primary === SQLITE_NOTADB || primary === SQLITE_READONLY) {
+    const reason = primary === SQLITE_CANTOPEN ? 'it can\'t be opened: check that its folder exists and can be written'
+      : primary === SQLITE_NOTADB ? 'the file is not a SQLite database'
+      : 'it can only be read: check the rights on the file and its folder';
+    return new ConnectionError(`could not use ${target}: ${reason}. Check DATABASE_URL (sqlite:./path/to/file.db)`, { cause: error, code });
+  }
+
+  // UNIQUE constraint failed: users.email
+  const failed = /constraint failed: ([A-Za-z0-9_]+)\.([A-Za-z0-9_]+)/.exec(driverError.message);
+  const reason = primary !== SQLITE_CONSTRAINT ? driverError.message
+    : /^UNIQUE/.test(driverError.message) ? `a row with the same value already exists${failed ? ` on ${failed[1]} (${failed[2]})` : ''}: the column must be unique`
+    : /^NOT NULL/.test(driverError.message) ? `${failed ? `column ${failed[2]}` : 'a column'} cannot be null${failed ? ` on ${failed[1]}` : ''}: give it a value or a default`
+    : /^FOREIGN KEY/.test(driverError.message) ? 'the row points to a row that does not exist, or is still pointed to by another row'
+    : driverError.message;
+  return new QueryError(`query failed: ${reason}.`, { cause: error, sql: context.sql, code, table: failed?.[1], column: failed?.[2] });
+}
+
 // an error sent by PostgreSQL itself: a five-character SQLSTATE and a severity
 function isPostgresError(error: DriverError): boolean {
   return typeof error.code === 'string' && /^[0-9A-Z]{5}$/.test(error.code) && typeof error.severity === 'string';
@@ -113,6 +158,9 @@ function isConnectionError(error: DriverError): boolean {
 /** host:port/database of a connection string, without the user name or password. */
 export function describeDatabase(connectionString?: string): string {
   if (!connectionString) return 'the database';
+  // sqlite:./data/app.db
+  const file = /^sqlite:(?:\/\/)?(.*)$/i.exec(connectionString.trim());
+  if (file) return `the SQLite database ${file[1]}`;
   try {
     const url = new URL(connectionString);
     const database = url.pathname.replace(/^\//, '');
@@ -161,6 +209,7 @@ function quotesValue(error: unknown): boolean {
 export function toLakesOrmError(error: unknown, context: { sql?: string; connectionString?: string } = {}): unknown {
   if (error instanceof LakesError || !(error instanceof Error)) return error;
   const driverError = error as unknown as DriverError;
+  if (isSqliteError(driverError)) return sqliteFailure(error, context);
 
   // SSL first: node's TLS errors carry codes the other checks don't know
   const tls = tlsReason(driverError);

@@ -1,7 +1,7 @@
 // builder-core.ts
 // BuilderCore, the base class of every query and schema builder, and ColumnRef / column(), a column
 // used as a write value.
-import { LakesPool } from "../tools/lakes-pool";
+import { LakesPool } from "../pools/lakes-pool";
 import type { LakesHydrator } from "../hydrator/lakes-hydrator";
 import type { LakesOrm } from "../interfaces/driver";
 import type { Dialect } from "../interfaces/dialect";

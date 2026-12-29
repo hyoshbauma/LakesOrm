@@ -2,7 +2,7 @@
 // TransactionBuilder: operations queued with addOperation() (and savepoints) that commit() runs in one
 // transaction on one client; build() prints the SQL without running it.
 import type { LakesTransactionClient } from "../interfaces/driver";
-import { LakesPool, transactionOperations } from "../tools/lakes-pool";
+import { LakesPool, transactionOperations } from "../pools/lakes-pool";
 import { lakesLogger } from "../tools/lakes-logger";
 import type { BuiltQuery } from "../interfaces/structure";
 import { LakesError, toLakesOrmError } from "../tools/lakes-error";

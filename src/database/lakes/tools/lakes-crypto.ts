@@ -10,7 +10,7 @@
 import * as crypto from 'crypto';
 import { ConfigurationError, LakesError } from "./lakes-error";
 // only used when a value is encrypted: the import cycle (lakes-pool → hydrator → crypto) is never run at load time
-import { LakesPool } from "./lakes-pool";
+import { LakesPool } from "../pools/lakes-pool";
 import type { EncryptionResult, HashOptions } from '../interfaces/encryption';
 
 // AES-256 (CBC with encrypt-then-MAC for values, CTR as SIV for ids)

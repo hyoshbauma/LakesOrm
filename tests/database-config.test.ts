@@ -574,7 +574,7 @@ test("DB_DRIVER of database-config.ts is enough: .env needs none", async () => {
     // no driver anywhere: an error at the first query, not when the model is made
     LakesPool.useDatabaseConfig({ writes: [{ url: WRITE_1 }] });
     const later = DB.table<User>("users").selectQuery();
-    await expect(later.execute()).rejects.toThrow("LakesORM: DB_DRIVER is not set. Add it to the project's .env: DB_DRIVER=pgsql (or set driver in src/database/lakes/database-config.ts)");
+    await expect(later.execute()).rejects.toThrow("LakesORM: DB_DRIVER is not set. Add it to the project's .env: DB_DRIVER=pgsql (PostgreSQL) or DB_DRIVER=sqlite (or set driver in src/database/lakes/database-config.ts)");
   });
 });
 

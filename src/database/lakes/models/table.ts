@@ -2,7 +2,7 @@
 import { BaseModel } from "./model";
 import { RawQueryBuilder } from "../builder/query-raw";
 import { TransactionRunner } from "../builder/transaction-runner";
-import { LakesPool } from "../tools/lakes-pool";
+import { LakesPool } from "../pools/lakes-pool";
 import type { TableOptions } from '../interfaces/model';
 
 /**

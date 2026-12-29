@@ -1,5 +1,5 @@
 // driver.ts: what the builders send their queries through
-import type { LakesPool } from '../tools/lakes-pool';
+import type { LakesPool } from '../pools/lakes-pool';
 
 /** What a query gives back, whatever the driver: its rows, and how many rows it wrote (null when the driver doesn't say). */
 export interface LakesResult {

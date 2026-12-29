@@ -1,6 +1,6 @@
 // transaction-runner.ts
 import type { LakesTransactionClient } from "../interfaces/driver";
-import { LakesPool, transactions } from "../tools/lakes-pool";
+import { LakesPool, transactions } from "../pools/lakes-pool";
 import type { TransactionContext } from "../interfaces/transaction";
 import { lakesLogger } from "../tools/lakes-logger";
 import { LakesError } from "../tools/lakes-error";

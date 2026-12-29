@@ -8,7 +8,7 @@
 
 import type { LakesResult } from '../interfaces/driver';
 import { Injectable } from '../../../../container';
-import { LakesPool } from '../tools/lakes-pool';
+import { LakesPool } from '../pools/lakes-pool';
 import { LakesCrypto } from '../tools/lakes-crypto';
 import { ConfigurationError, describeDatabase, toLakesOrmError } from '../tools/lakes-error';
 import { lakesLogger } from '../tools/lakes-logger';
