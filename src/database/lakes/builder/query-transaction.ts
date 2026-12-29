@@ -1,7 +1,7 @@
 // query-transaction.ts
 // TransactionBuilder: operations queued with addOperation() (and savepoints) that commit() runs in one
 // transaction on one client; build() prints the SQL without running it.
-import type { PoolClient } from "pg";
+import type { LakesTransactionClient } from "../interfaces/driver";
 import { LakesPool, transactionOperations } from "../tools/lakes-pool";
 import { lakesLogger } from "../tools/lakes-logger";
 import type { BuiltQuery } from "../interfaces/structure";
@@ -11,7 +11,7 @@ import { LakesError, toLakesOrmError } from "../tools/lakes-error";
 /**
  * An operation queued in a TransactionBuilder: it sends its queries with `client.query(sql, params)`.
  */
-type TransactionOperation = (client: PoolClient) => Promise<void>;
+type TransactionOperation = (client: LakesTransactionClient) => Promise<void>;
 
 // what commit() runs, in order: an operation, or a savepoint made by savePoint()
 type TransactionStep = { operation: TransactionOperation } | { savepoint: string };
@@ -19,7 +19,7 @@ type TransactionStep = { operation: TransactionOperation } | { savepoint: string
 // A transaction built step by step: begin(), addOperation() / savePoint(), then commit()
 export class TransactionBuilder {
 
-    private client: PoolClient | null = null;
+    private client: LakesTransactionClient | null = null;
     private steps: TransactionStep[] = [];
     private savepoints = 0;
     private isTransactionActive: boolean = false;
@@ -37,7 +37,7 @@ export class TransactionBuilder {
     }
 
     // a client of its own from the pool, kept in this.client until commit() gives it back
-    private async getPoolClient (): Promise<PoolClient>{
+    private async getPoolClient (): Promise<LakesTransactionClient>{
         return this.client = await this.connection.connectClient();
     }
 
@@ -99,7 +99,7 @@ export class TransactionBuilder {
                 return { rows: [], rowCount: 0, fields: [], command: '', oid: 0 };
             },
             release() {},
-        } as unknown as PoolClient;
+        } as unknown as LakesTransactionClient;
 
         let operations = 0;
         for (const step of this.steps) {
@@ -208,12 +208,12 @@ export class TransactionBuilder {
     }
 
     // only the operation's c.query() reaches the transaction: any other ORM query made inside it throws
-    private runOperation(operation: TransactionOperation, client: PoolClient): Promise<void> {
+    private runOperation(operation: TransactionOperation, client: LakesTransactionClient): Promise<void> {
         return transactionOperations.run(true, () => operation(client));
     }
 
     // the client an operation receives: a query PostgreSQL rejects comes back as a QueryError with its SQL
-    private reportingErrors(client: PoolClient): PoolClient {
+    private reportingErrors(client: LakesTransactionClient): LakesTransactionClient {
         return new Proxy(client, {
             get(target, property, receiver) {
                 if (property !== 'query') return Reflect.get(target, property, receiver);

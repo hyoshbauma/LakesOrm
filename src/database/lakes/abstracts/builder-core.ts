@@ -4,6 +4,7 @@
 import { LakesPool } from "../tools/lakes-pool";
 import type { LakesHydrator } from "../hydrator/lakes-hydrator";
 import type { LakesOrm } from "../interfaces/driver";
+import type { Dialect } from "../interfaces/dialect";
 
 /**
  * A column used as a value, where a write would otherwise take a parameter:
@@ -47,6 +48,9 @@ export abstract class BuilderCore {
 
   /** Names, rows, encryption and the checks of what goes into the SQL. */
   protected get hydrator(): LakesHydrator { return this.connection.hydrator; }
+
+  /** The SQL that differs between databases, for the driver of the connection. */
+  protected get dialect(): Dialect { return this.connection.dialect; }
 
   /** The driver and where queries run (tests replace it with a fake). */
   protected get lakesOrm(): LakesOrm { return this.connection.lakesOrm; }

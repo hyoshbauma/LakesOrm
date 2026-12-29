@@ -1,5 +1,5 @@
 // transaction-runner.ts
-import type { PoolClient } from "pg";
+import type { LakesTransactionClient } from "../interfaces/driver";
 import { LakesPool, transactions } from "../tools/lakes-pool";
 import type { TransactionContext } from "../interfaces/transaction";
 import { lakesLogger } from "../tools/lakes-logger";
@@ -60,7 +60,7 @@ export class TransactionRunner {
     if (current?.open) return this.beginLevel(current);
 
     // entered before the first await, so the caller's code after `await DB.beginTransaction()` sees it
-    const context: TransactionContext = { client: undefined as unknown as PoolClient, open: false, savepoints: 0, manual: true, levels: [], points: [] };
+    const context: TransactionContext = { client: undefined as unknown as LakesTransactionClient, open: false, savepoints: 0, manual: true, levels: [], points: [] };
     transactions.enterWith(context);
     return this.open(context);
   }
@@ -139,12 +139,12 @@ export class TransactionRunner {
   }
 
   // BEGIN, COMMIT, SAVEPOINT...: sent like any query, so a failure is a QueryError or a ConnectionError
-  private async command(client: PoolClient, sql: string): Promise<void> {
+  private async command(client: LakesTransactionClient, sql: string): Promise<void> {
     await this.connection.sendQuery(sql, [], client);
   }
 
   // the pool itself, even when called from code that ran in a transaction that has ended
-  private connect(): Promise<PoolClient> {
+  private connect(): Promise<LakesTransactionClient> {
     return this.connection.connectClient();
   }
 

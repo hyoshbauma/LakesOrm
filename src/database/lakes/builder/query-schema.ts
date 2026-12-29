@@ -164,13 +164,13 @@ export class CreateTableBuilder<T extends object, S extends object = AnySchema> 
     const composite = this.compositePrimaryKey(true);
 
     const columnDefs = this.columns.map(col => {
-      const parts = [`"${this.hydrator.camelToSnakeCase(col.name)}"`, col.type];
+      const parts = [`"${this.hydrator.camelToSnakeCase(col.name)}"`, this.dialect.columnType(col.type)];
       
       // Primary key and Unique Constraint (the key of addPrimaryKeys() goes after the columns)
       if (col.primaryKey) parts.push('PRIMARY KEY');
       if (!col.nullable && !col.primaryKey) parts.push('NOT NULL');
       if (col.unique) parts.push('UNIQUE');
-      if (col.defaultValue !== undefined) parts.push(`DEFAULT ${col.defaultValue}`);
+      if (col.defaultValue !== undefined) parts.push(`DEFAULT ${this.dialect.columnDefault(col.defaultValue)}`);
 
       // Foreign Key Constraint
       // References for the Foreign key
@@ -212,7 +212,7 @@ export class CreateTableBuilder<T extends object, S extends object = AnySchema> 
 }
 
 
-// DROP TABLE IF EXISTS ... CASCADE: what a migration's down() runs
+// DROP TABLE IF EXISTS (PostgreSQL: ... CASCADE): what a migration's down() runs
 export class DeleteTableBuilder extends BuilderCore {
   protected tableName: string;
 
@@ -225,7 +225,7 @@ export class DeleteTableBuilder extends BuilderCore {
   /** The DROP TABLE statement; it never takes parameters. */
   build(): BuiltQuery {
     return {
-      sql: `DROP TABLE IF EXISTS ${this.tableName} CASCADE`,
+      sql: this.dialect.dropTable(this.tableName),
       params: []
     };
   }
@@ -270,12 +270,12 @@ export class AlterTableBuilder<T extends object, S extends object = AnySchema> e
     const composite = this.compositePrimaryKey(false);
 
     const columnAddDefs = this.columns.map(col => {
-      const parts = [`ADD COLUMN "${this.hydrator.camelToSnakeCase(col.name)}"`, col.type];
+      const parts = [`ADD COLUMN "${this.hydrator.camelToSnakeCase(col.name)}"`, this.dialect.columnType(col.type)];
       
       if (col.primaryKey) parts.push('PRIMARY KEY');
       if (!col.nullable && !col.primaryKey) parts.push('NOT NULL');
       if (col.unique) parts.push('UNIQUE');
-      if (col.defaultValue !== undefined) parts.push(`DEFAULT ${col.defaultValue}`);
+      if (col.defaultValue !== undefined) parts.push(`DEFAULT ${this.dialect.columnDefault(col.defaultValue)}`);
       // references
       if(col.references !== undefined ) {
         let sql: string = ` REFERENCES ${naming.toTableName(this.hydrator.sqlName(col.references.table, 'table'))} ("${this.hydrator.sqlName(col.references.column)}")`
@@ -300,12 +300,9 @@ export class AlterTableBuilder<T extends object, S extends object = AnySchema> e
       return parts.join(' ');
     });
 
-    const addKey : string = columnAddDefs.length ? ' ' : '';
-    const addComma : string = this.columnsDrop.length ?  (columnAddDefs.length ?  ', \n' : ' ') : '';
-
     // nothing to add or drop: only the indexes are emitted
-    let tableSql = (columnAddDefs.length || this.columnsDrop.length)
-      ? `ALTER TABLE ${this.tableName}${addKey}${columnAddDefs.join(',\n')}${addComma}${columnDropDefs.join(',\n')};`.trim()
+    const tableSql = (columnAddDefs.length || columnDropDefs.length)
+      ? this.dialect.alterTable(this.tableName, columnAddDefs, columnDropDefs)
       : '';
 
     const indexSql = this.indexes.map(idx => {

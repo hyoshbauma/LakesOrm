@@ -6,6 +6,7 @@
 // works, look at it) or ❌ FAIL (with what to fix). Every setting is read by LakesPool and every connection goes through a
 // LakesPool, as the application's queries do. Nothing is written; a password is never printed.
 
+import type { LakesResult } from '../interfaces/driver';
 import { Injectable } from '../../../../container';
 import { LakesPool } from '../tools/lakes-pool';
 import { LakesCrypto } from '../tools/lakes-crypto';
@@ -30,7 +31,7 @@ export const probeDatabase: ProbeDatabase = async (url, waitSeconds) => {
       ({ rows } = await client.query(
       `SELECT current_database() AS database, current_user AS "user", pg_is_in_recovery() AS "readOnly",
               current_setting('server_version') AS version, current_setting('max_connections')::int AS "maxConnections"`
-      ));
+      ) as LakesResult);
     } finally {
       LakesPool.release(client);
     }

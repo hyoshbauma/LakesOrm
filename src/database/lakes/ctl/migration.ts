@@ -8,7 +8,7 @@ import { Injectable } from '../../../../container';
 import { lakesTableMigrationPath } from '../tools/files-location';
 import { lakesLogger } from '../tools/lakes-logger';
 import { ConfigurationError, LakesError, toLakesOrmError } from "../tools/lakes-error";
-import type { PoolClient, QueryResult } from 'pg';
+import type { LakesResult, LakesTransactionClient } from '../interfaces/driver';
 
 /**
  * The migration runner (`lakes migrate`): loads the project's migration files, runs the pending ones
@@ -31,15 +31,15 @@ export class MigrationCtl {
 
   // Initialize migration tracking table
   async initialize(): Promise<void> {
-
+    const dialect = this.connection.dialect;
 
     // the record of the migrations run: one row each, with the checksum of its source
     await this.connection.sendQuery(`
       CREATE TABLE IF NOT EXISTS ${this.tableName} (
-        id SERIAL PRIMARY KEY,
+        id ${dialect.autoIncrementKey()},
         name VARCHAR(255) NOT NULL UNIQUE,
         timestamp BIGINT NOT NULL,
-        executed_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+        executed_at ${dialect.columnType('TIMESTAMP WITH TIME ZONE')} DEFAULT ${dialect.now()},
         checksum VARCHAR(64) NOT NULL
       )
     `);
@@ -49,7 +49,7 @@ export class MigrationCtl {
     await this.connection.sendQuery(`
       CREATE TABLE IF NOT EXISTS ${this.tableName}_lock (
         id INTEGER PRIMARY KEY DEFAULT 1,
-        locked_at TIMESTAMP WITH TIME ZONE,
+        locked_at ${dialect.columnType('TIMESTAMP WITH TIME ZONE')},
         locked_by VARCHAR(255),
         CONSTRAINT single_row CHECK (id = 1)
       )
@@ -145,7 +145,7 @@ export class MigrationCtl {
   // Get executed migrations from database
   async getExecutedMigrations(): Promise<MigrationRecord[]> {
     // in the order they ran (id), so that down() undoes the last one run first
-    const result = await this.connection.sendQuery(`SELECT * FROM ${this.tableName} ORDER BY id ASC`) as QueryResult;
+    const result = await this.connection.sendQuery(`SELECT * FROM ${this.tableName} ORDER BY id ASC`) as LakesResult;
     return result.rows;
   }
 
@@ -161,13 +161,14 @@ export class MigrationCtl {
   // Acquire migration lock
   private async acquireLock(): Promise<boolean> {
     const lockId = `${process.pid}-${Date.now()}`;
+    const dialect = this.connection.dialect;
 
     const result = await this.connection.sendQuery(`
       UPDATE ${this.tableName}_lock
-      SET locked_at = NOW(), locked_by = $1
-      WHERE id = 1 AND (locked_at IS NULL OR locked_at < NOW() - INTERVAL '10 minutes')
+      SET locked_at = ${dialect.now()}, locked_by = $1
+      WHERE id = 1 AND (locked_at IS NULL OR ${dialect.olderThan('locked_at', 10)})
       RETURNING *
-    `, [lockId]) as QueryResult;
+    `, [lockId]) as LakesResult;
 
     const acquired = (result.rowCount ?? 0) > 0;
     if (acquired) this.lockId = lockId;
@@ -220,7 +221,7 @@ export class MigrationCtl {
 
           // what up() is given: queries on the migration's client, and a log line prefixed with its name
           const ctx: MigrationContext = {
-            query: (sql, params) => this.connection.sendQuery(sql, params, client) as Promise<QueryResult>,
+            query: (sql, params) => this.connection.sendQuery(sql, params, client) as Promise<LakesResult>,
             log: (msg) => lakesLogger().info(`  [${migration.name}] ${msg}`),
           };
 
@@ -314,7 +315,7 @@ export class MigrationCtl {
           await client.query('BEGIN');
 
           const ctx: MigrationContext = {
-            query: (sql, params) => this.connection.sendQuery(sql, params, client) as Promise<QueryResult>,
+            query: (sql, params) => this.connection.sendQuery(sql, params, client) as Promise<LakesResult>,
             log: (msg) => lakesLogger().info(`  [${migration.name}] ${msg}`),
           };
 
@@ -367,7 +368,7 @@ export class MigrationCtl {
   // ROLLBACK after a failed migration; a failure of the ROLLBACK itself is logged, not thrown,
   // so that the migration's own error is the one reported. Returns false when it failed: the
   // client may still be inside the transaction, so it is closed instead of going back to the pool
-  private async rollBack(client: PoolClient): Promise<boolean> {
+  private async rollBack(client: LakesTransactionClient): Promise<boolean> {
     try {
       await client.query('ROLLBACK');
       return true;
@@ -403,7 +404,7 @@ export class MigrationCtl {
       const result = await this.connection.sendQuery(
         `INSERT INTO ${this.tableName} (name, timestamp, checksum) VALUES ($1, $2, $3) ON CONFLICT (name) DO NOTHING`,
         [migration.name, migration.timestamp, checksum]
-      ) as QueryResult;
+      ) as LakesResult;
       if ((result.rowCount ?? 0) > 0) recorded.push(migration.name);
     }
     return recorded;

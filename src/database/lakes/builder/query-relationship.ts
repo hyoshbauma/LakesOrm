@@ -143,25 +143,21 @@ export class QueryWithBuilder<T extends object> extends BuilderCore {
     return this;
   }
 
-  // Where a jsonb key contains a value (using @> containment operator)
+  // Where a JSON column contains a JSON value (PostgreSQL: settings @> $1::jsonb)
   whereJsonContains<K extends ColumnNames<T>>(path: K, value: JSONValue): this {
-    const paramKey = `$${this.params.length+1}`;
-    // Converts path like "metadata" and checks containment
-    this.conditions.push(
-      `${this.hydrator.sqlName(path)} @> ${paramKey}::jsonb`
-    );
     this.params.push(JSON.stringify(value));
+    this.conditions.push(this.dialect.jsonContains(this.hydrator.sqlName(path), `$${this.params.length}`));
     return this;
   }
 
-  // Where a nested jsonb property equals a text/number value (using ->>)
+  // Where a nested JSON property equals a text/number value (PostgreSQL: settings -> $1::text ->> $2::text = $3)
   whereJsonEquals<K extends ColumnNames<T>>(column: K, jsonPath: string[], value: JSONValue): this {
-    // the key names are parameters too, never SQL: settings -> $1::text ->> $2::text = $3
-    const accessor = jsonPath.reduce((acc, key, idx) => {
-      const op = idx === jsonPath.length - 1 ? '->>' : '->';
+    // the key names are parameters too, never SQL
+    const keys = jsonPath.map((key) => {
       this.params.push(key);
-      return `${acc} ${op} $${this.params.length}::text`;
-    }, this.hydrator.sqlName(column));
+      return `$${this.params.length}`;
+    });
+    const accessor = this.dialect.jsonText(this.hydrator.sqlName(column), keys);
 
     this.params.push(value);
     this.conditions.push(`${accessor} = $${this.params.length}`);

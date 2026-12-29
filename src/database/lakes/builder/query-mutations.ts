@@ -188,7 +188,7 @@ export class UpsertQueryBuilder<T extends object> extends BuilderCore {
     const updated = (this.updateColumns.length > 0 ? this.updateColumns : columns.filter(column => column !== 'id'))
       .filter(column => !this.touchesUpdatedAt || column !== 'updated_at')
       .map(column => `${column} = EXCLUDED.${column}`);
-    if (this.touchesUpdatedAt) updated.push('updated_at = NOW()');
+    if (this.touchesUpdatedAt) updated.push(`updated_at = ${this.dialect.now()}`);
 
     // nothing to update (every inserted column is the id): a conflicting row is kept as it is
     const onConflict = updated.length > 0 ? `DO UPDATE SET ${updated.join(', ')}` : 'DO NOTHING';

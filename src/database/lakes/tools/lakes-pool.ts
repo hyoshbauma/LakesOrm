@@ -1,10 +1,12 @@
 // lakes-pool.ts
-import { Pool, type PoolClient, type QueryResult } from 'pg';
+import { Pool } from 'pg';
 import { ConfigurationError, ConnectionError, LakesError, toLakesOrmError } from './lakes-error';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { TransactionContext } from '../interfaces/transaction';
 import type { BuiltQuery } from '../interfaces/structure';
-import type { LakesOrm } from '../interfaces/driver';
+import type { LakesOrm, LakesResult, LakesTransactionClient } from '../interfaces/driver';
+import type { Dialect } from '../interfaces/dialect';
+import { dialectFor } from './dialects';
 import type { TableSettings } from '../interfaces/encryption';
 import { LakesHydrator } from '../hydrator/lakes-hydrator';
 import type { LakesPoolSettings, LakesPoolStats, LakesPoolWaitTime } from '../interfaces/pool';
@@ -85,6 +87,13 @@ export class LakesPool {
   /** The driver of its settings, or else the driver of the project (LakesPool.driver(), read on every use); only pgsql is supported. */
   get driver(): string {
     return this.settings?.driver ?? LakesPool.driver();
+  }
+  /**
+   * The SQL dialect of its driver (the driver of lakesOrm, so a fake one in tests counts): what the
+   * builders ask for the SQL that differs between databases.
+   */
+  get dialect(): Dialect {
+    return dialectFor(this.lakesOrm.driver);
   }
   /** DATABASE_URL when it was made, or the connection string of its settings. */
   readonly connectionString?: string;
@@ -644,7 +653,7 @@ export class LakesPool {
    * Gives a client taken with connect() back. It goes back open, for the next query; a `broken`
    * one (its ROLLBACK or COMMIT failed, so it may still be inside its transaction) is closed.
    */
-  static release(client: PoolClient, broken: boolean = false): void {
+  static release(client: LakesTransactionClient, broken: boolean = false): void {
     client.release(broken || undefined);
   }
 
@@ -656,12 +665,12 @@ export class LakesPool {
   }
 
   /** Runs one query on an open connection, which goes back to the pool when the query is done. */
-  query(sql: string, params: unknown[] = []): Promise<QueryResult | QueryResult[]> {
-    return this.pgPool().query(sql, params) as Promise<QueryResult | QueryResult[]>;
+  query(sql: string, params: unknown[] = []): Promise<LakesResult | LakesResult[]> {
+    return this.pgPool().query(sql, params) as Promise<LakesResult | LakesResult[]>;
   }
 
   /** A client of its own, for a transaction: give it back with release(). */
-  connect(): Promise<PoolClient> {
+  connect(): Promise<LakesTransactionClient> {
     return this.pgPool().connect();
   }
 
@@ -703,7 +712,7 @@ export class LakesPool {
   }
 
   /** Where a query runs now: the client of the open DB.transaction() around it, or the shared pool. */
-  queryConnection(): LakesPool | PoolClient {
+  queryConnection(): LakesPool | LakesTransactionClient {
     if (transactionOperations.getStore()) {
       throw new LakesError(
         "LakesORM: inside tx.addOperation() only c.query() runs in the transaction; a model query, execute(), "
@@ -733,7 +742,7 @@ export class LakesPool {
    * A write database of one connection lends none: then the read waits on the least busy replica.
    * With no replica, the write database (the shared pool).
    */
-  replicaConnection(): LakesPool | PoolClient {
+  replicaConnection(): LakesPool | LakesTransactionClient {
     const primary = this.queryConnection();
     if (!(primary instanceof LakesPool)) return primary;
     // sticky session: a read that follows a write goes where the write went
@@ -796,7 +805,7 @@ export class LakesPool {
   }
 
   // whether `target` is the pool of the write database of database-config.ts (reads there are limited)
-  private static isWritePool(target: LakesPool | PoolClient): target is LakesPool {
+  private static isWritePool(target: LakesPool | LakesTransactionClient): target is LakesPool {
     if (!(target instanceof LakesPool) || LakesPool.databaseConfig() === null) return false;
     const url = LakesPool.writeUrl();
     return url !== undefined && LakesPool.get(url) === target;
@@ -844,7 +853,7 @@ export class LakesPool {
    * Sends one query and returns pg's result: a ConnectionError when PostgreSQL can't be reached,
    * a QueryError (with the SQL, the SQLSTATE code and a readable message) when it rejects the query.
    */
-  async sendQuery(sql: string, params: unknown[] = [], connection?: LakesPool | PoolClient): Promise<QueryResult | QueryResult[]> {
+  async sendQuery(sql: string, params: unknown[] = [], connection?: LakesPool | LakesTransactionClient): Promise<LakesResult | LakesResult[]> {
     // anything but a read may write: the reads that follow it go to the write database
     LakesPool.wrote();
 
@@ -855,7 +864,7 @@ export class LakesPool {
 
   // runs one query on a pool or a client, counting it in the pool's inFlight while it runs (what load() reads);
   // a failure becomes a LakesError through failure()
-  private async send(sql: string, params: unknown[], target: LakesPool | PoolClient): Promise<QueryResult | QueryResult[]> {
+  private async send(sql: string, params: unknown[], target: LakesPool | LakesTransactionClient): Promise<LakesResult | LakesResult[]> {
     const pool = target instanceof LakesPool ? target : undefined;
     if (pool) pool.inFlight++;
     try {
@@ -930,7 +939,7 @@ export class LakesPool {
    * Gives a transaction's client back to the pool, open, for the next query. A `broken` client (its
    * ROLLBACK or COMMIT failed, so it may still be inside the transaction) is closed instead.
    */
-  release(client: PoolClient, broken: boolean = false): void {
+  release(client: LakesTransactionClient, broken: boolean = false): void {
     LakesPool.release(client, broken);
   }
 
@@ -944,7 +953,7 @@ export class LakesPool {
   }
 
   /** A client of the pool, for a transaction; a failure to connect is a ConnectionError. */
-  async connectClient(pool?: LakesPool): Promise<PoolClient> {
+  async connectClient(pool?: LakesPool): Promise<LakesTransactionClient> {
     const target = pool ?? this.sharedPool();
 
     try {
@@ -957,7 +966,7 @@ export class LakesPool {
   // the LakesError of a failed query or connection, naming the database it was sent to (a replica or a
   // write database of database-config.ts, not DATABASE_URL); a write database that can't be reached
   // gives its place to the next one of database-config.ts
-  private failure(error: unknown, target: LakesPool | PoolClient, sql?: string): unknown {
+  private failure(error: unknown, target: LakesPool | LakesTransactionClient, sql?: string): unknown {
     const connectionString = target instanceof LakesPool ? target.connectionString ?? this.connectionString : this.connectionString;
     const failure = toLakesOrmError(error, { sql, connectionString });
 
