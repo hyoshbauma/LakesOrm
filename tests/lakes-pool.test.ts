@@ -1,5 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import { LakesPool } from "../src/database/lakes/pools/lakes-pool";
+import { PostgresPool } from "../src/database/lakes/pools/postgres-pool";
+import { SqlitePool } from "../src/database/lakes/pools/sqlite-pool";
+import { MySqlPool } from "../src/database/lakes/pools/mysql-pool";
 import { ConfigurationError } from "../src/database/lakes/tools/lakes-error";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { X509Certificate } from "node:crypto";
@@ -111,11 +114,11 @@ test("SSL_PATH: a .crt in PEM or in DER (binary) is read too; DER is turned into
 
     const pemCrt = path.join(dir, "ca.crt");
     writeFileSync(pemCrt, REAL_PEM);
-    expect(LakesPool.sslCertificate(pemCrt)).toBe(REAL_PEM);
+    expect(PostgresPool.certificate(pemCrt)).toBe(REAL_PEM);
 
     const derCrt = path.join(dir, "ca-der.CRT");
     writeFileSync(derCrt, der);
-    const converted = LakesPool.sslCertificate(derCrt);
+    const converted = PostgresPool.certificate(derCrt);
     expect(converted).toStartWith("-----BEGIN CERTIFICATE-----\n");
     expect(converted.split("\n").every((line) => line.length <= 64)).toBe(true);
     expect(new X509Certificate(converted).subject).toBe("CN=lakes-test");
@@ -160,7 +163,7 @@ test("wait time: infinite for pgsql, 5 seconds for sqlite and 10 seconds for mys
   expect(LakesPool.waitTime()).toBe("infinite");
   expect(LakesPool.waitTime("sqlite")).toBe(5);
   expect(LakesPool.waitTime("mysql")).toBe(10);
-  expect(LakesPool.DEFAULT_WAIT_TIME).toEqual({ pgsql: "infinite", sqlite: 5, mysql: 10 });
+  expect([PostgresPool.defaultWaitTime, SqlitePool.defaultWaitTime, MySqlPool.defaultWaitTime]).toEqual(["infinite", 5, 10]);
 });
 
 test("CONNECTION_WAIT_TIME sets the pgsql wait time in seconds, or infinite; mysql keeps 10 seconds", () => {
@@ -370,4 +373,24 @@ test("new LakesPool() is a connection: its queries, clients and stats are those 
       LakesPool.delete(url);
     }
   });
+});
+
+test("every driver's pool is run by LakesPool: PostgresPool, SqlitePool and MySqlPool (not supported yet)", () => {
+  expect(LakesPool.DRIVERS).toEqual(["pgsql", "sqlite"]);
+  expect(LakesPool.poolDriver("pgsql")).toBe(PostgresPool);
+  expect(LakesPool.poolDriver("sqlite")).toBe(SqlitePool);
+  expect(LakesPool.poolDriver("mysql", { supported: false })).toBe(MySqlPool);
+
+  const pg = LakesPool.open("postgres://u:p@localhost:5432/db", "pgsql");
+  expect((pg as any).pool).toBeInstanceOf(PostgresPool);
+  const lite = LakesPool.open("sqlite::memory:", "sqlite");
+  expect((lite as any).pool).toBeInstanceOf(SqlitePool);
+
+  expect(() => LakesPool.poolDriver("mysql")).toThrow(
+    "DB_DRIVER 'mysql' is not supported yet; LakesORM runs on PostgreSQL or SQLite: set DB_DRIVER=pgsql or DB_DRIVER=sqlite"
+  );
+  expect(() => LakesPool.open("mysql://u@h/db", "mysql")).toThrow(ConfigurationError);
+  expect(() => MySqlPool.open(LakesPool.settingsFor("mysql://u@h/db", "mysql"))).toThrow("'mysql' is not supported yet");
+  expect(() => LakesPool.poolDriver("oracle")).toThrow("DB_DRIVER 'oracle' is not supported; LakesORM runs on PostgreSQL or SQLite");
+  expect(() => LakesPool.poolDriver("toString")).toThrow(ConfigurationError);
 });

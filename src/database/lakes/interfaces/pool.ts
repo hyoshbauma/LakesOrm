@@ -59,3 +59,26 @@ export interface DriverPool {
   idleCount?: number;
   waitingCount?: number;
 }
+
+/**
+ * A database LakesORM can open pools for (DB_DRIVER): the static side of PostgresPool, SqlitePool and
+ * MySqlPool. LakesPool picks one by the driver's name (LakesPool.poolDriver()) and runs every pool through it.
+ */
+export interface PoolDriver {
+  /** Its DB_DRIVER value: pgsql, sqlite, mysql. */
+  readonly driver: string;
+  /** Its name in messages: PostgreSQL, SQLite, MySQL. */
+  readonly label: string;
+  /** Whether LakesORM runs on it; a driver not supported yet is a ConfigurationError at the first query. */
+  readonly supported: boolean;
+  /** How long a query waits for a connection when CONNECTION_WAIT_TIME is not set. */
+  readonly defaultWaitTime: LakesPoolWaitTime;
+  /** Whether CONNECTION_WAIT_TIME applies to it (otherwise its defaultWaitTime always does). */
+  readonly waitTimeSetting: boolean;
+  /** One database, never copied: several writes and read replicas are a ConfigurationError (SQLite: one local file). */
+  readonly singleDatabase: boolean;
+  /** Refuses a connection string that does not go with the driver (a ConfigurationError that says what to set). */
+  checkUrl(connectionString: string): void;
+  /** The connections of a new pool with these settings. */
+  open(settings: LakesPoolSettings): DriverPool;
+}

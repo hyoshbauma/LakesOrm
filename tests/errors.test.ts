@@ -162,7 +162,7 @@ test("an unsupported DB_DRIVER fails at the first query with a ConfigurationErro
   const users = DB.table<User>("users");                 // no error yet
 
   await expect(users.where("email", "a@b.c").get()).rejects.toThrow(
-    "LakesORM: DB_DRIVER 'mysql' is not supported; LakesORM runs on PostgreSQL",
+    "LakesORM: DB_DRIVER 'mysql' is not supported yet; LakesORM runs on PostgreSQL",
   );
   await expect(users.where("email", "a@b.c").get()).rejects.toBeInstanceOf(ConfigurationError);
 });

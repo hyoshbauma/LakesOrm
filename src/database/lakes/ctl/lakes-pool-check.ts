@@ -9,7 +9,8 @@
 import type { LakesResult } from '../interfaces/driver';
 import { Injectable } from '../../../../container';
 import { LakesPool } from '../pools/lakes-pool';
-import { SQLITE_MEMORY, inspectSqlite } from '../pools/sqlite-pool';
+import { SQLITE_MEMORY, SqlitePool, inspectSqlite } from '../pools/sqlite-pool';
+import { PostgresPool } from '../pools/postgres-pool';
 import { accessSync, constants, existsSync } from 'node:fs';
 import path from 'node:path';
 import { LakesCrypto } from '../tools/lakes-crypto';
@@ -51,7 +52,7 @@ export const probeDatabase: ProbeDatabase = async (url, waitSeconds) => {
 // can be written (WAL writes its -wal and -shm files next to it). A file not there yet is made by the first
 // migration; a folder that isn't there is a ConfigurationError.
 function probeSqlite(url: string, started: number): DatabaseProbe {
-  const file = LakesPool.sqliteFile(url, 'sqlite')!;
+  const file = SqlitePool.fileOf(url);
   const base = { driver: 'sqlite' as const, database: file, user: '', maxConnections: Number.POSITIVE_INFINITY };
   if (file === SQLITE_MEMORY) {
     return { ...base, readOnly: false, version: inspectSqlite(file).version, ms: Date.now() - started };
@@ -149,7 +150,7 @@ export class LakesPoolCheckCtl {
     const sslPath = LakesPool.sslPath();
     if (sslPath) {
       this.attempt('SSL_PATH', () => {
-        LakesPool.sslCertificate(sslPath);
+        PostgresPool.certificate(sslPath);
         return `the server's certificate is verified with ${sslPath}`;
       });
     }
@@ -180,7 +181,7 @@ export class LakesPoolCheckCtl {
     const driver = LakesPool.driver();
     if (!driver) this.add('fail', 'DB_DRIVER', this.text(LakesPool.MISSING_DRIVER));
     else if (!LakesPool.DRIVERS.includes(driver)) {
-      this.add('fail', 'DB_DRIVER', `'${driver}' is not supported; LakesORM runs on PostgreSQL or SQLite: set DB_DRIVER=pgsql or DB_DRIVER=sqlite`);
+      this.add('fail', 'DB_DRIVER', LakesPool.unsupportedDriver(driver).replace(/^DB_DRIVER /, ''));
     }
     else this.add('success', 'DB_DRIVER', driver === 'sqlite' ? 'sqlite (SQLite, through Bun)' : 'pgsql (PostgreSQL)');
     return driver;
