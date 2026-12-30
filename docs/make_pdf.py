@@ -2079,12 +2079,12 @@ def raw_params():
         _box(d, ax - w / 2, py, w, 8 * mm, "#1e2430", None, r=3, shadow=True)
         _txt(d, ax, py + 2.8 * mm, value, size, col, MONO, "middle")
         _txt(d, ax, py - 3.6 * mm, f"params[{index}]", 6.4, colour, MONO, "middle")
-    # what it buys
-    nw = 74 * mm
+    # what it buys: on the left, ending before the first param's box
+    nw = anchors[0] - 13 * mm - 5 * mm
     _box(d, 0, 2 * mm, nw, 21 * mm, "#fff4e2", None, r=4)
     d.add(Rect(0, 2 * mm, 2.2, 21 * mm, fillColor=C(colour), strokeColor=None))
     for k, line in enumerate(["The values travel apart from the SQL:",
-                              "PostgreSQL never reads them as SQL, so",
+                              "the database never reads them as SQL, so",
                               "status = \"'; DROP TABLE orders; --\"",
                               "is only a string that matches no row."]):
         _txt(d, 5 * mm, 17.5 * mm - k * 4 * mm, line, 6.8, "#92400e" if k != 2 else colour,
