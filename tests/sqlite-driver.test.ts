@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { DB } from "../src/database/lakes/models/table";
 import { LakesPool, transactions } from "../src/database/lakes/pools/lakes-pool";
-import { SqlitePool, sqliteStatements, sqliteValue } from "../src/database/lakes/pools/sqlite-pool";
+import { SqlitePool, isSqliteFile, sqlitePath, sqliteStatements, sqliteValue } from "../src/database/lakes/pools/sqlite-pool";
 import { PostgresPool } from "../src/database/lakes/pools/postgres-pool";
 import { ConfigurationError, ConnectionError, QueryError } from "../src/database/lakes/tools/lakes-error";
 
@@ -64,24 +64,32 @@ test("values are stored as SQLite keeps them: dates as ISO text, JSON as text, u
 
 // ---- the connection string ----
 
-test("a sqlite: connection string gives the file, from the project's folder; :memory: stays in memory", () => {
-  expect(SqlitePool.fileOf("sqlite:./data/app.db")).toBe(path.resolve(process.cwd(), "data/app.db"));
-  expect(SqlitePool.fileOf("sqlite:/var/data/app.db")).toBe("/var/data/app.db");
-  expect(SqlitePool.fileOf("sqlite://./app.db")).toBe(path.resolve(process.cwd(), "app.db"));
-  expect(SqlitePool.fileOf("sqlite::memory:")).toBe(":memory:");
+test("a SQLite DATABASE_URL is the file's path, from the project's folder; :memory: stays in memory", () => {
+  expect(SqlitePool.fileOf("./data/app.db")).toBe(path.resolve(process.cwd(), "data/app.db"));
+  expect(SqlitePool.fileOf("database.db")).toBe(path.resolve(process.cwd(), "database.db"));
+  expect(SqlitePool.fileOf("/var/data/app.db")).toBe("/var/data/app.db");
+  expect(SqlitePool.fileOf(" :memory: ")).toBe(":memory:");
+  expect(sqlitePath("C:\\data\\app.db")).toBe("C:\\data\\app.db");
+  expect(isSqliteFile("./database.db")).toBe(true);
+  expect(isSqliteFile("./data/app.sqlite3")).toBe(true);
+  expect(isSqliteFile("postgres://u@h/db.db")).toBe(false);
+  expect(isSqliteFile("/var/run/postgresql")).toBe(false);
   expect(() => PostgresPool.checkUrl("postgres://u@h/db")).not.toThrow();
 });
 
 test("a connection string that doesn't go with the driver is a ConfigurationError", () => {
-  expect(() => SqlitePool.fileOf("postgres://u@h/db")).toThrow("DB_DRIVER is sqlite, so the database must be a file: set DATABASE_URL=sqlite:./data/app.db");
-  expect(() => SqlitePool.fileOf("sqlite:")).toThrow(ConfigurationError);
-  expect(() => PostgresPool.checkUrl("sqlite:./app.db")).toThrow("is a SQLite file (sqlite:...) but DB_DRIVER is 'pgsql': set DB_DRIVER=sqlite");
-  expect(() => LakesPool.open("sqlite:./app.db", "pgsql")).toThrow("but DB_DRIVER is 'pgsql'");
+  expect(() => SqlitePool.fileOf("postgres://u@h/db")).toThrow("DB_DRIVER is sqlite, so the database must be a file: set DATABASE_URL=./database.db");
+  expect(() => SqlitePool.fileOf(" ")).toThrow(ConfigurationError);
+  // the sqlite: prefix is not taken: the message gives the path to write
+  expect(() => SqlitePool.fileOf("sqlite:./data/app.db")).toThrow("a SQLite DATABASE_URL is the file's path, without the sqlite: prefix: set DATABASE_URL=./data/app.db");
+  expect(() => PostgresPool.checkUrl("./app.db")).toThrow("DATABASE_URL is a SQLite file but DB_DRIVER is 'pgsql': set DB_DRIVER=sqlite");
+  expect(() => PostgresPool.checkUrl("sqlite:./app.db")).toThrow("but DB_DRIVER is 'pgsql'");
+  expect(() => LakesPool.open("./app.db", "pgsql")).toThrow("but DB_DRIVER is 'pgsql'");
   expect(() => LakesPool.open("postgres://u@h/db", "sqlite")).toThrow("DB_DRIVER is sqlite, so the database must be a file");
 });
 
 test("{ file } in database-config.ts is the SQLite database; replicas, several writes and SSL are refused", async () => {
-  expect(LakesPool.toUrl({ file: "./data/app.db" }, "writes", 0)).toBe("sqlite:./data/app.db");
+  expect(LakesPool.toUrl({ file: "./data/app.db" }, "writes", 0)).toBe("./data/app.db");
   expect(LakesPool.isUnset({ file: "" })).toBe(true);
   expect(() => LakesPool.toUrl({ file: " " }, "writes", 0)).toThrow("has no file");
 

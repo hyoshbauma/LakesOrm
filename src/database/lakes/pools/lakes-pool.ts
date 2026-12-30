@@ -424,12 +424,12 @@ export class LakesPool {
       );
     }
 
-    // a SQLite file: sqlite:<file>
+    // a SQLite file: its path is the connection string
     if ('file' in entry) {
       if (typeof entry.file !== 'string' || entry.file.trim() === '') {
         throw new ConfigurationError(`LakesORM: ${name} has no file. Set the variable it reads in .env, for example ./data/app.db, or remove it from ${list}`);
       }
-      return `sqlite:${entry.file.trim()}`;
+      return entry.file.trim();
     }
 
     const missing = (['host', 'username', 'database'] as const).filter((field) => {

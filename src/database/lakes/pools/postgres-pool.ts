@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { X509Certificate } from 'node:crypto';
 import path from 'node:path';
 import { ConfigurationError } from '../tools/lakes-error';
+import { isSqliteFile, sqlitePrefixError } from './sqlite-path';
 import type { DriverPool, LakesPoolSettings, LakesPoolWaitTime, PoolDriver } from '../interfaces/pool';
 
 /**
@@ -25,8 +26,8 @@ export class PostgresPool extends Pool implements DriverPool {
   // a postgres:// URL that can't be parsed would be a TypeError at the first query; the message leaves the URL
   // out, since it holds the password
   static checkUrl(connectionString: string): void {
-    if (/^sqlite:/i.test(connectionString.trim())) {
-      throw new ConfigurationError("LakesORM: the database is a SQLite file (sqlite:...) but DB_DRIVER is 'pgsql': set DB_DRIVER=sqlite");
+    if (sqlitePrefixError(connectionString) || isSqliteFile(connectionString)) {
+      throw new ConfigurationError("LakesORM: DATABASE_URL is a SQLite file but DB_DRIVER is 'pgsql': set DB_DRIVER=sqlite, with DATABASE_URL=./database.db");
     }
     if (!/^postgres(ql)?:\/\//i.test(connectionString)) return;
     try {

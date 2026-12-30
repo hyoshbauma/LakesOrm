@@ -383,7 +383,7 @@ test("every driver's pool is run by LakesPool: PostgresPool, SqlitePool and MySq
 
   const pg = LakesPool.open("postgres://u:p@localhost:5432/db", "pgsql");
   expect((pg as any).pool).toBeInstanceOf(PostgresPool);
-  const lite = LakesPool.open("sqlite::memory:", "sqlite");
+  const lite = LakesPool.open(":memory:", "sqlite");
   expect((lite as any).pool).toBeInstanceOf(SqlitePool);
 
   expect(() => LakesPool.poolDriver("mysql")).toThrow(
