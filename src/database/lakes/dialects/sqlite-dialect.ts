@@ -60,7 +60,40 @@ export class SqliteDialect implements Dialect {
     if (key) {
       throw new LakesError(`LakesORM: SQLite can't add a primary key to the table ${table}: give it in createTable() (addPrimaryKeys()), or make a new table`);
     }
+    for (const clause of adds) SqliteDialect.checkAddColumn(table, clause);
     return [...adds, ...drops].map((clause) => `ALTER TABLE ${table} ${clause};`).join('\n');
+  }
+
+  // what SQLite refuses in ADD COLUMN, as a LakesError that says what to do instead: a primary key, UNIQUE,
+  // a default that is an expression (NOW()), NOT NULL without a default. The clause is the builder's:
+  // ADD COLUMN "name" TYPE [PRIMARY KEY] [NOT NULL] [UNIQUE] [DEFAULT value] [REFERENCES ...] [GENERATED ...]
+  private static checkAddColumn(table: string, clause: string): void {
+    const match = /^ADD COLUMN "([^"]*)"(.*)$/is.exec(clause.trim());
+    if (!match) return;
+    const [, column, rest] = match as unknown as [string, string, string];
+    const tail = rest.search(/\s(DEFAULT|REFERENCES|GENERATED)\s/i);
+    const head = tail < 0 ? rest : rest.slice(0, tail);
+    const defaultValue = tail < 0 ? undefined : /^\s*DEFAULT\s+(.*?)(\s+(REFERENCES|GENERATED)\s.*)?$/is.exec(rest.slice(tail))?.[1];
+    const where = `the column ${column} to the table ${table}`;
+
+    if (/\bPRIMARY KEY\b/i.test(head)) {
+      throw new LakesError(`LakesORM: SQLite can't add ${where} as a primary key: give it in createTable(), or make a new table`);
+    }
+    if (/\bUNIQUE\b/i.test(head)) {
+      throw new LakesError(
+        `LakesORM: SQLite can't add ${where} as UNIQUE: add it without unique, then a unique index `
+        + `(DB.rawQuery('CREATE UNIQUE INDEX ...'))`
+      );
+    }
+    if (defaultValue?.trim().startsWith('(')) {
+      throw new LakesError(
+        `LakesORM: SQLite can't add ${where} with a default that is an expression (NOW() or another function): `
+        + `give a constant default or none, then fill the column with update()`
+      );
+    }
+    if (/\bNOT NULL\b/i.test(head) && defaultValue === undefined) {
+      throw new LakesError(`LakesORM: SQLite can't add ${where} as NOT NULL without a default: give it a default value, or make it nullable`);
+    }
   }
 
   operator(operator: string): string {

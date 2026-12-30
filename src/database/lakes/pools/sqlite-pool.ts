@@ -135,13 +135,19 @@ export function fromSqlite(value: unknown, declaredType: string | null | undefin
 function typedRows(db: Database, sql: string, statement: { columnNames: string[]; declaredTypes: (string | null)[] }, rows: Record<string, unknown>[]): Record<string, unknown>[] {
   if (rows.length === 0) return rows;
   const names = columnNames(db, sql, statement);
-  if (!names) return rows;
-
   const types = new Map<string, string>();
-  statement.declaredTypes.forEach((type, index) => {
-    const name = names[index]!;
-    if (type) types.set(name, type); else types.delete(name);
-  });
+  if (names) {
+    statement.declaredTypes.forEach((type, index) => {
+      const name = names[index]!;
+      if (type) types.set(name, type); else types.delete(name);
+    });
+  } else {
+    // the names can't be lined up with the types (RETURNING with a name given twice): only a type all the
+    // columns of the statement agree on is used, so nothing is read by another column's type
+    const declared = new Set(statement.declaredTypes.map((type) => type ?? ''));
+    const only = declared.size === 1 ? [...declared][0] : '';
+    if (only) for (const name of statement.columnNames) types.set(name, only);
+  }
   if (types.size === 0) return rows;
 
   for (const row of rows) {
@@ -156,8 +162,9 @@ function typedRows(db: Database, sql: string, statement: { columnNames: string[]
 function columnNames(db: Database, sql: string, statement: { columnNames: string[]; declaredTypes: unknown[] }): string[] | undefined {
   if (statement.columnNames.length === statement.declaredTypes.length) return statement.columnNames;
   try {
+    // on its own line, so a -- comment at the end can't hide the closing parenthesis
     const query = sql.trim().replace(/;\s*$/, '');
-    return db.query(`SELECT * FROM (${query})`).columnNames.map((name) => name.replace(/:\d+$/, ''));
+    return db.query(`SELECT * FROM (\n${query}\n)`).columnNames.map((name) => name.replace(/:\d+$/, ''));
   } catch {
     return undefined;
   }
@@ -318,13 +325,13 @@ export class SqlitePool implements DriverPool {
 
   /** Runs one query (or several statements without parameters) outside a transaction. */
   async query(sql: string, params: unknown[] = []): Promise<LakesResult | LakesResult[]> {
-    const db = this.sharedConnection();
     // on a file, a read sees only committed data: it never waits; anything else waits for its turn
-    if (!this.memory && isRead(sql)) return runOn(db, sql, params);
+    if (!this.memory && isRead(sql)) return runOn(this.sharedConnection(), sql, params);
 
     const give = await this.turn.take(this.waitTime);
     try {
-      return runOn(db, sql, params);
+      // taken after the wait: DB.disconnect() may have closed the database meanwhile
+      return runOn(this.sharedConnection(), sql, params);
     } finally {
       give();
     }

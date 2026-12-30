@@ -28,7 +28,7 @@ beforeEach(() => {
   setLakesLogger({ info: log, warn: log, error: log });
   process.env.DB_DRIVER = "sqlite";
   process.env.APP_KEY = KEY;
-  for (const name of ["CONNECTION_LIMIT", "CONNECTION_WAIT_TIME", "SSL_MODE", "SSL_PATH", "DATABASE_URL", "DB_FILE"]) delete process.env[name];
+  for (const name of ["CONNECTION_LIMIT", "CONNECTION_WAIT_TIME", "SSL_MODE", "SSL_PATH", "DATABASE_URL"]) delete process.env[name];
 });
 afterEach(async () => {
   await DB.disconnect();
@@ -45,7 +45,8 @@ const useFile = (database: string, more: Record<string, unknown> = {}) =>
 
 test("the SQLite database-config.ts gives one file, no replicas and no SSL, and loads as the application loads it", async () => {
   const content = new DatabaseConfigTemplate().content("sqlite");
-  expect(content).toContain("writes: [\n    { file: process.env.DB_FILE },\n  ],");
+  expect(content).toContain("writes: [\n    { url: process.env.DATABASE_URL },\n  ],");
+  expect(content).not.toContain("DB_FILE");
   expect(content).toContain("driver: process.env.DB_DRIVER,");
   expect(content).toContain("connectionWaitTime: process.env.CONNECTION_WAIT_TIME,");
   expect(content).not.toContain("replicas");
@@ -56,21 +57,22 @@ test("the SQLite database-config.ts gives one file, no replicas and no SSL, and 
   const config = path.join(folder, `database-config-${++file}.ts`);
   const library = path.resolve(import.meta.dir, "../src/database/lakes/pools/lakes-pool.ts");
   writeFileSync(config, content.replace('from "lakesorm"', `from ${JSON.stringify(library)}`));
-  process.env.DB_FILE = ":memory:";
+  process.env.DATABASE_URL = "sqlite::memory:";
   LakesPool.loadDatabaseConfig(config);
 
   expect(LakesPool.driver()).toBe("sqlite");
   expect(await DB.rawQuery("SELECT sqlite_version() AS version")).toHaveLength(1);
 });
 
-test("the SQLite .env values: DB_DRIVER=sqlite, and DB_FILE from a sqlite: DATABASE_URL or next to database.json", () => {
+test("the SQLite .env values: DB_DRIVER=sqlite, and DATABASE_URL: a sqlite: one kept, else a file next to database.json", () => {
   const template = new DatabaseConfigTemplate();
-  expect(template.variables("sqlite")).toEqual(["DB_DRIVER", "APP_KEY", "CONNECTION_LIMIT", "CONNECTION_WAIT_TIME", "DB_FILE"]);
+  expect(template.variables("sqlite")).toEqual(["DB_DRIVER", "APP_KEY", "CONNECTION_LIMIT", "CONNECTION_WAIT_TIME", "DATABASE_URL"]);
   expect(template.envValues("sqlite", undefined)).toEqual([
     ["DB_DRIVER", "sqlite"], ["APP_KEY", ""], ["CONNECTION_LIMIT", "15"], ["CONNECTION_WAIT_TIME", "5"],
-    ["DB_FILE", "./src/database/data/database.sqlite"],
+    ["DATABASE_URL", "sqlite:./src/database/data/database.sqlite"],
   ]);
-  expect(template.envValues("sqlite", "sqlite:./data/app.db").at(-1)).toEqual(["DB_FILE", "./data/app.db"]);
+  expect(template.envValues("sqlite", "sqlite:./data/app.db").at(-1)).toEqual(["DATABASE_URL", "sqlite:./data/app.db"]);
+  expect(template.envValues("sqlite", "postgres://u@h/db").at(-1)).toEqual(["DATABASE_URL", "sqlite:./src/database/data/database.sqlite"]);
   expect(DatabaseConfigTemplate.sqliteFile("postgres://u@h/db")).toBeUndefined();
 });
 
@@ -91,35 +93,45 @@ function configCtl(kept: string[] = []) {
   return { ctl: new LakesCtlService({} as any, {} as any, undefined, template, env), written, asked };
 }
 
-test("database -c --sqlite writes the SQLite file, adds its variables to .env and makes the folder of DB_FILE", async () => {
-  const { ctl, written, asked } = configCtl(["DB_FILE"]);
+test("database -c --sqlite writes the SQLite file, adds its variables to .env and makes the folder of DATABASE_URL's file", async () => {
+  const { ctl, written, asked } = configCtl(["DATABASE_URL"]);
   const database = path.join(folder, "made-by-config", "app.db");
-  process.env.DB_FILE = database;
+  process.env.DATABASE_URL = `sqlite:${database}`;
   delete process.env.DB_DRIVER;
 
   await ctl.createDatabaseConfig({ config: true, sqlite: true });
 
   expect(written).toEqual([{ force: false, style: "sqlite" }]);
-  expect(asked).toEqual([["DB_DRIVER", "APP_KEY", "CONNECTION_LIMIT", "CONNECTION_WAIT_TIME", "DB_FILE"]]);
+  expect(asked).toEqual([["DB_DRIVER", "APP_KEY", "CONNECTION_LIMIT", "CONNECTION_WAIT_TIME", "DATABASE_URL"]]);
   expect(lines).toContain(".env updated: added DB_DRIVER, APP_KEY, CONNECTION_LIMIT, CONNECTION_WAIT_TIME");
-  expect(lines).toContain(".env: kept DB_FILE, already set");
+  expect(lines).toContain(".env: kept DATABASE_URL, already set");
   expect(existsSync(path.dirname(database))).toBe(true);
   // the file's path is printed nowhere: only the variables' names
   expect(lines.join(" ")).not.toContain(database);
 });
 
 test("database -c is the SQLite one when .env says DB_DRIVER=sqlite; a DB_DRIVER kept with another driver is a warning", async () => {
-  const sqlite = configCtl(["DB_FILE"]);
-  process.env.DB_FILE = path.join(folder, "auto", "app.db");
+  const sqlite = configCtl(["DATABASE_URL"]);
+  process.env.DATABASE_URL = `sqlite:${path.join(folder, "auto", "app.db")}`;
   await sqlite.ctl.createDatabaseConfig({ config: true });
   expect(sqlite.written).toEqual([{ force: false, style: "sqlite" }]);
 
   lines.length = 0;
-  const pgsql = configCtl(["DB_DRIVER", "DB_FILE"]);
+  const pgsql = configCtl(["DB_DRIVER", "DATABASE_URL"]);
   process.env.DB_DRIVER = "pgsql";
   await pgsql.ctl.createDatabaseConfig({ config: true, sqlite: true, force: true });
   expect(pgsql.written).toEqual([{ force: true, style: "sqlite" }]);
   expect(lines).toContain("LakesORM: DB_DRIVER is 'pgsql' in .env: set DB_DRIVER=sqlite to use the SQLite file");
+});
+
+test("database -c --sqlite with a DATABASE_URL kept that is not a SQLite file: a warning that says what to set", async () => {
+  const { ctl } = configCtl(["DATABASE_URL"]);
+  process.env.DATABASE_URL = "postgres://u:secret@localhost:5432/shop";
+  await ctl.createDatabaseConfig({ config: true, sqlite: true });
+  expect(lines).toContain(
+    "LakesORM: DATABASE_URL in .env is not a SQLite file: set DATABASE_URL=sqlite:./src/database/data/database.sqlite. Until then, every query fails with a ConfigurationError"
+  );
+  expect(lines.join(" ")).not.toContain("secret");
 });
 
 test("database -c --sqlite refuses --url and --remove-replicas; database -i is refused on SQLite", async () => {
@@ -141,6 +153,17 @@ test("database -c --sqlite refuses --url and --remove-replicas; database -i is r
 
   const { ctl } = configCtl();
   await expect(ctl.importDatabase()).rejects.toThrow("importing a SQLite database is not supported yet");
+});
+
+test("database -c with --url or --remove-replicas is refused when .env says the project uses SQLite", async () => {
+  const { ctl, written } = configCtl(["DATABASE_URL"]);
+  process.env.DB_DRIVER = "sqlite";
+  await expect(ctl.createDatabaseConfig({ config: true, removeReplicas: true }))
+    .rejects.toThrow("this project uses SQLite (DB_DRIVER=sqlite or a sqlite: DATABASE_URL in .env): its config is one file, with no --url and no replicas to remove");
+  delete process.env.DB_DRIVER;
+  process.env.DATABASE_URL = `sqlite:${path.join(folder, "refused", "app.db")}`;
+  await expect(ctl.createDatabaseConfig({ config: true, url: true })).rejects.toThrow("this project uses SQLite");
+  expect(written).toEqual([]);
 });
 
 // ---- database -k ----
