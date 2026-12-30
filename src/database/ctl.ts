@@ -96,7 +96,7 @@ program
   .description('Configure the databases: write src/database/lakes/database-config.ts (write databases and read replicas), import a database, or check the connections')
   .option('-c, --config', 'Write database-config.ts; each database given by host, port, username, password, database')
   .option('-u, --url', 'With -c: give each database by its URL instead')
-  .option('-s, --sqlite', 'With -c: a SQLite database, one file (DB_FILE); also when DB_DRIVER=sqlite or DATABASE_URL=sqlite:... in .env')
+  .option('-s, --sqlite', 'With -c: a SQLite database, one file (DATABASE_URL=sqlite:<file>); also when DB_DRIVER=sqlite or DATABASE_URL=sqlite:... in .env')
   .option('-f, --force', 'With -c: replace a database-config.ts that is already there')
   .option('-r, --remove-replicas', 'With -c: remove the read replicas from database-config.ts (written without them when it is not there) and their variables from .env')
   .option('-i, --import', 'Read the tables of the database and write their models and migrations (recorded as run)')
