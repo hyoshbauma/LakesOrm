@@ -773,7 +773,7 @@ def driver_pools():
             _cylinder(d, cx, 0, 34 * mm, 14 * mm)
         else:
             _cylinder(d, cx, 0, 34 * mm, 14 * mm, fill="#f8fafc", stroke="#cbd5e1", top="#f1f5f9")
-        label, sub = [("PostgreSQL server", "DATABASE_URL / writes"), ("database.sqlite", "sqlite:<file> / { file }"),
+        label, sub = [("PostgreSQL server", "DATABASE_URL / writes"), ("database.sqlite", "DATABASE_URL=sqlite:<file>"),
                       ("MySQL server", "later")][i]
         _txt(d, cx, 6.6 * mm, label, 7.4, green if live else grey, "Helvetica-Bold", "middle")
         _txt(d, cx, 3.6 * mm, sub, 5.8, "#166534" if live else grey, MONO, "middle")
@@ -2584,8 +2584,6 @@ DB_READ_DATABASE=
         ["CONNECTION_LIMIT", "no", "How many connections each pool keeps open and reuses at most; 15 when it is not set."],
         ["CONNECTION_WAIT_TIME", "no", "How long a query waits for a connection before it fails, in seconds (30, 2.5), or <font face='Courier'>infinite</font>; no limit when it is not set. "
          "With SQLite: how long a write waits for another one's transaction to end, 5 seconds when it is not set."],
-        ["DB_FILE", "SQLite", "The SQLite database file, relative to the project's folder (section 3). Only read by the "
-         "<font face='Courier'>database-config.ts</font> that <font face='Courier'>database -c --sqlite</font> writes."],
         ["SSL_MODE", "no", "<font face='Courier'>true</font>: connections use SSL/TLS and the server's certificate is verified; <font face='Courier'>false</font>: no SSL. Not set: no SSL, unless <font face='Courier'>SSL_PATH</font> is set (see <i>SSL/TLS</i> below)."],
         ["SSL_PATH", "no", "The CA certificate the server's certificate is verified against: a <font face='Courier'>.pem</font> or <font face='Courier'>.crt</font> file, PEM or DER, relative to the project's folder. Setting it turns SSL on."],
     ], [0.27, 0.13, 0.6], mono=(0,)),
@@ -2903,15 +2901,16 @@ DATABASE_URL=sqlite:./src/database/data/database.sqlite   # from the project's f
 # DATABASE_URL=sqlite::memory:                            # in memory: gone when the process ends
 ''', 'sh'),
     p("<b>Setting it up with the CLI.</b> " + M("bun run lakes database -c --sqlite") + " (" + M("-s") + ") writes a " + M("database-config.ts")
-      + " with one file, adds " + M("DB_DRIVER=sqlite") + " and " + M("DB_FILE") + " to .env, and makes the file's folder. " + M("--sqlite")
+      + " whose one database is " + M("DATABASE_URL") + ", adds " + M("DB_DRIVER=sqlite") + " and " + M("DATABASE_URL=sqlite:./src/database/data/database.sqlite")
+      + " to .env (a " + M("DATABASE_URL") + " already set is kept; one that isn't a " + M("sqlite:") + " URL is a warning), and makes the file's folder. " + M("--sqlite")
       + " is picked by itself when .env already has " + M("DB_DRIVER=sqlite") + " or a " + M("sqlite:") + " " + M("DATABASE_URL")
       + ". The first migration creates the file."),
     flow([('model', '.env', 'DB_DRIVER=sqlite'), ('builder', 'database -c -s', 'writes the config'),
-          ('sql', 'database-config.ts', 'writes: [{ file }]'), ('db', 'migrate -u', 'creates the file')], None),
+          ('sql', 'database-config.ts', 'writes: [{ url }]'), ('db', 'migrate -u', 'creates the file')], None),
     c('''
 bun run lakes database -c --sqlite
-# ./src/database/lakes/database-config.ts created: every query goes to the SQLite file of DB_FILE
-# ./.env updated: added DB_FILE
+# ./src/database/lakes/database-config.ts created: every query goes to the SQLite file of DATABASE_URL
+# ./.env updated: added DB_DRIVER, APP_KEY, CONNECTION_LIMIT, CONNECTION_WAIT_TIME, DATABASE_URL
 ''', 'sh'),
     c('''
 // src/database/lakes/database-config.ts
@@ -2923,9 +2922,9 @@ export default defineDatabaseConfig({
   connectionLimit: process.env.CONNECTION_LIMIT,         // connections kept open: 15
   connectionWaitTime: process.env.CONNECTION_WAIT_TIME,  // a write waits for a transaction: 5 s
 
-  // The SQLite database: one file, relative to the project's folder
+  // The SQLite database: DATABASE_URL=sqlite:<file>, relative to the project's folder
   writes: [
-    { file: process.env.DB_FILE },                       // ./src/database/data/database.sqlite
+    { url: process.env.DATABASE_URL },                   // sqlite:./src/database/data/database.sqlite
   ],
 });
 '''),

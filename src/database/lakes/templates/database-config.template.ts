@@ -33,8 +33,11 @@ export class DatabaseConfigTemplate {
     ['connectionWaitTime', 'CONNECTION_WAIT_TIME', '5', "seconds a write waits for a running transaction, or 'infinite': 5 when not set"],
   ];
 
-  /** The SQLite file a new .env gets (DB_FILE), next to database.json: the first migration makes it. */
+  /** The SQLite file a new .env gets (DATABASE_URL=sqlite:<file>), next to database.json: the first migration makes it. */
   static readonly SQLITE_FILE = './src/database/data/database.sqlite';
+
+  /** The DATABASE_URL a new .env gets for SQLite: sqlite:./src/database/data/database.sqlite. */
+  static readonly SQLITE_URL = `sqlite:${DatabaseConfigTemplate.SQLITE_FILE}`;
 
   // the settings of the file of `style`
   private static settingsOf(style: DatabaseConfigStyle) {
@@ -64,7 +67,7 @@ export class DatabaseConfigTemplate {
   /** The .env variables the file of `style` reads. */
   variables(style: DatabaseConfigStyle = 'host'): string[] {
     const settings = DatabaseConfigTemplate.settingsOf(style).map(([, variable]) => variable);
-    if (style === 'sqlite') return [...settings, 'DB_FILE'];
+    if (style === 'sqlite') return [...settings, 'DATABASE_URL'];
     return style === 'url'
       ? [...settings, 'DATABASE_URL', 'DATABASE_READ_URL']
       : [...settings, 'DB_HOST', 'DB_PORT', 'DB_USERNAME', 'DB_PASSWORD', 'DB_DATABASE',
@@ -90,8 +93,11 @@ export class DatabaseConfigTemplate {
   // every variable of the file of `style`, with the value a new .env gets
   private allEnvValues(style: DatabaseConfigStyle, databaseUrl: string | undefined): [string, string][] {
     const settings = DatabaseConfigTemplate.settingsOf(style).map(([, variable, value]): [string, string] => [variable, value]);
-    // SQLite: the file of a sqlite: DATABASE_URL, else one next to database.json
-    if (style === 'sqlite') return [...settings, ['DB_FILE', DatabaseConfigTemplate.sqliteFile(databaseUrl) ?? DatabaseConfigTemplate.SQLITE_FILE]];
+    // SQLite: a sqlite: DATABASE_URL is kept, else a file next to database.json
+    if (style === 'sqlite') {
+      const url = DatabaseConfigTemplate.sqliteFile(databaseUrl) ? databaseUrl!.trim() : DatabaseConfigTemplate.SQLITE_URL;
+      return [...settings, ['DATABASE_URL', url]];
+    }
     if (style === 'url') return [...settings, ['DATABASE_URL', databaseUrl ?? ''], ['DATABASE_READ_URL', '']];
 
     const write = DatabaseConfigTemplate.parts(databaseUrl);
@@ -215,10 +221,11 @@ import { defineDatabaseConfig } from "lakesorm";
 export default defineDatabaseConfig({
 ${settings}
 
-  // The SQLite database: one file, relative to the project's folder (its folder must exist; the first
-  // migration makes the file). Every query runs on it; a write waits while another one's transaction runs.
+  // The SQLite database: DATABASE_URL=sqlite:<file>, relative to the project's folder (its folder must
+  // exist; the first migration makes the file), or sqlite::memory:. Every query runs on it; a write waits
+  // while another one's transaction runs.
   writes: [
-    { file: process.env.DB_FILE },
+    { url: process.env.DATABASE_URL },
   ],
 });
 `;

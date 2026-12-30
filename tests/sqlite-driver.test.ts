@@ -256,6 +256,18 @@ test("a transaction connection is kept for the next transaction, and closed when
   await pool.end();
 });
 
+test("a write waiting for its turn when the database is closed fails with LakesORM's error", async () => {
+  const pool = new SqlitePool(path.join(folder, `test-${++file}.db`), 2, 5);
+  await pool.query("CREATE TABLE t (id INTEGER)");
+  const transaction = await pool.connect();
+  await transaction.query("BEGIN");
+  const waiting = pool.query("INSERT INTO t (id) VALUES (1)");
+  await pool.end();
+  await transaction.query("COMMIT");
+  transaction.release();
+  await expect(waiting).rejects.toThrow("LakesORM: the SQLite database was closed (DB.disconnect())");
+});
+
 // ---- errors ----
 
 test("SQLite's failures become LakesORM's errors, which name the table and column, never a value", async () => {

@@ -166,6 +166,26 @@ test("alterTable() sends one ALTER TABLE per column, and dropTable() drops the t
   expect(await DB.rawQuery("SELECT name FROM sqlite_schema WHERE name = 'users'")).toEqual([]);
 });
 
+test("alterTable() refuses what SQLite can't add, saying what to do instead; a constant default with NOT NULL is added", async () => {
+  await createUsers();
+  const alter = () => new AlterTableBuilder<any>("users");
+
+  expect(() => alter().addColumn("seenAt", "TIMESTAMP WITH TIME ZONE", { defaultFn: "NOW()" }).build())
+    .toThrow("SQLite can't add the column seen_at to the table users with a default that is an expression");
+  expect(() => alter().addColumn("code", "TEXT", { unique: true }).build())
+    .toThrow("SQLite can't add the column code to the table users as UNIQUE: add it without unique, then a unique index");
+  expect(() => alter().addColumn("ref", "INTEGER", { primaryKey: true }).build())
+    .toThrow("SQLite can't add the column ref to the table users as a primary key");
+  expect(() => alter().addColumn("level", "INTEGER", { nullable: false }).build())
+    .toThrow("SQLite can't add the column level to the table users as NOT NULL without a default");
+  expect(() => alter().addColumn("seenAt", "TIMESTAMP", { defaultFn: "NOW()" }).build()).toThrow(LakesError);
+
+  // what SQLite takes: NOT NULL with a constant default, a nullable column, a text default that says UNIQUE
+  await alter().addColumn("level", "INTEGER", { nullable: false, default: 1 }).addColumn("note", "TEXT", { default: "'UNIQUE NOT NULL'" }).execute();
+  await DB.rawQuery("INSERT INTO users (email) VALUES ('a@b.c')");
+  expect(await DB.rawQuery("SELECT level, note FROM users")).toEqual([{ level: 1, note: "UNIQUE NOT NULL" }]);
+});
+
 test("the migration runner keeps its tables and its lock on SQLite", async () => {
   const runner = new MigrationCtl() as any;
   await runner.initialize();

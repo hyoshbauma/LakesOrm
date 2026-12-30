@@ -86,6 +86,12 @@ export class LakesCtlService
 
         // SQLite: asked with --sqlite, or the project's .env already says so
         if (options.sqlite || process.env.DB_DRIVER === 'sqlite' || DatabaseConfigTemplate.sqliteFile(process.env.DATABASE_URL)) {
+            if (options.url || options.removeReplicas) {
+                throw new ConfigurationError(
+                    `LakesORM: this project uses SQLite (${options.sqlite ? '--sqlite' : 'DB_DRIVER=sqlite or a sqlite: DATABASE_URL in .env'}): `
+                    + `its config is one file, with no --url and no replicas to remove`
+                );
+            }
             await this.createSqliteConfig(Boolean(options.force));
             return;
         }
@@ -139,11 +145,11 @@ export class LakesCtlService
         lakesLogger().info(`Fill ${replica} in .env for the read replica: while ${style === 'url' ? 'it is' : 'they are'} empty, every query goes to the write database`);
     }
 
-    // database-config.ts of a SQLite project ({ file: process.env.DB_FILE }), the variables it reads added to .env,
+    // database-config.ts of a SQLite project ({ url: process.env.DATABASE_URL }, a sqlite: URL), the variables it reads added to .env,
     // and the folder of the file made, so that the first migration can make the file
     private async createSqliteConfig(force: boolean) {
         const written = await this.databaseConfigTemplate.writeConfig({ force, style: 'sqlite' });
-        lakesLogger().info(`${written.path} ${written.replaced ? 'replaced' : 'created'}: every query goes to the SQLite file of DB_FILE`);
+        lakesLogger().info(`${written.path} ${written.replaced ? 'replaced' : 'created'}: every query goes to the SQLite file of DATABASE_URL`);
 
         const values = this.databaseConfigTemplate.envValues('sqlite');
         const env = await this.envTemplate.addMissing(values);
@@ -156,9 +162,9 @@ export class LakesCtlService
             lakesLogger().warn(`LakesORM: DB_DRIVER is '${driver}' in .env: set DB_DRIVER=sqlite to use the SQLite file`);
         }
 
-        const file = value('DB_FILE').trim();
-        if (file === '') {
-            lakesLogger().warn(`LakesORM: DB_FILE is empty in .env: set it to the SQLite file (${DatabaseConfigTemplate.SQLITE_FILE}). Until then, every query fails with a ConfigurationError`);
+        const file = DatabaseConfigTemplate.sqliteFile(value('DATABASE_URL'));
+        if (file === undefined) {
+            lakesLogger().warn(`LakesORM: DATABASE_URL in .env is not a SQLite file: set DATABASE_URL=${DatabaseConfigTemplate.SQLITE_URL}. Until then, every query fails with a ConfigurationError`);
         } else if (file !== SQLITE_MEMORY) {
             await mkdir(path.dirname(path.resolve(process.cwd(), file)), { recursive: true });
         }

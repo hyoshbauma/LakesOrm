@@ -138,4 +138,6 @@ test("a join with two columns of the same name reads the value it keeps by the l
   await DB.rawQuery("ALTER TABLE b ADD COLUMN day DATE");
   await DB.rawQuery("UPDATE b SET day = '2026-01-02'");
   expect(await DB.rawQuery("SELECT *, a.* FROM a JOIN b ON a.id = b.id")).toEqual([{ id: 1, flag: true, day: new Date(2026, 0, 2) }]);
+  // a -- comment at the end of the SQL doesn't stop the names from being read
+  expect(await DB.rawQuery("SELECT *, a.* FROM a JOIN b ON a.id = b.id -- report")).toEqual([{ id: 1, flag: true, day: new Date(2026, 0, 2) }]);
 });

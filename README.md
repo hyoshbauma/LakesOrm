@@ -99,7 +99,7 @@ bun run lakes database -c            # write database-config.ts (see below)
 bun run lakes database -c -u         # ... with each database given by URL
 bun run lakes database -c --force    # ... replacing the file that is there
 bun run lakes database -c -r         # remove the read replicas from database-config.ts and .env
-bun run lakes database -c -s         # ... for SQLite: one file, DB_FILE (see SQLite)
+bun run lakes database -c -s         # ... for SQLite: one file, DATABASE_URL=sqlite:<file> (see SQLite)
 bun run lakes database -i            # models and migrations of the tables already in the database (see below)
 bun run lakes database -i -t users,orders   # ... only these tables
 bun run lakes database -k            # check the settings and connect to every database (see below)
@@ -217,12 +217,12 @@ DATABASE_URL=sqlite:./src/database/data/database.sqlite   # relative to the proj
 CONNECTION_WAIT_TIME=5                                    # optional: seconds a write waits for a running transaction (5 by default)
 ```
 
-`bun run lakes database -c --sqlite` (`-s`; also when `.env` already has `DB_DRIVER=sqlite` or a `sqlite:` `DATABASE_URL`) writes a `database-config.ts` with one file, `writes: [{ file: process.env.DB_FILE }]`, adds `DB_DRIVER=sqlite` and `DB_FILE` to `.env` (from a `sqlite:` `DATABASE_URL`, else `./src/database/data/database.sqlite`) and makes the file's folder. The first migration makes the file.
+`bun run lakes database -c --sqlite` (`-s`; also when `.env` already has `DB_DRIVER=sqlite` or a `sqlite:` `DATABASE_URL`) writes a `database-config.ts` with one database, `writes: [{ url: process.env.DATABASE_URL }]`, adds `DB_DRIVER=sqlite` and `DATABASE_URL=sqlite:./src/database/data/database.sqlite` to `.env` (a `DATABASE_URL` already set is kept; one that isn't a `sqlite:` URL is a warning) and makes the file's folder. The first migration makes the file. In `database-config.ts`, `writes: [{ file: './data/app.db' }]` works too.
 
 - **One writer at a time.** SQLite takes one write at a time. A transaction holds the database from its `BEGIN` to its `COMMIT` or `ROLLBACK`; a write made elsewhere meanwhile (another request) waits for it, up to `CONNECTION_WAIT_TIME`, then fails with a `ConnectionError`. It never runs inside the other transaction. Reads go on during a transaction and see only committed rows. Keep transactions short.
 - **Each transaction runs on a connection of its own**, kept open for the next one (up to `CONNECTION_LIMIT` idle ones). Foreign keys are enforced, and the file is in WAL mode.
 - **Values come back as with PostgreSQL**, by the type the column was created with: `BOOLEAN` as `true`/`false`, `DATE` and `TIMESTAMP` as `Date`, `JSON`/`JSONB` parsed. Dates are stored as ISO 8601 text in UTC. `BIGINT` and `NUMERIC` come back as numbers (pg gives strings). Computed values (`MAX(created_at)`) come back as SQLite stores them.
-- **Column types:** `SERIAL` columns become SQLite's numbered `INTEGER` ids; other types keep their names. `ILIKE` works as `LIKE`, which ignores case for ASCII letters only. `whereJsonEquals()` works; `whereJsonContains()` (`@>`) doesn't exist in SQLite and is a `LakesError`, and so are `INTERVAL`, `MONEY`, `INET`, `CIDR`, `MACADDR`, `XML`, `TSVECTOR`, `uuidv7()` / `gen_random_uuid()` defaults (give ids from the application: [`uuidv7()`](#uuids)) and adding a primary key with `alterTable()`. A `UNIQUE` column can't be added by `alterTable()` either: SQLite refuses it.
+- **Column types:** `SERIAL` columns become SQLite's numbered `INTEGER` ids; other types keep their names. `ILIKE` works as `LIKE`, which ignores case for ASCII letters only. `whereJsonEquals()` works; `whereJsonContains()` (`@>`) doesn't exist in SQLite and is a `LakesError`, and so are `INTERVAL`, `MONEY`, `INET`, `CIDR`, `MACADDR`, `XML`, `TSVECTOR`, `uuidv7()` / `gen_random_uuid()` defaults (give ids from the application: [`uuidv7()`](#uuids)) and adding a primary key with `alterTable()`. `alterTable()` can't add a column that is `UNIQUE` (add it, then a unique index), has an expression default such as `NOW()` (give a constant default, then fill it with `update()`), or is `NOT NULL` without a default: each is a `LakesError` that says so, as SQLite refuses them.
 - **Not on SQLite:** read replicas, more than one write database, `SSL_MODE`/`SSL_PATH` (a `ConfigurationError`), and `database -i` (importing reads PostgreSQL's catalog). A `:memory:` database is one connection: everything waits while a transaction runs, and each process starts with an empty database.
 
 ### Checking the databases
