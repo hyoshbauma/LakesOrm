@@ -1,8 +1,9 @@
 // sqlite-pool.ts: the connections of a SQLite database (DB_DRIVER=sqlite), through Bun's bun:sqlite
 import { Database } from 'bun:sqlite';
-import type { DriverPool, LakesPoolWaitTime } from '../interfaces/pool';
+import path from 'node:path';
+import type { DriverPool, LakesPoolSettings, LakesPoolWaitTime, PoolDriver } from '../interfaces/pool';
 import type { LakesResult, LakesTransactionClient } from '../interfaces/driver';
-import { ConnectionError, LakesError } from '../tools/lakes-error';
+import { ConfigurationError, ConnectionError, LakesError } from '../tools/lakes-error';
 
 /**
  * What `lakes database --check` reads from a SQLite file, opened read-only so that the check changes nothing:
@@ -240,6 +241,45 @@ export class SqlitePool implements DriverPool {
   /** The longest SQLite waits for a lock held by another process (a migration in another terminal), in ms: it blocks the process meanwhile. */
   static readonly MAX_BUSY_MS = 5000;
 
+  static readonly driver = 'sqlite';
+  static readonly label = 'SQLite';
+  static readonly supported = true;
+  /** How long a write waits for a transaction to end when CONNECTION_WAIT_TIME is not set, in seconds. */
+  static readonly defaultWaitTime: LakesPoolWaitTime = 5;
+  static readonly waitTimeSetting = true;
+  /** A SQLite database is one local file: one write database, no read replicas. */
+  static readonly singleDatabase = true;
+
+  /**
+   * The file of a SQLite database: the connection string is `sqlite:<file>`, the file relative to the
+   * project's folder (sqlite:./data/app.db) or absolute (sqlite:/var/data/app.db), or sqlite::memory: for a
+   * database in memory. Any other connection string is a ConfigurationError that says what to set.
+   */
+  static fileOf(connectionString: string): string {
+    const match = /^sqlite:(?:\/\/)?(.*)$/i.exec(connectionString.trim());
+    if (!match || match[1]!.trim() === '') {
+      throw new ConfigurationError(
+        "LakesORM: DB_DRIVER is sqlite, so the database must be a file: set DATABASE_URL=sqlite:./data/app.db "
+        + "(relative to the project's folder), or { file } in the writes of src/database/lakes/database-config.ts"
+      );
+    }
+
+    const file = match[1]!.trim();
+    return file === SQLITE_MEMORY ? file : path.resolve(process.cwd(), file);
+  }
+
+  static checkUrl(connectionString: string): void {
+    SqlitePool.fileOf(connectionString);
+  }
+
+  /** A pool for the file of `settings.connectionString`; SSL settings are refused, a SQLite database being a local file. */
+  static open(settings: LakesPoolSettings): SqlitePool {
+    if (settings.ssl || settings.sslPath) {
+      throw new ConfigurationError('LakesORM: SSL_MODE and SSL_PATH are for a PostgreSQL server; a SQLite database is a local file: remove them (DB_DRIVER=sqlite)');
+    }
+    return new SqlitePool(SqlitePool.fileOf(settings.connectionString), settings.size, settings.waitTime);
+  }
+
   private shared?: Database;
   private readonly idle: Database[] = [];
   // the transaction connections given out and not back yet
@@ -411,3 +451,5 @@ function runOn(db: Database, sql: string, params: unknown[]): LakesResult {
   const { changes } = statement.run(...values);
   return { rows: [], rowCount: changes };
 }
+
+SqlitePool satisfies PoolDriver;

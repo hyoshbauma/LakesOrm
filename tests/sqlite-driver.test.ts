@@ -5,6 +5,7 @@ import path from "node:path";
 import { DB } from "../src/database/lakes/models/table";
 import { LakesPool, transactions } from "../src/database/lakes/pools/lakes-pool";
 import { SqlitePool, sqliteStatements, sqliteValue } from "../src/database/lakes/pools/sqlite-pool";
+import { PostgresPool } from "../src/database/lakes/pools/postgres-pool";
 import { ConfigurationError, ConnectionError, QueryError } from "../src/database/lakes/tools/lakes-error";
 
 // SQLite needs no server: these tests run on real databases, in memory and in files of a temporary folder
@@ -64,17 +65,19 @@ test("values are stored as SQLite keeps them: dates as ISO text, JSON as text, u
 // ---- the connection string ----
 
 test("a sqlite: connection string gives the file, from the project's folder; :memory: stays in memory", () => {
-  expect(LakesPool.sqliteFile("sqlite:./data/app.db", "sqlite")).toBe(path.resolve(process.cwd(), "data/app.db"));
-  expect(LakesPool.sqliteFile("sqlite:/var/data/app.db", "sqlite")).toBe("/var/data/app.db");
-  expect(LakesPool.sqliteFile("sqlite://./app.db", "sqlite")).toBe(path.resolve(process.cwd(), "app.db"));
-  expect(LakesPool.sqliteFile("sqlite::memory:", "sqlite")).toBe(":memory:");
-  expect(LakesPool.sqliteFile("postgres://u@h/db", "pgsql")).toBeUndefined();
+  expect(SqlitePool.fileOf("sqlite:./data/app.db")).toBe(path.resolve(process.cwd(), "data/app.db"));
+  expect(SqlitePool.fileOf("sqlite:/var/data/app.db")).toBe("/var/data/app.db");
+  expect(SqlitePool.fileOf("sqlite://./app.db")).toBe(path.resolve(process.cwd(), "app.db"));
+  expect(SqlitePool.fileOf("sqlite::memory:")).toBe(":memory:");
+  expect(() => PostgresPool.checkUrl("postgres://u@h/db")).not.toThrow();
 });
 
 test("a connection string that doesn't go with the driver is a ConfigurationError", () => {
-  expect(() => LakesPool.sqliteFile("postgres://u@h/db", "sqlite")).toThrow("DB_DRIVER is sqlite, so the database must be a file: set DATABASE_URL=sqlite:./data/app.db");
-  expect(() => LakesPool.sqliteFile("sqlite:", "sqlite")).toThrow(ConfigurationError);
-  expect(() => LakesPool.sqliteFile("sqlite:./app.db", "pgsql")).toThrow("is a SQLite file (sqlite:...) but DB_DRIVER is 'pgsql': set DB_DRIVER=sqlite");
+  expect(() => SqlitePool.fileOf("postgres://u@h/db")).toThrow("DB_DRIVER is sqlite, so the database must be a file: set DATABASE_URL=sqlite:./data/app.db");
+  expect(() => SqlitePool.fileOf("sqlite:")).toThrow(ConfigurationError);
+  expect(() => PostgresPool.checkUrl("sqlite:./app.db")).toThrow("is a SQLite file (sqlite:...) but DB_DRIVER is 'pgsql': set DB_DRIVER=sqlite");
+  expect(() => LakesPool.open("sqlite:./app.db", "pgsql")).toThrow("but DB_DRIVER is 'pgsql'");
+  expect(() => LakesPool.open("postgres://u@h/db", "sqlite")).toThrow("DB_DRIVER is sqlite, so the database must be a file");
 });
 
 test("{ file } in database-config.ts is the SQLite database; replicas, several writes and SSL are refused", async () => {
@@ -94,7 +97,7 @@ test("{ file } in database-config.ts is the SQLite database; replicas, several w
 
 test("DB_DRIVER takes pgsql or sqlite; any other is refused at the first query", async () => {
   LakesPool.useDatabaseConfig({ driver: "mysql", writes: [newFile()] });
-  await expect(DB.rawQuery("SELECT 1")).rejects.toThrow("DB_DRIVER 'mysql' is not supported; LakesORM runs on PostgreSQL or SQLite: set DB_DRIVER=pgsql or DB_DRIVER=sqlite");
+  await expect(DB.rawQuery("SELECT 1")).rejects.toThrow("DB_DRIVER 'mysql' is not supported yet; LakesORM runs on PostgreSQL or SQLite: set DB_DRIVER=pgsql or DB_DRIVER=sqlite");
 });
 
 // ---- queries ----

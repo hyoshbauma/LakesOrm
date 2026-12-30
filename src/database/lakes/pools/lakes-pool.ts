@@ -1,18 +1,18 @@
 // lakes-pool.ts
-import { Pool } from 'pg';
 import { ConfigurationError, ConnectionError, LakesError, toLakesOrmError } from '../tools/lakes-error';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { TransactionContext } from '../interfaces/transaction';
 import type { BuiltQuery } from '../interfaces/structure';
 import type { LakesOrm, LakesResult, LakesTransactionClient } from '../interfaces/driver';
 import type { Dialect } from '../interfaces/dialect';
-import { dialectFor } from '../tools/dialects';
+import { dialectFor } from '../dialects/dialects';
 import type { TableSettings } from '../interfaces/encryption';
 import { LakesHydrator } from '../hydrator/lakes-hydrator';
-import type { DriverPool, LakesPoolSettings, LakesPoolStats, LakesPoolWaitTime } from '../interfaces/pool';
-import { SQLITE_MEMORY, SqlitePool } from './sqlite-pool';
-import { existsSync, readFileSync } from 'node:fs';
-import { X509Certificate } from 'node:crypto';
+import type { DriverPool, LakesPoolSettings, LakesPoolStats, LakesPoolWaitTime, PoolDriver } from '../interfaces/pool';
+import { PostgresPool } from './postgres-pool';
+import { SqlitePool } from './sqlite-pool';
+import { MySqlPool } from './mysql-pool';
+import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { databaseConfigPath } from '../tools/files-location';
@@ -40,7 +40,8 @@ export const transactionOperations = new AsyncLocalStorage<true>();
  * Made with no arguments (`new LakesPool()`), it is a database connection: the one each builder,
  * model and service holds. It reads DATABASE_URL from .env when it is made (the driver on every use), and sends
  * every query (sendQuery(), rows(), firstRow()) on the shared pool of DATABASE_URL, or on the client
- * of the open transaction. Made with a pg pool (LakesPool.open()), it is that pool.
+ * of the open transaction. Made with a driver's pool (LakesPool.open()), it is that pool: a PostgresPool,
+ * a SqlitePool (pools/), or a fake one in tests. Every driver's pool is run the same way through it.
  *
  * A pool decides everything about connections:
  * - Pool size: up to CONNECTION_LIMIT connections are open at once (15 by default); a query made
@@ -76,14 +77,35 @@ export class LakesPool {
   /** How many connections a pool keeps open when CONNECTION_LIMIT is not set. */
   static readonly DEFAULT_SIZE = 15;
 
-  /** How long a query waits for a connection by default, per driver (DB_DRIVER), in seconds. */
-  static readonly DEFAULT_WAIT_TIME: Readonly<Record<string, LakesPoolWaitTime>> = { pgsql: 'infinite', sqlite: 5, mysql: 10 };
-
-  /** The drivers whose wait time can be set with CONNECTION_WAIT_TIME. */
-  static readonly WAIT_TIME_DRIVERS: readonly string[] = ['pgsql', 'sqlite'];
+  /**
+   * The pool of each driver (DB_DRIVER), in pools/: PostgresPool (pg), SqlitePool (Bun's bun:sqlite) and
+   * MySqlPool (not supported yet). LakesPool runs every pool through them: its own code is the same for all.
+   */
+  private static readonly poolDrivers: Readonly<Record<string, PoolDriver>> = {
+    [PostgresPool.driver]: PostgresPool,
+    [SqlitePool.driver]: SqlitePool,
+    [MySqlPool.driver]: MySqlPool,
+  };
 
   /** The drivers LakesORM runs on (DB_DRIVER): PostgreSQL, and SQLite through Bun's bun:sqlite. */
-  static readonly DRIVERS: readonly string[] = ['pgsql', 'sqlite'];
+  static readonly DRIVERS: readonly string[] = Object.values(LakesPool.poolDrivers).filter((d) => d.supported).map((d) => d.driver);
+
+  /**
+   * The pool driver of `driver` (pgsql, sqlite, mysql). A driver LakesORM doesn't know, or one it doesn't
+   * run on yet (mysql), is a ConfigurationError that says what to set; `{ supported: false }` gives it anyway when known.
+   */
+  static poolDriver(driver: string, { supported = true }: { supported?: boolean } = {}): PoolDriver {
+    const found = Object.hasOwn(LakesPool.poolDrivers, driver) ? LakesPool.poolDrivers[driver] : undefined;
+    if (found && (found.supported || !supported)) return found;
+    throw new ConfigurationError(`LakesORM: ${LakesPool.unsupportedDriver(driver)}`);
+  }
+
+  /** What is said of a DB_DRIVER LakesORM doesn't run on (without the LakesORM: prefix). */
+  static unsupportedDriver(driver: string): string {
+    const runsOn = Object.values(LakesPool.poolDrivers).filter((d) => d.supported);
+    return `DB_DRIVER '${driver}' is not supported${Object.hasOwn(LakesPool.poolDrivers, driver) ? ' yet' : ''}; `
+      + `LakesORM runs on ${runsOn.map((d) => d.label).join(' or ')}: set ${runsOn.map((d) => `DB_DRIVER=${d.driver}`).join(' or ')}`;
+  }
 
   /** The driver of its settings, or else the driver of the project (LakesPool.driver(), read on every use): pgsql or sqlite. */
   get driver(): string {
@@ -296,7 +318,7 @@ export class LakesPool {
 
     const writes = LakesPool.configured('writes');
     if (writes.length === 0) throw new ConfigurationError(LakesPool.MISSING_WRITE);
-    if (writes.length > 1 && LakesPool.driver() === 'sqlite') {
+    if (writes.length > 1 && LakesPool.singleDatabase()) {
       throw new ConfigurationError(`LakesORM: ${databaseConfigPath} lists ${writes.length} write databases; a SQLite database is one file: keep one in writes (DB_DRIVER=sqlite)`);
     }
 
@@ -334,7 +356,7 @@ export class LakesPool {
    */
   static replicaUrls(): string[] {
     const configured = LakesPool.configured('replicas');
-    if (configured.length > 0 && LakesPool.driver() === 'sqlite') {
+    if (configured.length > 0 && LakesPool.singleDatabase()) {
       throw new ConfigurationError(
         `LakesORM: ${databaseConfigPath} lists read replicas; a SQLite database is one local file, which has none: `
         + `remove them (bun run lakes database --config --remove-replicas)`
@@ -495,74 +517,21 @@ export class LakesPool {
 
   /**
    * A new pool for `connectionString`, with the settings of .env; `overrides` changes some of them
-   * (`lakes database --check` gives its own wait time). The pool is not kept: pool() keeps the shared ones.
+   * (`lakes database --check` gives its own wait time). The connections come from the driver's pool
+   * (PostgresPool, SqlitePool), which refuses a connection string that does not go with it. The pool is not
+   * kept: pool() keeps the shared ones.
    */
   static open(connectionString: string, driver: string = 'pgsql', overrides: Partial<Pick<LakesPoolSettings, 'size' | 'waitTime'>> = {}): LakesPool {
-    const file = LakesPool.sqliteFile(connectionString, driver);
-    LakesPool.checkUrl(connectionString);
+    const poolDriver = LakesPool.poolDriver(driver);
+    poolDriver.checkUrl(connectionString);
     const settings = { ...LakesPool.settingsFor(connectionString, driver), ...overrides };
-
-    if (file !== undefined) {
-      // a SQLite database is a local file: SSL is for the connections to a PostgreSQL server
-      if (settings.ssl || settings.sslPath) {
-        throw new ConfigurationError('LakesORM: SSL_MODE and SSL_PATH are for a PostgreSQL server; a SQLite database is a local file: remove them (DB_DRIVER=sqlite)');
-      }
-      return new LakesPool(new SqlitePool(file, settings.size, settings.waitTime), settings);
-    }
-
-    return new LakesPool(new Pool({
-      connectionString: settings.connectionString,
-      max: settings.size,
-      // pg counts in milliseconds, and 0 is its 'no limit'
-      connectionTimeoutMillis: settings.waitTime === 'infinite' ? 0 : Math.round(settings.waitTime * 1000),
-      // 0: an idle connection is never closed for being idle (pg closes it after 10 s by default)
-      idleTimeoutMillis: settings.stayOpen ? 0 : 10_000,
-      keepAlive: settings.keepAlive,
-      allowExitOnIdle: settings.exitWhenIdle,
-      // not set: pg's own default (no SSL, unless the URL has sslmode=...); sslmode in the URL comes first.
-      // With SSL_PATH, the server's certificate is verified against that CA certificate.
-      ...(settings.sslPath ? { ssl: { ca: LakesPool.sslCertificate(settings.sslPath) } }
-        : settings.ssl !== undefined && { ssl: settings.ssl }),
-    }), settings);
+    return new LakesPool(poolDriver.open(settings), settings);
   }
 
-  // a postgres:// URL that can't be parsed would be a TypeError at the first query; the message leaves the URL
-  // out, since it holds the password
-  private static checkUrl(connectionString: string): void {
-    if (!/^postgres(ql)?:\/\//i.test(connectionString)) return;
-    try {
-      new URL(connectionString);
-    } catch {
-      throw new ConfigurationError(
-        "LakesORM: DATABASE_URL is not a valid URL: percent-encode the special characters of the user name and password "
-        + "(# as %23, / as %2F, @ as %40, : as %3A)"
-      );
-    }
-  }
-
-  /**
-   * The file of a SQLite database (DB_DRIVER=sqlite): the connection string is `sqlite:<file>`, the file
-   * relative to the project's folder (sqlite:./data/app.db) or absolute (sqlite:/var/data/app.db), or
-   * sqlite::memory: for a database in memory. Undefined for another driver. A connection string that does
-   * not go with the driver (a sqlite: one with pgsql, or the other way round) is a ConfigurationError.
-   */
-  static sqliteFile(connectionString: string, driver: string): string | undefined {
-    const match = /^sqlite:(?:\/\/)?(.*)$/i.exec(connectionString.trim());
-
-    if (driver !== 'sqlite') {
-      if (match) throw new ConfigurationError(`LakesORM: the database is a SQLite file (sqlite:...) but DB_DRIVER is '${driver}': set DB_DRIVER=sqlite`);
-      return undefined;
-    }
-
-    if (!match || match[1]!.trim() === '') {
-      throw new ConfigurationError(
-        "LakesORM: DB_DRIVER is sqlite, so the database must be a file: set DATABASE_URL=sqlite:./data/app.db "
-        + "(relative to the project's folder), or { file } in the writes of src/database/lakes/database-config.ts"
-      );
-    }
-
-    const file = match[1]!.trim();
-    return file === SQLITE_MEMORY ? file : path.resolve(process.cwd(), file);
+  // whether the project's driver is one database, never copied (SQLite: one local file)
+  private static singleDatabase(): boolean {
+    const driver = LakesPool.driver();
+    return driver !== undefined && Object.hasOwn(LakesPool.poolDrivers, driver) && LakesPool.poolDrivers[driver]!.singleDatabase;
   }
 
   /** The settings a pool for `connectionString` gets from .env. */
@@ -584,13 +553,14 @@ export class LakesPool {
   static readonly MAX_WAIT_TIME = 2_147_483.647;
 
   /**
-   * How long a query waits for a connection with `driver`, in seconds. For pgsql, CONNECTION_WAIT_TIME
-   * from .env: 'infinite', or a number of seconds above 0 (30, 2.5); 'infinite' when it is not set.
-   * For mysql, always 10. Anything else in CONNECTION_WAIT_TIME is a ConfigurationError.
+   * How long a query waits for a connection with `driver`, in seconds: CONNECTION_WAIT_TIME from .env,
+   * 'infinite' or a number of seconds above 0 (30, 2.5), or the driver's default when it is not set
+   * (pgsql 'infinite', sqlite 5); mysql always 10. Anything else in CONNECTION_WAIT_TIME is a ConfigurationError.
    */
   static waitTime(driver: string = 'pgsql'): LakesPoolWaitTime {
-    const fallback = LakesPool.DEFAULT_WAIT_TIME[driver] ?? LakesPool.DEFAULT_WAIT_TIME.pgsql!;
-    if (!LakesPool.WAIT_TIME_DRIVERS.includes(driver)) return fallback;
+    const poolDriver = Object.hasOwn(LakesPool.poolDrivers, driver) ? LakesPool.poolDrivers[driver]! : PostgresPool;
+    const fallback = poolDriver.defaultWaitTime;
+    if (!poolDriver.waitTimeSetting) return fallback;
 
     const setting = LakesPool.setting('connectionWaitTime', 'CONNECTION_WAIT_TIME') ?? process.env.connection_wait_time;
     if (setting === undefined || setting.trim() === '') return fallback;
@@ -649,40 +619,6 @@ export class LakesPool {
     const setting = LakesPool.setting('sslPath', 'SSL_PATH');
     if (setting === undefined || setting.trim() === '') return undefined;
     return path.resolve(process.cwd(), setting.trim());
-  }
-
-  /** The extensions SSL_PATH accepts. */
-  static readonly SSL_EXTENSIONS = ['.pem', '.crt'];
-
-  /**
-   * The CA certificate at `file` (SSL_PATH), in PEM, what pg takes. The file is a .pem or a .crt, holding
-   * the certificate(s) in PEM or one in DER (binary, common for .crt), which is turned into PEM. Another
-   * extension, a file that can't be read, or one that holds no certificate is a ConfigurationError that names it.
-   */
-  static sslCertificate(file: string): string {
-    const extension = path.extname(file).toLowerCase();
-    if (!LakesPool.SSL_EXTENSIONS.includes(extension)) {
-      throw new ConfigurationError(`LakesORM: SSL_PATH: ${file} must be a .pem or .crt certificate file`);
-    }
-
-    let content: Buffer;
-    try {
-      content = readFileSync(file);
-    } catch {
-      throw new ConfigurationError(`LakesORM: SSL_PATH: no certificate file can be read at ${file}; check the path (relative to the project's folder)`);
-    }
-
-    const text = content.toString('utf8');
-    if (text.includes('-----BEGIN CERTIFICATE-----')) return text;
-
-    // DER: one binary certificate, checked by parsing it
-    try {
-      new X509Certificate(content);
-    } catch {
-      throw new ConfigurationError(`LakesORM: SSL_PATH: ${file} holds no certificate (PEM with -----BEGIN CERTIFICATE-----, or DER)`);
-    }
-    const lines = content.toString('base64').match(/.{1,64}/g) ?? [];
-    return `-----BEGIN CERTIFICATE-----\n${lines.join('\n')}\n-----END CERTIFICATE-----\n`;
   }
 
   /**
@@ -1054,11 +990,7 @@ export class LakesPool {
       const driver = connection.driver;
       if (!driver) throw new ConfigurationError(LakesPool.MISSING_DRIVER);
       // any other driver (mysql included) is not supported yet
-      if (!LakesPool.DRIVERS.includes(driver)) {
-        throw new ConfigurationError(
-          `LakesORM: DB_DRIVER '${driver}' is not supported; LakesORM runs on PostgreSQL or SQLite: set DB_DRIVER=pgsql or DB_DRIVER=sqlite`
-        );
-      }
+      LakesPool.poolDriver(driver);
     };
 
     return {
