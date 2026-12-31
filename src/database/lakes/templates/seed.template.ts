@@ -133,8 +133,11 @@ export class Seed extends AbstractSeed {
 
   protected timestamp = ${timestamp};
 
+  // true: it also runs where NODE_ENV=production (data every environment needs); false: sample data, skipped there
+  public production = false;
+
   // Write the seed's rows here. \`bun run lakes seed -r\` runs it once, in a transaction of its own:
-  // if it throws, its rows are rolled back.
+  // if it throws, its rows are rolled back. Many rows: await this.insertInChunks(model, rows).
   public async run(): Promise<void> {
 ${body}
   }

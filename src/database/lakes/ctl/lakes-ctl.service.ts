@@ -69,9 +69,12 @@ export class LakesCtlService
             }
 
             lakesLogger().info('\nSeed summary:');
+            if (results.some((r) => r.reason === 'not for production')) {
+                lakesLogger().info('NODE_ENV is production: only the seeds with production = true run');
+            }
             results.forEach((r) => {
                 const status = r.status === 'success' ? 'OK' : r.status === 'skipped' ? 'SKIP' : 'FAIL';
-                const detail = r.status === 'skipped' ? 'already run' : `${r.duration} ms`;
+                const detail = r.status === 'skipped' ? (r.reason ?? 'skipped') : `${r.duration} ms`;
                 lakesLogger().info(`  ${status} ${r.name} (${detail})`);
             });
         });

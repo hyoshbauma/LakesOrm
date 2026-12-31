@@ -64,6 +64,8 @@ test("seed -c writes <timestamp>_<name>.ts with the seed's name and timestamp", 
   expect(source).toContain("export class Seed extends AbstractSeed {");
   expect(source).toContain("protected name = 'demo-users';");
   expect(source).toContain("protected timestamp = 20261231101500;");
+  expect(source).toContain("public production = false;");
+  expect(source).toContain("this.insertInChunks(model, rows)");
   expect(source).toContain("await DB.table('demo_users')");
   expect(lines).toEqual([` - seed demo-users created: ${dir}/2026_12_31_101500_demo-users.ts`]);
 });
@@ -118,6 +120,7 @@ test("a generated seed compiles and runs with the seed runner", async () => {
     await new CreateTableBuilder<{ id?: number; name: string }>("roles").addColumn("id", "SERIAL", { primaryKey: true }).addColumn("name", "VARCHAR(50)").execute();
     const runner = new SeedCtl();
     (runner as unknown as { seedsPath: string }).seedsPath = dir;
+    (runner as unknown as { migrations: { migrationsPath: string } }).migrations.migrationsPath = path.join(dir, "no-migrations");
 
     expect((await runner.run()).map((r) => [r.name, r.status])).toEqual([["roles", "success"]]);
     expect(await DB.rawQuery("SELECT name FROM roles")).toEqual([{ name: "admin" }]);
@@ -138,7 +141,7 @@ function service(seedCtl: object, files: object = {}, seeds: object = {}): Lakes
 
 test("seed -r prints a summary: run, skipped, and nothing to run", async () => {
   const results = [
-    { name: "roles", status: "skipped", duration: 0 },
+    { name: "roles", status: "skipped", reason: "already run", duration: 0 },
     { name: "demo-users", status: "success", duration: 12 },
   ];
   let given: unknown;
@@ -146,6 +149,10 @@ test("seed -r prints a summary: run, skipped, and nothing to run", async () => {
 
   expect(given).toEqual({ only: "demo-users", again: true });
   expect(lines).toEqual(["\nSeed summary:", "  SKIP roles (already run)", "  OK demo-users (12 ms)"]);
+
+  lines.length = 0;
+  await service({ run: async () => [{ name: "sample", status: "skipped", reason: "not for production", duration: 0 }] }).seedRun();
+  expect(lines).toEqual(["\nSeed summary:", "NODE_ENV is production: only the seeds with production = true run", "  SKIP sample (not for production)"]);
 
   lines.length = 0;
   await service({ run: async () => [] }).seedRun();

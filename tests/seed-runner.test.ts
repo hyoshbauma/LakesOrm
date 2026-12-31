@@ -8,6 +8,7 @@ import { SeedCtl } from "../src/database/lakes/ctl/seed";
 import { MigrationCtl } from "../src/database/lakes/ctl/migration";
 import { CreateTableBuilder } from "../src/database/lakes/builder/query-schema";
 import { lakesLogger, setLakesLogger } from "../src/database/lakes/tools/lakes-logger";
+import { AbstractSeed } from "../src/database/lakes/abstracts/seed";
 
 // the seed runner on real SQLite databases (files in a temporary folder): no server needed
 interface Role { readonly id?: number; name: string }
@@ -39,6 +40,8 @@ function runner(files: Record<string, string>): SeedCtl {
   for (const [name, source] of Object.entries(files)) writeFileSync(path.join(dir, name), source);
   const svc = new SeedCtl();
   (svc as unknown as { seedsPath: string }).seedsPath = dir;
+  // the migrations of an empty folder of its own: none pending
+  (svc as unknown as { migrations: { migrationsPath: string } }).migrations.migrationsPath = path.join(dir, "no-migrations");
   return svc;
 }
 
@@ -92,7 +95,7 @@ test("a second run skips the seeds that ran, and runs the new ones", async () =>
 
   const results = await runner({ ...files, "2_members.ts": insertRoles(["member"]) }).run();
 
-  expect(results.map((r) => [r.name, r.status])).toEqual([["1_admins", "skipped"], ["2_members", "success"]]);
+  expect(results.map((r) => [r.name, r.status, r.reason])).toEqual([["1_admins", "skipped", "already run"], ["2_members", "success", undefined]]);
   expect(await roles()).toEqual(["admin", "member"]);
 });
 
@@ -207,4 +210,92 @@ test("the lock is free again after a run", async () => {
   await runner({ "1_admins.ts": insertRoles(["admin"]) }).run();
 
   expect(await DB.rawQuery(`SELECT locked_by FROM ${MigrationCtl.TABLE}_lock`)).toEqual([{ lockedBy: null }]);
+});
+
+// ---- phase 3: production, pending migrations, many rows ----
+
+test("a pending migration stops the run before any seed", async () => {
+  const svc = runner({ "1_admins.ts": insertRoles(["admin"]) });
+  const migrations = path.join(folder, `migrations-${++count}`);
+  mkdirSync(migrations, { recursive: true });
+  writeFileSync(path.join(migrations, "1_create_plans.ts"), "export class Migration { name = 'create_plans'; timestamp = 1; async up() {} async down() {} }");
+  (svc as unknown as { migrations: { migrationsPath: string } }).migrations.migrationsPath = migrations;
+
+  await expect(svc.run()).rejects.toThrow("1 migration(s) not run yet (create_plans): run bun lakes migrate -u first, then the seeds");
+  expect(await roles()).toEqual([]);
+  // the lock was given back
+  expect(await DB.rawQuery(`SELECT locked_by FROM ${MigrationCtl.TABLE}_lock`)).toEqual([{ lockedBy: null }]);
+});
+
+test("where NODE_ENV=production only the seeds with production = true run", async () => {
+  const saved = process.env.NODE_ENV;
+  process.env.NODE_ENV = " Production ";
+  try {
+    const forProduction = insertRoles(["admin"]).replace("extends AbstractSeed {", "extends AbstractSeed {\n  public production = true;");
+    const svc = runner({ "1_admins.ts": forProduction, "2_sample.ts": insertRoles(["sample"]) });
+
+    expect((await svc.run()).map((r) => [r.name, r.status, r.reason])).toEqual([
+      ["1_admins", "success", undefined], ["2_sample", "skipped", "not for production"],
+    ]);
+    expect(await roles()).toEqual(["admin"]);
+    // not recorded: it runs once NODE_ENV isn't production
+    expect(await DB.rawQuery("SELECT name FROM schema_seeds")).toEqual([{ name: "1_admins" }]);
+    // --again doesn't bring it in either
+    expect((await svc.run({ again: true, only: "2_sample" })).map((r) => r.reason)).toEqual(["not for production"]);
+  } finally {
+    if (saved === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = saved;
+  }
+
+  expect((await runner({ "2_sample.ts": insertRoles(["sample"]) }).run()).map((r) => r.status)).toEqual(["success"]);
+});
+
+// a seed whose insertInChunks() goes to a target that counts the rows of each INSERT
+class ChunkSeed extends AbstractSeed {
+  async run(): Promise<void> {}
+  chunks(rows: object[], size?: number) {
+    const sizes: number[] = [];
+    const target = { insert: async (part: object[]) => { sizes.push(part.length); return part; } };
+    return this.insertInChunks(target, rows, size).then((total) => ({ total, sizes }));
+  }
+}
+
+test("insertInChunks() sends 500 rows at a time, fewer when rows have many columns", async () => {
+  const seed = new ChunkSeed();
+  const rows = (count: number, columns: number) => Array.from({ length: count }, (_, i) =>
+    Object.fromEntries(Array.from({ length: columns }, (_c, c) => [`c${c}`, i])));
+
+  expect(await seed.chunks(rows(1200, 3))).toEqual({ total: 1200, sizes: [500, 500, 200] });
+  expect(await seed.chunks(rows(5, 3), 2)).toEqual({ total: 5, sizes: [2, 2, 1] });
+  // 100 columns: 300 rows make 30000 placeholders
+  expect(await seed.chunks(rows(700, 100))).toEqual({ total: 700, sizes: [300, 300, 100] });
+  expect(await seed.chunks([])).toEqual({ total: 0, sizes: [] });
+  await expect(seed.chunks(rows(1, 1), 0)).rejects.toThrow("insertInChunks() takes a size that is a whole number of 1 or more (it is 0)");
+  await expect(seed.chunks(rows(1, 1), 1.5)).rejects.toThrow("(it is 1.5)");
+});
+
+test("insertInChunks() in a seed writes every row, and a failure rolls back every chunk", async () => {
+  const many = (extra: string) => `
+import { DB } from ${JSON.stringify(`${src}/models/table`)};
+import { AbstractSeed } from ${JSON.stringify(`${src}/abstracts/seed`)};
+export class Seed extends AbstractSeed {
+  public async run(): Promise<void> {
+    const rows = Array.from({ length: 1234 }, (_, i) => ({ name: "role-" + i }));
+    await this.insertInChunks(DB.table("roles"), rows, 100);
+    ${extra}
+  }
+}`;
+  await expect(runner({ "1_many.ts": many('throw new Error("stop");') }).run()).rejects.toThrow("stop");
+  expect(await DB.rawQuery("SELECT COUNT(*) AS n FROM roles")).toEqual([{ n: 0 }]);
+
+  await runner({ "1_many.ts": many("") }).run();
+  expect(await DB.rawQuery("SELECT COUNT(*) AS n FROM roles")).toEqual([{ n: 1234 }]);
+});
+
+test("the bundle still reads NODE_ENV when the seeds run (bun build replaces process.env.NODE_ENV)", async () => {
+  const build = await Bun.build({ entrypoints: [`${src}/ctl/seed.ts`], target: "node", external: ["bun:sqlite"] });
+  const code = await build.outputs[0]!.text();
+  const method = code.slice(code.indexOf("static inProduction()"), code.indexOf("static inProduction()") + 200);
+
+  expect(method).toContain("process.env[");
+  expect(method).not.toContain('"development"');
 });

@@ -9,6 +9,11 @@ export interface SeedContext {
   log: (message: string) => void;
 }
 
+/** What `insertInChunks()` inserts into: a model, or `DB.table()`. */
+export interface SeedTarget<R> {
+  insert(rows: R[]): Promise<unknown>;
+}
+
 /** A seed file as the runner loaded it. */
 export interface Seed {
   /** The seed's name (its `name`, else the file name without extension): the key it is recorded under. */
@@ -19,6 +24,8 @@ export interface Seed {
   file: string;
   /** Writes the seed's rows. */
   run: (ctx: SeedContext) => Promise<void>;
+  /** Whether it runs where NODE_ENV=production. */
+  production: boolean;
 }
 
 /** A row of the seeds table: a seed that ran. */
@@ -46,8 +53,10 @@ export interface SeedRunOptions {
 export interface SeedResult {
   /** The seed's name. */
   name: string;
-  /** success: it ran; skipped: it had already run; failed: it was rolled back. */
+  /** success: it ran; skipped: not run (see `reason`); failed: it was rolled back. */
   status: 'success' | 'failed' | 'skipped';
+  /** Why a seed was skipped: it had already run, or it isn't for production (NODE_ENV=production). */
+  reason?: 'already run' | 'not for production';
   /** How long it took, in milliseconds. */
   duration: number;
   /** The error message, when it failed. */

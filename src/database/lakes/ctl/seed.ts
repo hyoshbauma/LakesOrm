@@ -51,7 +51,7 @@ export class SeedCtl {
 
   /** The seeds of the project's seed folder, oldest first. Two seeds with one name are a `LakesError`. */
   async loadSeeds(): Promise<Seed[]> {
-    const modules = await loadModules<{ name?: string; timestamp?: number; run?: Seed['run'] }>(
+    const modules = await loadModules<{ name?: string; timestamp?: number; production?: unknown; run?: Seed['run'] }>(
       this.seedsPath, 'Seed', 'seed', 'export class Seed extends AbstractSeed',
     );
 
@@ -65,6 +65,7 @@ export class SeedCtl {
         timestamp: instance.timestamp || fileTimestamp(file),
         file,
         run: bindMethod(instance, instance.run),
+        production: instance.production === true,
       };
     });
 
@@ -111,18 +112,31 @@ export class SeedCtl {
         throw new LakesError(`could not acquire the migration lock: a migration or seed run may be going on. A lock left by a crashed run expires after 10 minutes (table ${MigrationCtl.TABLE}_lock)`);
       }
 
+      // a seed written for tables a pending migration makes would fail halfway
+      const pending = (await this.migrations.status()).pending;
+      if (pending.length) {
+        throw new LakesError(`${pending.length} migration(s) not run yet (${pending.join(', ')}): run bun lakes migrate -u first, then the seeds`);
+      }
+
       const seeds = this.select(await this.loadSeeds(), options.only);
+      const production = SeedCtl.inProduction();
       const executed = new Map((await this.getExecutedSeeds()).map((record) => [record.name, record]));
 
       for (const seed of seeds) {
         const record = executed.get(seed.name);
         const checksum = this.checksum(seed);
 
+        // sample data never goes into a production database
+        if (production && !seed.production) {
+          results.push({ name: seed.name, status: 'skipped', reason: 'not for production', duration: 0 });
+          continue;
+        }
+
         if (record && !options.again) {
           if (record.checksum !== checksum) {
             lakesLogger().warn(`seed ${seed.name} changed since it ran; it is not run again (run it again with --again)`);
           }
-          results.push({ name: seed.name, status: 'skipped', duration: 0 });
+          results.push({ name: seed.name, status: 'skipped', reason: 'already run', duration: 0 });
           continue;
         }
 
@@ -169,6 +183,13 @@ export class SeedCtl {
         this.connection.release(client, broken);
       }
     }
+  }
+
+  /** Whether NODE_ENV is production (any case): then only the seeds marked `production = true` run. */
+  static inProduction(): boolean {
+    // read by a name in a variable: bun build replaces process.env.NODE_ENV with its own value when it bundles
+    const name = 'NODE_ENV';
+    return process.env[name]?.trim().toLowerCase() === 'production';
   }
 
   /** Where each seed stands: not run, run, changed since it ran, or run but its file gone. */
