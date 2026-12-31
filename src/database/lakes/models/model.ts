@@ -1,4 +1,5 @@
 import { CreateBuilder, DeleteQueryBuilder, InsertBuilder, InsertUsingBuilder, UpdateBuilder, UpsertQueryBuilder } from "../builder/query-mutations";
+import type { LockOptions } from "../interfaces/lock";
 import type { SelectSource } from "../interfaces/structure";
 import { QueryBuilder } from "../builder/query-builder";
 import type { AnySchema, UpdateValues } from "../types/type-db";
@@ -213,6 +214,19 @@ export abstract class BaseModel<T extends object = DatabaseSchema> {
   /** `userTable.oldest()`: oldest first, on createdAt unless another column is given. */
   oldest<K extends ColumnNames<T>>(column?: K): QueryBuilder<T> {
     return this.query().oldest(column);
+  }
+
+  /**
+   * `stockTable.lockForUpdate().where('sku', sku).first()`: the rows read stay locked (FOR UPDATE) until the
+   * transaction ends; only inside a transaction. See QueryBuilder.lockForUpdate().
+   */
+  lockForUpdate(options: LockOptions = {}): QueryBuilder<T> {
+    return this.query().lockForUpdate(options);
+  }
+
+  /** `orderTable.sharedLock().where('id', id).first()`: the rows read can't change (FOR SHARE) until the transaction ends. */
+  sharedLock(options: LockOptions = {}): QueryBuilder<T> {
+    return this.query().sharedLock(options);
   }
 
   /**

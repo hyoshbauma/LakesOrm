@@ -884,6 +884,14 @@ export class LakesPool {
     return LakesPool.lastWrite > 0 && Date.now() - LakesPool.lastWrite < LakesPool.stickySeconds() * 1000;
   }
 
+  /**
+   * Whether the code running now is inside an open transaction (DB.transaction(), DB.beginTransaction(), a seed or a
+   * migration), where a row lock holds until COMMIT or ROLLBACK.
+   */
+  static inTransaction(): boolean {
+    return transactions.getStore()?.open === true;
+  }
+
   /** Forget the writes made so far; for tests. */
   static forgetWrites(): void {
     LakesPool.lastWrite = 0;
