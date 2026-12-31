@@ -24,6 +24,7 @@ export * from './src/database/lakes/tools/uuid.ts';
 export * from './src/database/lakes/tools/lakes-error.ts';
 export { LakesCrypto } from './src/database/lakes/tools/lakes-crypto.ts';
 export type { HashOptions } from './src/database/lakes/interfaces/encryption.ts';
+export type { LockMode, LockOptions, RelationLockOptions } from './src/database/lakes/interfaces/lock.ts';
 export * from './src/database/lakes/tools/lakes-logger.ts';
 // the services of the CLI
 export * from './src/database/lakes/lakes.provider.ts';

@@ -1,4 +1,5 @@
 // dialect.ts: the SQL that differs between databases
+import type { RowLock } from './lock';
 
 /**
  * How a database writes the SQL that isn't the same everywhere. The builders and the migration runner
@@ -15,6 +16,12 @@ export interface Dialect {
    * that set different columns go in INSERTs of their own.
    */
   readonly defaultInValues: boolean;
+
+  /**
+   * The row lock at the end of a SELECT (lockForUpdate(), sharedLock()), with its leading space: ` FOR UPDATE OF users NOWAIT`.
+   * Empty where the database has no row locks (SQLite, whose transactions hold the whole database for writing from their BEGIN).
+   */
+  lockClause(lock: RowLock): string;
 
   /** The current date and time, in SQL: NOW(). */
   now(): string;

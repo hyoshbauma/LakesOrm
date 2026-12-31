@@ -11,7 +11,7 @@ This README is the short guide. **Every feature in detail, with diagrams, is in 
 - [Tables and migrations](#tables-and-migrations): [seeds](#seeds), [seeds of existing tables](#seeds-of-existing-tables), [importing an existing database](#importing-an-existing-database), [column types](#column-types)
 - [Model queries](#model-queries): [models](#models-dependency-injection-and-lakespool), [read](#read), [write](#write), [joins](#joins), [relations](#relations), [aliases and aggregates](#aliases-and-aggregates), [hidden columns](#hidden-columns)
 - [Query builders](#query-builders): [`build()` and `execute()`](#build-and-execute), [`TransactionBuilder`](#transactionbuilder)
-- [DB](#db): [`DB.table()`](#dbtable), [`DB.rawQuery()`](#dbrawquery), [transactions](#transactions)
+- [DB](#db): [`DB.table()`](#dbtable), [`DB.rawQuery()`](#dbrawquery), [transactions](#transactions), [row locks](#row-locks)
 - [Tools](#tools): [encryption](#encrypted-columns-and-ids), [hashing passwords](#hashing-passwords), [UUIDs](#uuids), [errors](#errors), [logging](#logging)
 
 | Layer | Technology |
@@ -224,6 +224,7 @@ CONNECTION_WAIT_TIME=5                                    # optional: seconds a 
 `bun run lakes database -c --sqlite` (`-s`; also when `.env` already has `DB_DRIVER=sqlite` or a `DATABASE_URL` that is a `.db`/`.sqlite` file) writes a `database-config.ts` with one database, `writes: [{ url: process.env.DATABASE_URL }]`, adds `DB_DRIVER=sqlite` and `DATABASE_URL=./src/database/data/database.sqlite` to `.env` (a `DATABASE_URL` already set is kept; a URL such as `postgres://...` is a warning) and makes the file's folder. The first migration makes the file. In `database-config.ts`, `writes: [{ file: './data/app.db' }]` works too.
 
 - **`DATABASE_URL` is the file's path**, never a URL: `./database.db`, `/var/data/app.db` or `:memory:`. A `sqlite:` prefix is a `ConfigurationError` that gives the path to write, and a `.db`/`.sqlite` file with `DB_DRIVER=pgsql` is one too.
+- **Row locks:** `lockForUpdate()`/`sharedLock()` add nothing on SQLite, where a transaction already holds the whole database for writing; see [row locks](#row-locks).
 - **One writer at a time.** SQLite takes one write at a time. A transaction holds the database from its `BEGIN` to its `COMMIT` or `ROLLBACK`; a write made elsewhere meanwhile (another request) waits for it, up to `CONNECTION_WAIT_TIME`, then fails with a `ConnectionError`. It never runs inside the other transaction. Reads go on during a transaction and see only committed rows. Keep transactions short.
 - **Each transaction runs on a connection of its own**, kept open for the next one (up to `CONNECTION_LIMIT` idle ones). Foreign keys are enforced, and the file is in WAL mode.
 - **Values come back as with PostgreSQL**, by the type the column was created with: `BOOLEAN` as `true`/`false`, `DATE` and `TIMESTAMP` as `Date`, `JSON`/`JSONB` parsed. Dates are stored as ISO 8601 text in UTC. `BIGINT` and `NUMERIC` come back as numbers (pg gives strings). Computed values (`MAX(created_at)`) come back as SQLite stores them.
@@ -698,6 +699,31 @@ try {
 }
 
 await DB.disconnect();   // ends every pool
+```
+
+### Row locks
+
+Inside a transaction, a SELECT can lock the rows it reads until the transaction ends:
+
+```typescript
+await DB.transaction(async () => {
+  const item = await stockTable.where('sku', 'A1').lockForUpdate().first();   // ... FOR UPDATE
+  await stockTable.where('sku', 'A1').update({ quantity: item!.quantity - 1 });
+});
+```
+
+- **`lockForUpdate()`** (`FOR UPDATE`): no other transaction can change, delete or lock the rows until yours ends; one that tries waits for your COMMIT, then sees the new values. For "read, then write": stock, balances, claiming a job.
+- **`sharedLock()`** (`FOR SHARE`): others can still read and share-lock the rows, but nobody can change or delete them. For rows a write depends on (the order a new line belongs to).
+- **Options:** `{ noWait: true }` (`NOWAIT`: a `QueryError` at once when another transaction holds a row), `{ skipLocked: true }` (`SKIP LOCKED`: leaves those rows out, for job queues), `{ of: ['orders', 'users'] }` (with joins, the tables to lock; without it, only the query's own table). On `with()`/`selectWithQuery()` the parents are locked, and `{ related: true }` locks each relation's rows too.
+- **Only inside a transaction** (`DB.transaction()`, after `DB.beginTransaction()`, a seed or a migration): elsewhere the lock would end with the query, so it is a `LakesError`. A locked read runs on the write database, never on a replica. Not with `groupBy()` or aggregates; `count()`/`exists()` lock the matched rows in a subquery.
+- **SQLite** adds nothing to the SQL: a transaction there already holds the whole database for writing from its `BEGIN`.
+
+```typescript
+// a job queue: each worker takes up to 10 jobs no other worker holds
+await DB.transaction(async () => {
+  const jobs = await jobTable.where('status', 'pending').orderBy('id').limit(10).lockForUpdate({ skipLocked: true }).get();
+  for (const job of jobs) await jobTable.where('id', job.id).update({ status: 'running' });
+});
 ```
 
 ## Tools

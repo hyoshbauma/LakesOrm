@@ -1,5 +1,6 @@
 // pg-dialect.ts: PostgreSQL's SQL
 import type { Dialect } from '../interfaces/dialect';
+import type { RowLock } from '../interfaces/lock';
 
 /** The SQL of PostgreSQL (DB_DRIVER=pgsql): the types and expressions of DataType are written as they are. */
 export class PgDialect implements Dialect {
@@ -52,6 +53,13 @@ export class PgDialect implements Dialect {
   // settings -> $1::text ->> $2::text: -> down to the last key, whose value ->> gives as text
   jsonText(column: string, keys: string[]): string {
     return keys.reduce((path, key, index) => `${path} ${index === keys.length - 1 ? '->>' : '->'} ${key}::text`, column);
+  }
+
+  // FOR UPDATE / FOR SHARE [OF t, ...] [NOWAIT | SKIP LOCKED]
+  lockClause(lock: RowLock): string {
+    const of = lock.of.length > 0 ? ` OF ${lock.of.join(', ')}` : '';
+    const wait = lock.noWait ? ' NOWAIT' : lock.skipLocked ? ' SKIP LOCKED' : '';
+    return ` FOR ${lock.mode === 'update' ? 'UPDATE' : 'SHARE'}${of}${wait}`;
   }
 
   olderThan(column: string, minutes: number): string {

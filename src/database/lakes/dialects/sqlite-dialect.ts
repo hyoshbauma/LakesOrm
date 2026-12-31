@@ -1,5 +1,6 @@
 // sqlite-dialect.ts: SQLite's SQL
 import type { Dialect } from '../interfaces/dialect';
+import type { RowLock } from '../interfaces/lock';
 import { LakesError } from '../tools/lakes-error';
 
 // the current time as SQLite writes it for LakesORM: ISO 8601 in UTC, as JavaScript dates are sent (sqliteValue()),
@@ -119,6 +120,12 @@ export class SqliteDialect implements Dialect {
   jsonText(column: string, keys: string[]): string {
     const path = keys.reduce((json, key, index) => `${json} ${index === keys.length - 1 ? '->>' : '->'} ${key}`, column);
     return `CAST(${path} AS TEXT)`;
+  }
+
+  // no row locks: a transaction holds the whole database for writing from its BEGIN IMMEDIATE, which is more than
+  // FOR UPDATE / FOR SHARE; no other writer can hold a row, so SKIP LOCKED leaves none out and NOWAIT never waits
+  lockClause(_lock: RowLock): string {
+    return '';
   }
 
   olderThan(column: string, minutes: number): string {

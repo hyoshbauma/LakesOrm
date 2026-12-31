@@ -1,4 +1,5 @@
 import type { RelationshipType } from "../types/type-db";
+import type { LockOptions } from "./lock";
 
 /**
  * A relationship between two tables, typed by their interfaces: `Source` is
@@ -41,6 +42,8 @@ export interface RelatedQueryModel {
   selectQuery(): {
     usePrimary(): unknown;
     makeVisible?(...columns: string[]): unknown;
+    lockForUpdate?(options: LockOptions): unknown;
+    sharedLock?(options: LockOptions): unknown;
     whereIn(column: string, values: unknown[]): { execute(): Promise<Record<string, unknown>[]> };
   };
 }

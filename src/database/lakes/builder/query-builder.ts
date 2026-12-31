@@ -7,6 +7,7 @@ import { BuilderCore, ColumnRef } from "../abstracts/builder-core";
 import type { UpdateValues } from "../types/type-db";
 import { LakesError } from "../tools/lakes-error";
 import { LakesCrypto } from "../tools/lakes-crypto";
+import type { LockMode, LockOptions, RowLock } from "../interfaces/lock";
 
 // The main query builder class
 // T is the current table type
@@ -29,6 +30,10 @@ export class QueryBuilder<T extends object, O extends object = T> extends Builde
   private whereParams: number[] = [];
   // usePrimary(): the SELECT runs on the write database (DATABASE_URL, or the writes of database-config.ts), not on a read replica
   private onPrimary = false;
+  // lockForUpdate() / sharedLock(): the lock the SELECT takes on the rows it reads, until the transaction ends
+  private rowLock: { mode: LockMode; options: LockOptions } | null = null;
+  // an aggregate in the SELECT (selectCount(), selectSum()...): rows can't be locked then
+  private aggregated = false;
 
   // type only: the types of the selected columns, in order, once select() is called
   // (insertUsing() checks them against the columns they go into). Unknown before.
@@ -128,6 +133,7 @@ export class QueryBuilder<T extends object, O extends object = T> extends Builde
     }
 
     const name = this.aliasName(alias, call);
+    this.aggregated = true;
     if (reader) this.aliasReaders.set(name, reader);
     this.selectedColumns.push(`${fn}(${source}) AS ${name}`);
     return this;
@@ -530,6 +536,9 @@ export class QueryBuilder<T extends object, O extends object = T> extends Builde
       parts.push(` OFFSET ${this.offsetValue}`);
     }
 
+    // FOR UPDATE / FOR SHARE (nothing on SQLite)
+    parts.push(this.lockSql());
+
     return {
       sql: parts.join(''),
       params: this.whereValues()
@@ -556,10 +565,14 @@ export class QueryBuilder<T extends object, O extends object = T> extends Builde
     // WHERE clause
     parts.push(this.whereClause());
 
-    // with groupBy(), the number of groups: each group is one row of the query
+    // with groupBy(), the number of groups: each group is one row of the query; with a lock, the rows are
+    // locked in a subquery (PostgreSQL takes no FOR UPDATE with COUNT), and counted outside it
+    const lock = this.lockSql();
     const sql = this.groupByColumns.length > 0
       ? `SELECT COUNT(*) FROM (SELECT 1${parts.slice(1).join('')} GROUP BY ${this.groupByColumns.join(', ')}) AS lakes_groups`
-      : parts.join('');
+      : lock
+        ? `SELECT COUNT(*) FROM (SELECT 1${parts.slice(1).join('')}${lock}) AS lakes_locked`
+        : parts.join('');
 
     const query : BuiltQuery =  {
       sql,
@@ -586,10 +599,78 @@ export class QueryBuilder<T extends object, O extends object = T> extends Builde
     return this;
   }
 
-  // the rows of a SELECT of this builder: on a read replica, unless usePrimary()
+  /**
+   * Lock the rows the SELECT reads until the transaction ends (FOR UPDATE): no other transaction can change, delete
+   * or lock them meanwhile; one that tries waits for the COMMIT, then sees the new values. For "read, then write":
+   *
+   *   await DB.transaction(async () => {
+   *     const item = await stockTable.where('sku', sku).lockForUpdate().first();
+   *     await stockTable.where('sku', sku).update({ quantity: item!.quantity - 1 });
+   *   });
+   *
+   * Only inside a transaction (else a LakesError: the lock would end with the query). `noWait` fails at once when
+   * a row is held, `skipLocked` leaves the held rows out; with joins, only this table's rows are locked unless
+   * `of` names the tables. On SQLite nothing is added: a transaction already holds the whole database for writing.
+   */
+  lockForUpdate(options: LockOptions = {}): this
+  {
+    return this.lock('update', options);
+  }
+
+  /**
+   * Lock the rows the SELECT reads against changes until the transaction ends (FOR SHARE): others can still read
+   * them and share-lock them, but nobody can change or delete them. For rows a write depends on (the order a new
+   * line belongs to). Same rules and options as lockForUpdate().
+   */
+  sharedLock(options: LockOptions = {}): this
+  {
+    return this.lock('share', options);
+  }
+
+  private lock(mode: LockMode, options: LockOptions): this
+  {
+    this.checkLockOptions(mode, options);
+    for (const table of options.of ?? []) this.hydrator.sqlName(table, 'table');
+
+    this.rowLock = { mode, options };
+    return this;
+  }
+
+  // the lock clause of the SELECT, from the dialect: empty without a lock, and on SQLite
+  private lockSql(): string
+  {
+    if (!this.rowLock) return '';
+
+    const { mode, options } = this.rowLock;
+    const call = QueryBuilder.lockCall(mode);
+
+    // a lock is on rows; these give groups or values computed over rows
+    if (this.groupByColumns.length > 0 || this.aggregated) {
+      throw new LakesError(
+        `LakesORM: ${call} can't be used with groupBy() or selectCount()/selectSum()/selectAvg()/selectMin()/selectMax(): `
+        + `a lock is on rows, these give groups. Lock the rows in a query of their own first, in the same transaction`
+      );
+    }
+
+    const lock: RowLock = {
+      mode,
+      noWait: options.noWait === true,
+      skipLocked: options.skipLocked === true,
+      // with joins, this table's rows only: PostgreSQL refuses to lock the nullable side of a LEFT JOIN
+      of: options.of?.length
+        ? options.of.map((table) => this.hydrator.sqlName(table, 'table'))
+        : this.joins.length > 0 ? [this.tableName] : [],
+    };
+
+    return this.dialect.lockClause(lock);
+  }
+
+  // the rows of a SELECT of this builder: on a read replica, unless usePrimary() or a row lock (on the write database,
+  // in the open transaction)
   private readRows<R>(query: BuiltQuery): Promise<R[]>
   {
-    return this.connection.readRows<R>(query, { primary: this.onPrimary });
+    this.checkLockInTransaction(this.rowLock?.mode);
+    return this.connection.readRows<R>(query, { primary: this.onPrimary || this.rowLock !== null });
   }
 
   // the first row of a SELECT of this builder, or null; same database as readRows()
