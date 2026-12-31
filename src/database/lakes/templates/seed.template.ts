@@ -108,6 +108,102 @@ export class SeedTemplate {
     return found.file;
   }
 
+  /**
+   * `seed -e`: one seed per table, `<table>-data` (order_items -> order-items-data), holding its rows, with times one
+   * second apart in the order given (the seeds run in that order). Any name already taken is a `LakesError`
+   * before a file is written. Returns table -> its seed and file name.
+   */
+  async createDataFiles(tables: { table: string; rows: Record<string, unknown>[] }[]): Promise<Map<string, { seed: string; file: string }>> {
+    const existing = await this.files();
+    const taken = tables
+      .map(({ table }) => existing.find((file) => file.name === SeedTemplate.dataSeedName(table)))
+      .filter((file) => file !== undefined);
+    if (taken.length > 0) {
+      throw new LakesError(`${taken.map((file) => file.file).join(', ')} already there: delete ${taken.length > 1 ? 'them' : 'it'} first `
+        + `(${taken.map((file) => `bun lakes seed -d ${file.name}`).join('; ')}), or export the other tables only`);
+    }
+
+    // one time per seed, one second apart from now on, none an existing seed has
+    const used = new Set(existing.map((file) => file.timestamp));
+    const written = new Map<string, { seed: string; file: string }>();
+    let second = Date.now();
+    for (const { table, rows } of tables) {
+      let timestamp = this.toolService.migrationTimestamp(new Date(second));
+      while (used.has(timestamp)) {
+        second += 1000;
+        timestamp = this.toolService.migrationTimestamp(new Date(second));
+      }
+      used.add(timestamp);
+      second += 1000;
+
+      const seed = SeedTemplate.dataSeedName(table);
+      const file = `${timestamp}_${seed}.ts`;
+      const filePath = `${this.seedsPath}/${file}`;
+      try {
+        await Bun.write(filePath, SeedTemplate.dataContent(seed, timestamp.replaceAll('_', ''), table, rows));
+      } catch (error) {
+        throw new LakesError(`could not write ${filePath}: ${(error as Error).message}`, { cause: error });
+      }
+      lakesLogger().info(` - seed ${seed} created: ${filePath} (${rows.length} row${rows.length === 1 ? '' : 's'})`);
+      written.set(table, { seed, file });
+    }
+    return written;
+  }
+
+  /** The seed `seed -e` writes for a table: order_items -> order-items-data. */
+  static dataSeedName(table: string): string {
+    return SeedTemplate.seedName(`${table}-data`);
+  }
+
+  /** The source of a seed of `seed -e`: the table's rows, inserted with DB.table() as they are stored. */
+  static dataContent(seedName: string, timestamp: string, table: string, rows: Record<string, unknown>[]): string {
+    const first = rows[0] ?? {};
+    // ids written as they are: on PostgreSQL the id sequence must then pass them
+    const numericId = ['number', 'bigint'].includes(typeof first.id) || (typeof first.id === 'string' && /^\d+$/.test(first.id));
+    const day = new Date().toISOString().slice(0, 10);
+
+    return `
+import { AbstractSeed, DB } from "lakesorm";
+
+// The rows of the ${table} table on ${day} (${rows.length} row${rows.length === 1 ? '' : 's'}), written by \`bun run lakes seed -e\`,
+// as they are stored: an encrypted column stays encrypted (running this seed needs the same APP_KEY),
+// a hashed password stays the hash. DB.table() inserts them as they are: nothing is encrypted again.
+export class Seed extends AbstractSeed {
+
+  protected name = '${seedName}';
+
+  protected timestamp = ${timestamp};
+
+  // true: it also runs where LAKES_ENV=production (data every environment needs); false: skipped there
+  public production = false;
+
+  public async run(): Promise<void> {
+    await this.insertInChunks(DB.table('${table}'), rows);${numericId ? `\n    // the next id the app inserts comes after these (PostgreSQL's sequence; nothing to do on SQLite)\n    await this.syncIds('${table}');` : ''}
+  }
+}
+
+const rows: Record<string, unknown>[] = [
+${rows.map((row) => `  { ${Object.entries(row).map(([column, value]) => `${SeedTemplate.key(column)}: ${SeedTemplate.literal(value)}`).join(', ')} },`).join('\n')}
+];
+`;
+  }
+
+  // a column as an object key: bare when it can be
+  private static key(column: string): string {
+    return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(column) ? column : JSON.stringify(column);
+  }
+
+  /** A value of a row as TypeScript: dates as new Date(), bytes as Buffer.from(base64), JSON values as they are. */
+  static literal(value: unknown): string {
+    if (value === null || value === undefined) return 'null';
+    if (typeof value === 'bigint') return `${value}n`;
+    if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+    if (typeof value === 'string') return JSON.stringify(value);
+    if (value instanceof Date) return Number.isNaN(value.getTime()) ? 'null' : `new Date(${JSON.stringify(value.toISOString())})`;
+    if (value instanceof Uint8Array) return `Buffer.from(${JSON.stringify(Buffer.from(value).toString('base64'))}, "base64")`;
+    return JSON.stringify(value);
+  }
+
   // the SQL table a seed's name suggests, for the example of a seed without -t: demo-users -> demo_users
   private static tableOf(seedName: string): string {
     return naming.toTableName(seedName.replace(/-([a-z0-9])/g, (_match, letter: string) => letter.toUpperCase()));

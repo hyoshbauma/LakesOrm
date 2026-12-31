@@ -1,6 +1,7 @@
 // seed.ts: the base of every seed file
 import type { SeedContext, SeedTarget } from '../interfaces/seed';
 import { chunkRows } from '../builder/query-mutations';
+import { LakesPool } from '../pools/lakes-pool';
 
 /**
  * What every seed file extends: run() writes rows, with the project's models (encrypted columns, ids and
@@ -39,6 +40,20 @@ export abstract class AbstractSeed {
       inserted += part.length;
     }
     return inserted;
+  }
+
+  /**
+   * After rows went in with their ids: moves the table's id sequence past the largest id, so the next row the
+   * app inserts gets a new one (PostgreSQL; nothing to do on SQLite). In the seed's transaction.
+   *
+   *   await this.syncIds('users');
+   */
+  protected async syncIds(table: string, column = 'id'): Promise<void> {
+    const connection = new LakesPool();
+    const sqlTable = connection.hydrator.sqlName(table, 'table');
+    const sqlColumn = connection.hydrator.sqlName(column);
+    const sql = connection.dialect.syncIds(sqlTable, sqlColumn);
+    if (sql) await connection.sendQuery(sql, [sqlTable, sqlColumn]);
   }
 
   /** Writes the seed's rows. */

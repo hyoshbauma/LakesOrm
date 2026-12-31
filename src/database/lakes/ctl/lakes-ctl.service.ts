@@ -12,7 +12,8 @@ import type { ImportOptions } from "../interfaces/introspection";
 import { LakesPoolCheckCtl } from "./lakes-pool-check";
 import { SeedCtl } from "./seed";
 import { SeedTemplate } from "../templates/seed.template";
-import type { SeedResult, SeedRunOptions } from "../interfaces/seed";
+import { SeedExportCtl } from "./seed-export";
+import type { SeedExport, SeedExportOptions, SeedResult, SeedRunOptions } from "../interfaces/seed";
 import type { CheckResult } from "../interfaces/check";
 import { LakesPool } from "../pools/lakes-pool";
 import { SQLITE_MEMORY, isSqliteFile } from "../pools/sqlite-path";
@@ -38,6 +39,7 @@ export class LakesCtlService
         protected lakesCheck: LakesPoolCheckCtl = new LakesPoolCheckCtl(),
         protected seedCtl: SeedCtl = new SeedCtl(),
         protected seedTemplate: SeedTemplate = new SeedTemplate(),
+        protected seedExport: SeedExportCtl = new SeedExportCtl(),
     ){}
 
     /**
@@ -47,6 +49,24 @@ export class LakesCtlService
     async createSeedFile(name: string, options: { table?: string } = {}): Promise<string> {
         const table = options.table ? await this.lakesFilesService.seedTable(options.table) : undefined;
         return this.seedTemplate.createFile(name, table);
+    }
+
+    /**
+     * `lakes seed -e [tables] [--limit n]`: a seed per table (`<table>-data`) holding the rows it has now, as they are
+     * stored, in the order the seeds must run; prints each table, and the tables without rows.
+     */
+    async seedExportTables(options: SeedExportOptions = {}): Promise<SeedExport[]> {
+        let results: SeedExport[] = [];
+        await this.withMigrations(async () => {
+            results = await this.seedExport.run(options);
+            const empty = results.filter((r) => r.seed === undefined).map((r) => r.table);
+            const written = results.filter((r) => r.seed !== undefined);
+            lakesLogger().info(`\n${written.length} seed${written.length === 1 ? '' : 's'} written, run in this order by bun lakes seed -r:`);
+            written.forEach((r) => lakesLogger().info(`  ${r.seed} (${r.rows} row${r.rows === 1 ? '' : 's'})`));
+            if (empty.length) lakesLogger().info(`No rows, no seed: ${empty.join(', ')}`);
+            if (written.length) lakesLogger().info('Encrypted columns stay encrypted in the files: running them needs the same APP_KEY.');
+        });
+        return results;
     }
 
     /** `lakes seed -d <name>`: deletes the seed file; the rows it wrote stay. */

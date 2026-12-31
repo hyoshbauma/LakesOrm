@@ -13,6 +13,7 @@ import { LakesIntrospector } from "./tools/lakes-introspector";
 import { LakesPoolCheckCtl } from "./ctl/lakes-pool-check";
 import { SeedCtl } from "./ctl/seed";
 import { SeedTemplate } from "./templates/seed.template";
+import { SeedExportCtl } from "./ctl/seed-export";
 
 /**
  * The container of the CLI: builds every service the `lakes` commands use (templates, file service,
@@ -41,6 +42,7 @@ export class LakesServiceProvider extends Container
       LakesPoolCheckCtl,
       SeedCtl,
       SeedTemplate,
+      SeedExportCtl,
       LakesCtlService
     ]);
     

@@ -86,3 +86,23 @@ export interface SeedFile {
   /** The name after the time (roles). */
   name: string;
 }
+
+/** What `lakes seed -e` exports. */
+export interface SeedExportOptions {
+  /** The tables (SQL names or table keys: order_items, orderItem); every table of the database when left out. */
+  tables?: string[];
+  /** At most this many rows per table (the first by their first column). */
+  limit?: number;
+}
+
+/** One table of `lakes seed -e`, in the order the seeds run (a table after those its foreign keys point at). */
+export interface SeedExport {
+  /** The SQL table. */
+  table: string;
+  /** The seed written (`<table>-data`), or undefined when the table had no row. */
+  seed?: string;
+  /** The seed's file name. */
+  file?: string;
+  /** How many rows it holds. */
+  rows: number;
+}

@@ -48,4 +48,17 @@ export interface Dialect {
 
   /** The condition that a date column is more than `minutes` minutes old (a null date is not: the caller checks IS NULL). */
   olderThan(column: string, minutes: number): string;
+
+  /**
+   * A query of the database's tables (`lakes seed -e`): one row per table and table it references by a foreign
+   * key, columns `table_name` and `references_table` (null for a table that references none).
+   */
+  tableReferences(): string;
+
+  /**
+   * The statement that moves the id sequence of `table`.`column` past its largest value, after rows were
+   * inserted with their ids (PostgreSQL: setval() of the column's sequence, $1 the table and $2 the column);
+   * null where nothing is needed (SQLite: an INTEGER PRIMARY KEY continues from the largest).
+   */
+  syncIds(table: string, column: string): string | null;
 }

@@ -122,6 +122,20 @@ export class SqliteDialect implements Dialect {
     return `${column} < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-${Math.trunc(minutes)} minutes')`;
   }
 
+  // the tables of the file (not SQLite's own), each with the tables its foreign keys point at
+  tableReferences(): string {
+    return `SELECT m.name AS table_name, f."table" AS references_table
+FROM sqlite_master m
+LEFT JOIN pragma_foreign_key_list(m.name) f
+WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite_%'
+ORDER BY m.name`;
+  }
+
+  // an INTEGER PRIMARY KEY (the rowid) continues from the largest id: nothing to move
+  syncIds(): null {
+    return null;
+  }
+
   /** The error of a JSON containment (@>), which SQLite does not have. */
   static readonly NO_CONTAINS = "LakesORM: SQLite has no JSON containment (@>, whereJsonContains()): compare one value with whereJsonEquals(column, path, value)";
 }

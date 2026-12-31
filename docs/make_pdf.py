@@ -1659,6 +1659,43 @@ def seed_states():
     return d
 
 
+def seed_export():
+    """seed -e: the tables of a database, read parents first, become one seed per table; seed -r puts the rows in another database."""
+    W, H = PAGE_W, 50 * mm
+    d = Drawing(W, H)
+    grey, green, purple = "#64748b", "#16a34a", "#7c3aed"
+    bh = 16.5 * mm
+    # the database: users, posts -> users, tags (empty)
+    dw = 40 * mm
+    _box(d, 0, 2 * mm, dw, H - 4 * mm, "#f0fdf4", green, r=5, sw=0.9, shadow=True)
+    _txt(d, dw / 2, H - 8 * mm, "the database", 8, green, "Helvetica-Bold", "middle")
+    for k, (name, note) in enumerate([("users", "2 rows"), ("posts", "2 rows · user_id -> users"), ("tags", "no rows")]):
+        y = H - 19 * mm - k * 10 * mm
+        _box(d, 3 * mm, y, dw - 6 * mm, 8 * mm, "#ffffff", "#86efac", r=3, sw=0.7)
+        _txt(d, 5 * mm, y + 4.6 * mm, name, 7, INK, MONO)
+        _txt(d, 5 * mm, y + 1.6 * mm, note, 5.6, grey)
+    # seed -e
+    ax = dw + 3 * mm
+    ex = ax + 21 * mm
+    _arrow(d, dw + 1, H / 2, ex - 1, H / 2, grey, 1.2)
+    _txt(d, (dw + ex) / 2, H / 2 + 2.5 * mm, "seed -e", 7.2, purple, MONO, "middle")
+    _txt(d, (dw + ex) / 2, H / 2 - 4 * mm, "parents first", 6.2, grey, "Helvetica-Oblique", "middle")
+    # the files
+    fw = 50 * mm
+    for k, (name, detail) in enumerate([("..._users-data.ts", "DB.table('users'), 2 rows\nsyncIds('users')"), ("..._posts-data.ts", "DB.table('posts'), 2 rows\nruns after users-data")]):
+        y = H - 2 * mm - bh - k * (bh + 3 * mm)
+        _step_box(d, ex, y, fw, bh, "model", name, detail)
+    _txt(d, ex + fw / 2, 3 * mm, "tags: no rows, no seed", 6.4, grey, "Helvetica-Oblique", "middle")
+    # seed -r into another database
+    rx = ex + fw + 3 * mm
+    tx = rx + 18 * mm
+    _arrow(d, ex + fw + 1, H / 2, tx - 1, H / 2, green, 1.2)
+    _txt(d, (ex + fw + tx) / 2, H / 2 + 2.5 * mm, "seed -r", 7.2, green, MONO, "middle")
+    _step_box(d, tx, H / 2 - 8.5 * mm, W - tx, 17 * mm, "db", "another database", "the same rows,\nas stored")
+    _txt(d, tx + (W - tx) / 2, H / 2 - 13 * mm, "encrypted: the same APP_KEY", 6.2, grey, "Helvetica-Oblique", "middle")
+    return d
+
+
 def seed_chunks(seed=True):
     """insertInChunks(): the rows cut into INSERTs of 500 (fewer for wide rows), all inside one transaction:
     the seed's, or (seed=False, the insert builder) one of its own, a savepoint inside DB.transaction()."""
@@ -3164,6 +3201,7 @@ bun run lakes seed -c roles      # --create: a seed file (-t orderItem: inserts 
 bun run lakes seed -r            # --run: the seeds not run yet (-r roles: that one; --again: those run too)
 bun run lakes seed -s            # --status: run, pending, changed since it ran
 bun run lakes seed -d roles      # --delete: removes the seed file (section 7)
+bun run lakes seed -e            # --export: a seed per table with its rows (users,orders; -l 100: at most 100 each)
 
 bun run lakes key -g             # --generate: writes a new APP_KEY in .env
 bun run lakes key -g --force     # replaces an APP_KEY that is already set
@@ -3838,6 +3876,8 @@ bun run lakes seed -r roles                # only that one
 bun run lakes seed -r --again              # run them again, those already run too
 bun run lakes seed -s                      # run, pending, changed since it ran, file gone
 bun run lakes seed -d roles                # delete the file (the rows it wrote stay)
+bun run lakes seed -e                      # a seed per table with the rows it has now (users-data, ...)
+bun run lakes seed -e users,orders -l 100  # only those tables, at most 100 rows each
 ''', 'sh'),
     figure(seed_states(), "Where a seed stands, as seed -s shows it: schema_seeds keeps one row per seed that ran, with the checksum of its run()."),
     p("Fill in <font face='Courier'>run()</font> with your models (encrypted columns, ids and timestamps are handled as in the app), "
@@ -3960,6 +4000,50 @@ Run, but their file is gone:
         ["<font face='Courier'>no seed named rols in ... (seeds: roles, items)</font>", "Use one of the names listed (<font face='Courier'>-r</font> and <font face='Courier'>-d</font>)."],
         ["<font face='Courier'>seed x.ts must export a class named Seed</font>", "The file must have <font face='Courier'>export class Seed extends AbstractSeed</font>."],
     ], [0.55, 0.45], mono=()),
+    p("<b>Seeds of existing tables.</b> <font face='Courier'>seed -e</font> (<font face='Courier'>--export</font>) writes one seed per table, "
+      "<font face='Courier'>&lt;table&gt;-data</font>, holding the rows the table has now: every table of the database (not LakesORM's own), or those named "
+      "(<font face='Courier'>-e users,orders</font>: SQL names or keys), at most <font face='Courier'>--limit</font> rows each (<font face='Courier'>-l 100</font>). "
+      "The files' times put a table after the tables its foreign keys point at, so <font face='Courier'>seed -r</font> inserts the parents first. "
+      "A table without rows gets no seed; a seed of that name already there stops the export before any file is written."),
+    figure(seed_export(), "seed -e: one seed per table, parents first; seed -r puts the same rows in another database."),
+    c('''
+$ bun run lakes seed -e
+ - seed users-data created: ./src/database/lakes/seed/2026_12_31_154112_users-data.ts (2 rows)
+ - seed posts-data created: ./src/database/lakes/seed/2026_12_31_154113_posts-data.ts (2 rows)
+
+2 seeds written, run in this order by bun lakes seed -r:
+  users-data (2 rows)
+  posts-data (2 rows)
+No rows, no seed: tags
+Encrypted columns stay encrypted in the files: running them needs the same APP_KEY.
+''', 'sh'),
+    c('''
+// src/database/lakes/seed/2026_12_31_154112_users-data.ts
+import { AbstractSeed, DB } from "lakesorm";
+
+export class Seed extends AbstractSeed {
+  protected name = 'users-data';
+  protected timestamp = 20261231154112;
+  public production = false;
+
+  public async run(): Promise<void> {
+    await this.insertInChunks(DB.table('users'), rows);
+    // the next id the app inserts comes after these (PostgreSQL's sequence; nothing to do on SQLite)
+    await this.syncIds('users');
+  }
+}
+
+const rows: Record<string, unknown>[] = [
+  { id: 1, email: "ann@example.com", secret: "v1:...", created_at: new Date("2026-12-30T08:15:00Z") },
+  { id: 2, email: "bob@example.com", secret: null, created_at: new Date("2026-12-31T09:00:00Z") },
+];
+'''),
+    bullets([
+        "<b>As stored.</b> The rows are copied as the database holds them: an encrypted column stays encrypted (no plain text in the file; running the seed needs the same APP_KEY), a hashed password stays the hash, hidden columns are included. <font face='Courier'>DB.table()</font> inserts them without a model, so nothing is encrypted twice and <font face='Courier'>created_at</font>/<font face='Courier'>updated_at</font> keep their values.",
+        "<b>Ids kept.</b> Rows keep their ids, so the foreign keys between the seeds still match. With a numeric id the seed calls <font face='Courier'>this.syncIds(table)</font>, which moves PostgreSQL's id sequence past the largest id (on SQLite the next id already follows).",
+        "<b>Values.</b> Dates are written as <font face='Courier'>new Date(\"...\")</font>, JSON columns as JSON, bytes as <font face='Courier'>Buffer.from(base64)</font>.",
+        "<b>Sample data, not a backup.</b> The rows are in the file: keep large tables to a <font face='Courier'>--limit</font>, and use the database's own dump for backups. The seeds are <font face='Courier'>production = false</font>: set it to <font face='Courier'>true</font> for data production needs.",
+    ]),
 
 
     PageBreak(),

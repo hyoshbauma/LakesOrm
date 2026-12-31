@@ -84,10 +84,13 @@ program
   .option('-a, --again', 'With -r: run seeds that already ran too')
   .option('-s, --status', 'Show the seeds run, pending, and changed since they ran')
   .option('-d, --delete <name>', 'Delete a seed file (the rows it wrote stay)')
+  .option('-e, --export [tables]', 'Write a seed per table (<table>-data) with the rows it has now: the tables named (users,orders), or every table')
+  .option('-l, --limit <rows>', 'With -e: at most this many rows per table')
   .action(async (options, command: Command) => {
-    const actions = [options.create, options.run, options.status, options.delete].filter((value) => value !== undefined);
+    const actions = [options.create, options.run, options.status, options.delete, options.export].filter((value) => value !== undefined);
     if (actions.length === 0) command.help({ error: true });
-    if (actions.length > 1) command.error('error: -c (--create), -r (--run), -s (--status) and -d (--delete) are separate commands: run one, then the other');
+    if (actions.length > 1) command.error('error: -c (--create), -r (--run), -s (--status), -d (--delete) and -e (--export) are separate commands: run one, then the other');
+    if (options.limit !== undefined && options.export === undefined) command.error('error: --limit only goes with -e (--export)');
     if (options.table && options.create === undefined) command.error('error: --table only goes with -c (--create)');
     if (options.again && options.run === undefined) command.error('error: --again only goes with -r (--run)');
 
@@ -98,6 +101,12 @@ program
     if (options.status) await lakesCtl.seedStatus();
 
     if (options.delete !== undefined) await lakesCtl.deleteSeedFile(options.delete);
+
+    if (options.export !== undefined) {
+      const tables = options.export === true ? undefined : String(options.export).split(',').map((table) => table.trim()).filter(Boolean);
+      const limit = options.limit === undefined ? undefined : Number(options.limit);
+      await lakesCtl.seedExportTables({ tables, limit });
+    }
 
   });
 

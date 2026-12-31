@@ -55,4 +55,20 @@ export class PgDialect implements Dialect {
   olderThan(column: string, minutes: number): string {
     return `${column} < NOW() - INTERVAL '${Math.trunc(minutes)} minutes'`;
   }
+
+  // the tables of the public schema, each with the tables its foreign keys point at
+  tableReferences(): string {
+    return `SELECT c.relname AS table_name, r.relname AS references_table
+FROM pg_class c
+JOIN pg_namespace n ON n.oid = c.relnamespace
+LEFT JOIN pg_constraint con ON con.conrelid = c.oid AND con.contype = 'f'
+LEFT JOIN pg_class r ON r.oid = con.confrelid
+WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND NOT c.relispartition
+ORDER BY c.relname`;
+  }
+
+  // a column without a sequence (a uuid id) gives NULL, and setval(NULL, ...) does nothing
+  syncIds(table: string, column: string): string {
+    return `SELECT setval(pg_get_serial_sequence($1, $2), COALESCE(MAX(${column}), 0) + 1, false) FROM ${table}`;
+  }
 }
