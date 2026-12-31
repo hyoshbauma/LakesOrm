@@ -5,7 +5,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Injectable } from '../../../../container';
 import { LakesError } from '../tools/lakes-error';
-import { databaseConfigPath } from '../tools/files-location';
+import { databaseConfigPath, databaseDataPath } from '../tools/files-location';
 import { sqlitePath } from '../pools/sqlite-path';
 import type { DatabaseConfigStyle, DatabaseConfigWritten, DatabaseReplicasRemoved } from '../interfaces/database-config';
 
@@ -35,7 +35,7 @@ export class DatabaseConfigTemplate {
   ];
 
   /** The SQLite file a new .env gets (DATABASE_URL=<file>), in the project's data folder: the first migration makes it. */
-  static readonly SQLITE_FILE = './src/database/data/database.sqlite';
+  static readonly SQLITE_FILE = `${databaseDataPath}/database.sqlite`;
 
   // the settings of the file of `style`
   private static settingsOf(style: DatabaseConfigStyle) {
