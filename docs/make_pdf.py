@@ -773,7 +773,7 @@ def driver_pools():
             _cylinder(d, cx, 0, 34 * mm, 14 * mm)
         else:
             _cylinder(d, cx, 0, 34 * mm, 14 * mm, fill="#f8fafc", stroke="#cbd5e1", top="#f1f5f9")
-        label, sub = [("PostgreSQL server", "DATABASE_URL / writes"), ("database.sqlite", "DATABASE_URL=sqlite:<file>"),
+        label, sub = [("PostgreSQL server", "DATABASE_URL / writes"), ("database.sqlite", "DATABASE_URL=<file>"),
                       ("MySQL server", "later")][i]
         _txt(d, cx, 6.6 * mm, label, 7.4, green if live else grey, "Helvetica-Bold", "middle")
         _txt(d, cx, 3.6 * mm, sub, 5.8, "#166534" if live else grey, MONO, "middle")
@@ -2079,12 +2079,12 @@ def raw_params():
         _box(d, ax - w / 2, py, w, 8 * mm, "#1e2430", None, r=3, shadow=True)
         _txt(d, ax, py + 2.8 * mm, value, size, col, MONO, "middle")
         _txt(d, ax, py - 3.6 * mm, f"params[{index}]", 6.4, colour, MONO, "middle")
-    # what it buys
-    nw = 74 * mm
+    # what it buys: on the left, ending before the first param's box
+    nw = anchors[0] - 13 * mm - 5 * mm
     _box(d, 0, 2 * mm, nw, 21 * mm, "#fff4e2", None, r=4)
     d.add(Rect(0, 2 * mm, 2.2, 21 * mm, fillColor=C(colour), strokeColor=None))
     for k, line in enumerate(["The values travel apart from the SQL:",
-                              "PostgreSQL never reads them as SQL, so",
+                              "the database never reads them as SQL, so",
                               "status = \"'; DROP TABLE orders; --\"",
                               "is only a string that matches no row."]):
         _txt(d, 5 * mm, 17.5 * mm - k * 4 * mm, line, 6.8, "#92400e" if k != 2 else colour,
@@ -2616,8 +2616,8 @@ LakesPool.settings();   // { connectionString, driver: 'pgsql', size: 15, waitTi
                         //   stayOpen: true, keepAlive: true, exitWhenIdle: true }
 LakesPool.stats();      // { size: 15, waitTime: 'infinite', open: 3, idle: 2, waiting: 0 }
 
-// DB_DRIVER=sqlite, DATABASE_URL=sqlite:./src/database/data/database.sqlite
-LakesPool.settings();   // { connectionString: 'sqlite:./src/...', driver: 'sqlite', size: 15, waitTime: 5, ... }
+// DB_DRIVER=sqlite, DATABASE_URL=./src/database/data/database.sqlite
+LakesPool.settings();   // { connectionString: './src/...', driver: 'sqlite', size: 15, waitTime: 5, ... }
 LakesPool.stats();      // { size: 15, waitTime: 5, open: 1, idle: 1, waiting: 0 }
 '''),
     bullets([
@@ -2635,7 +2635,7 @@ LakesPool.stats();      // { size: 15, waitTime: 5, open: 1, idle: 1, waiting: 0
       "<font face='Courier'>LakesPool</font> connection where to run; outside a transaction the answer is <font face='Courier'>LakesPool.pool(DATABASE_URL)</font>. There is no pool for that URL "
       "yet, so <font face='Courier'>LakesPool.open()</font> creates it: it reads <font face='Courier'>CONNECTION_LIMIT</font> and <font face='Courier'>CONNECTION_WAIT_TIME</font>, and asks the pool of "
       "<font face='Courier'>DB_DRIVER</font> to check <font face='Courier'>DATABASE_URL</font> and open its connections with them "
-      "(a <font face='Courier'>sqlite:</font> URL with <font face='Courier'>DB_DRIVER=pgsql</font>, or the other way round, is a <font face='Courier'>ConfigurationError</font>). The pool is kept by its <font face='Courier'>DATABASE_URL</font>, and every later query finds it there. It opens its connections as queries need them, up to "
+      "(a SQLite file such as <font face='Courier'>./database.db</font> with <font face='Courier'>DB_DRIVER=pgsql</font>, or a URL with <font face='Courier'>sqlite</font>, is a <font face='Courier'>ConfigurationError</font>). The pool is kept by its <font face='Courier'>DATABASE_URL</font>, and every later query finds it there. It opens its connections as queries need them, up to "
       "<font face='Courier'>CONNECTION_LIMIT</font>, and keeps them open. <font face='Courier'>DB.disconnect()</font> ends it; the next query creates a new one the same way."),
     figure(pool_creation(), "The first query creates the shared pool; every later query finds it and uses the same one."),
     p("<b>Models.</b> A model query (<font face='Courier'>userTable.where(...)</font>, <font face='Courier'>userTable.create(...)</font>, <font face='Courier'>DB.table('logs')</font>...) makes a query builder, which sends the SQL "
@@ -2897,13 +2897,13 @@ const fresh = await userTable.selectQuery().usePrimary().where('email', email).f
     c('''
 # .env
 DB_DRIVER=sqlite
-DATABASE_URL=sqlite:./src/database/data/database.sqlite   # from the project's folder
-# DATABASE_URL=sqlite::memory:                            # in memory: gone when the process ends
+DATABASE_URL=./src/database/data/database.sqlite          # the file, from the project's folder
+# DATABASE_URL=:memory:                                   # in memory: gone when the process ends
 ''', 'sh'),
     p("<b>Setting it up with the CLI.</b> " + M("bun run lakes database -c --sqlite") + " (" + M("-s") + ") writes a " + M("database-config.ts")
-      + " whose one database is " + M("DATABASE_URL") + ", adds " + M("DB_DRIVER=sqlite") + " and " + M("DATABASE_URL=sqlite:./src/database/data/database.sqlite")
-      + " to .env (a " + M("DATABASE_URL") + " already set is kept; one that isn't a " + M("sqlite:") + " URL is a warning), and makes the file's folder. " + M("--sqlite")
-      + " is picked by itself when .env already has " + M("DB_DRIVER=sqlite") + " or a " + M("sqlite:") + " " + M("DATABASE_URL")
+      + " whose one database is " + M("DATABASE_URL") + ", adds " + M("DB_DRIVER=sqlite") + " and " + M("DATABASE_URL=./src/database/data/database.sqlite")
+      + " to .env (a " + M("DATABASE_URL") + " already set is kept; a URL such as " + M("postgres://...") + " is a warning), and makes the file's folder. " + M("--sqlite")
+      + " is picked by itself when .env already has " + M("DB_DRIVER=sqlite") + " or a " + M("DATABASE_URL") + " that is a " + M(".db") + "/" + M(".sqlite") + " file"
       + ". The first migration creates the file."),
     flow([('model', '.env', 'DB_DRIVER=sqlite'), ('builder', 'database -c -s', 'writes the config'),
           ('sql', 'database-config.ts', 'writes: [{ url }]'), ('db', 'migrate -u', 'creates the file')], None),
@@ -2922,9 +2922,9 @@ export default defineDatabaseConfig({
   connectionLimit: process.env.CONNECTION_LIMIT,         // connections kept open: 15
   connectionWaitTime: process.env.CONNECTION_WAIT_TIME,  // a write waits for a transaction: 5 s
 
-  // The SQLite database: DATABASE_URL=sqlite:<file>, relative to the project's folder
+  // The SQLite database: DATABASE_URL=<file>, relative to the project's folder
   writes: [
-    { url: process.env.DATABASE_URL },                   // sqlite:./src/database/data/database.sqlite
+    { url: process.env.DATABASE_URL },                   // ./src/database/data/database.sqlite
   ],
 });
 '''),
@@ -2933,8 +2933,9 @@ export default defineDatabaseConfig({
         "Replicas, several writes, " + M("SSL_MODE") + " or " + M("SSL_PATH") + " are a " + M("ConfigurationError") + " that says what to remove. "
         + M("--url") + " and " + M("--remove-replicas") + " are refused with " + M("--sqlite") + ".",
         "<b>The file.</b> Its folder must exist (the CLI makes it); the file is opened in WAL mode, with foreign keys on. "
-        "A " + M("sqlite:") + " URL with " + M("DB_DRIVER=pgsql") + ", or a " + M("postgres://") + " URL with " + M("sqlite") + ", is a "
-        + M("ConfigurationError") + ".",
+        + M("DATABASE_URL") + " is the file's path, never a URL: a " + M("sqlite:") + " prefix is a " + M("ConfigurationError")
+        + " that gives the path to write. A " + M(".db") + " file with " + M("DB_DRIVER=pgsql") + ", or a " + M("postgres://") + " URL with "
+        + M("sqlite") + ", is one too.",
     ]),
 
     p("<b>One writer at a time.</b> SQLite lets one connection write at a time, and " + M("bun:sqlite") + " is synchronous: a write that waited "
@@ -2948,7 +2949,7 @@ export default defineDatabaseConfig({
         ["Wait time", M("CONNECTION_WAIT_TIME") + ": how long a write waits for the turn, 5 seconds when not set; then a " + M("ConnectionError") + "."],
         ["Connections", "Each transaction runs on a connection of its own; up to " + M("CONNECTION_LIMIT") + " are kept open for the next ones. "
          "Queries outside a transaction share one connection."],
-        ["In memory", M("sqlite::memory:") + " is one connection: everything waits while a transaction runs, and each process starts with an empty database."],
+        ["In memory", M(":memory:") + " is one connection: everything waits while a transaction runs, and each process starts with an empty database."],
         ["Another process", "A lock held by another process (a migration in another terminal) is waited for up to 5 seconds, then a " + M("ConnectionError") + "."],
     ], [0.2, 0.8], mono=()),
 

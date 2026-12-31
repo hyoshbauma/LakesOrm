@@ -12,7 +12,7 @@ import type { ImportOptions } from "../interfaces/introspection";
 import { LakesPoolCheckCtl } from "./lakes-pool-check";
 import type { CheckResult } from "../interfaces/check";
 import { LakesPool } from "../pools/lakes-pool";
-import { SQLITE_MEMORY } from "../pools/sqlite-pool";
+import { SQLITE_MEMORY, isSqliteFile } from "../pools/sqlite-path";
 import { ConfigurationError } from "../tools/lakes-error";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
@@ -85,10 +85,10 @@ export class LakesCtlService
         if (!options.config) return;
 
         // SQLite: asked with --sqlite, or the project's .env already says so
-        if (options.sqlite || process.env.DB_DRIVER === 'sqlite' || DatabaseConfigTemplate.sqliteFile(process.env.DATABASE_URL)) {
+        if (options.sqlite || process.env.DB_DRIVER === 'sqlite' || isSqliteFile(process.env.DATABASE_URL)) {
             if (options.url || options.removeReplicas) {
                 throw new ConfigurationError(
-                    `LakesORM: this project uses SQLite (${options.sqlite ? '--sqlite' : 'DB_DRIVER=sqlite or a sqlite: DATABASE_URL in .env'}): `
+                    `LakesORM: this project uses SQLite (${options.sqlite ? '--sqlite' : 'DB_DRIVER=sqlite or a SQLite file as DATABASE_URL in .env'}): `
                     + `its config is one file, with no --url and no replicas to remove`
                 );
             }
@@ -145,7 +145,7 @@ export class LakesCtlService
         lakesLogger().info(`Fill ${replica} in .env for the read replica: while ${style === 'url' ? 'it is' : 'they are'} empty, every query goes to the write database`);
     }
 
-    // database-config.ts of a SQLite project ({ url: process.env.DATABASE_URL }, a sqlite: URL), the variables it reads added to .env,
+    // database-config.ts of a SQLite project ({ url: process.env.DATABASE_URL }, the file's path), the variables it reads added to .env,
     // and the folder of the file made, so that the first migration can make the file
     private async createSqliteConfig(force: boolean) {
         const written = await this.databaseConfigTemplate.writeConfig({ force, style: 'sqlite' });
@@ -164,7 +164,7 @@ export class LakesCtlService
 
         const file = DatabaseConfigTemplate.sqliteFile(value('DATABASE_URL'));
         if (file === undefined) {
-            lakesLogger().warn(`LakesORM: DATABASE_URL in .env is not a SQLite file: set DATABASE_URL=${DatabaseConfigTemplate.SQLITE_URL}. Until then, every query fails with a ConfigurationError`);
+            lakesLogger().warn(`LakesORM: DATABASE_URL in .env is not a SQLite file: set DATABASE_URL=${DatabaseConfigTemplate.SQLITE_FILE}. Until then, every query fails with a ConfigurationError`);
         } else if (file !== SQLITE_MEMORY) {
             await mkdir(path.dirname(path.resolve(process.cwd(), file)), { recursive: true });
         }

@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { DriverPool, LakesPoolSettings, LakesPoolWaitTime, PoolDriver } from '../interfaces/pool';
 import type { LakesResult, LakesTransactionClient } from '../interfaces/driver';
 import { ConfigurationError, ConnectionError, LakesError } from '../tools/lakes-error';
+import { SQLITE_MEMORY, sqlitePath, sqlitePrefixError } from './sqlite-path';
 
 /**
  * What `lakes database --check` reads from a SQLite file, opened read-only so that the check changes nothing:
@@ -22,7 +23,7 @@ export function inspectSqlite(file: string): { version: string; journalMode: str
 }
 
 /** The file of a SQLite database that lives in memory, for tests and scripts. */
-export const SQLITE_MEMORY = ':memory:';
+export { SQLITE_MEMORY, isSqliteFile, sqlitePath, sqlitePrefixError } from './sqlite-path';
 
 /**
  * The SQL LakesORM writes, made ready for SQLite: every $1, $2... placeholder becomes ?1, ?2..., which
@@ -235,7 +236,7 @@ class WriteTurn {
 /**
  * The connections of one SQLite database, as a LakesPool uses a pg pool: query() and connect().
  *
- * - The file is opened at the first query, with the folder it is in already there; `sqlite:` URLs give
+ * - The file is opened at the first query, with the folder it is in already there; the DATABASE_URL paths give
  *   it, relative to the project's folder. Every connection turns on foreign keys (off by default in SQLite),
  *   and a file is in WAL mode, so reads go on while a transaction writes.
  * - Queries outside a transaction share one connection. A read (SELECT) runs at once; a write waits for its
@@ -258,20 +259,20 @@ export class SqlitePool implements DriverPool {
   static readonly singleDatabase = true;
 
   /**
-   * The file of a SQLite database: the connection string is `sqlite:<file>`, the file relative to the
-   * project's folder (sqlite:./data/app.db) or absolute (sqlite:/var/data/app.db), or sqlite::memory: for a
-   * database in memory. Any other connection string is a ConfigurationError that says what to set.
+   * The file of a SQLite database: the connection string is the file's path, relative to the project's
+   * folder (./database.db) or absolute (/var/data/app.db), or :memory: for a database in memory. A URL
+   * (sqlite:..., postgres://...) is a ConfigurationError that says what to set.
    */
   static fileOf(connectionString: string): string {
-    const match = /^sqlite:(?:\/\/)?(.*)$/i.exec(connectionString.trim());
-    if (!match || match[1]!.trim() === '') {
+    const prefixed = sqlitePrefixError(connectionString);
+    if (prefixed) throw prefixed;
+    const file = sqlitePath(connectionString);
+    if (!file) {
       throw new ConfigurationError(
-        "LakesORM: DB_DRIVER is sqlite, so the database must be a file: set DATABASE_URL=sqlite:./data/app.db "
+        "LakesORM: DB_DRIVER is sqlite, so the database must be a file: set DATABASE_URL=./database.db "
         + "(relative to the project's folder), or { file } in the writes of src/database/lakes/database-config.ts"
       );
     }
-
-    const file = match[1]!.trim();
     return file === SQLITE_MEMORY ? file : path.resolve(process.cwd(), file);
   }
 

@@ -130,7 +130,7 @@ function sqliteFailure(error: Error, context: { sql?: string; connectionString?:
     const reason = primary === SQLITE_CANTOPEN ? 'it can\'t be opened: check that its folder exists and can be written'
       : primary === SQLITE_NOTADB ? 'the file is not a SQLite database'
       : 'it can only be read: check the rights on the file and its folder';
-    return new ConnectionError(`could not use ${target}: ${reason}. Check DATABASE_URL (sqlite:./path/to/file.db)`, { cause: error, code });
+    return new ConnectionError(`could not use ${target}: ${reason}. Check DATABASE_URL (./path/to/file.db)`, { cause: error, code });
   }
 
   // UNIQUE constraint failed: users.email
@@ -158,9 +158,9 @@ function isConnectionError(error: DriverError): boolean {
 /** host:port/database of a connection string, without the user name or password. */
 export function describeDatabase(connectionString?: string): string {
   if (!connectionString) return 'the database';
-  // sqlite:./data/app.db
-  const file = /^sqlite:(?:\/\/)?(.*)$/i.exec(connectionString.trim());
-  if (file) return `the SQLite database ${file[1]}`;
+  // a SQLite file (./data/app.db, :memory:): no URL scheme, apart from a Windows drive
+  const text = connectionString.trim();
+  if (text === ':memory:' || !/^(?![A-Za-z]:[\\/])[A-Za-z][A-Za-z0-9+.-]*:/.test(text)) return `the SQLite database ${text}`;
   try {
     const url = new URL(connectionString);
     const database = url.pathname.replace(/^\//, '');

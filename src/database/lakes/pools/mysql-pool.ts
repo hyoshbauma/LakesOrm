@@ -1,5 +1,6 @@
 // mysql-pool.ts
 import { ConfigurationError } from '../tools/lakes-error';
+import { isSqliteFile, sqlitePrefixError } from './sqlite-path';
 import type { DriverPool, LakesPoolSettings, LakesPoolWaitTime, PoolDriver } from '../interfaces/pool';
 
 /**
@@ -19,8 +20,8 @@ export class MySqlPool {
   private constructor() {}
 
   static checkUrl(connectionString: string): void {
-    if (/^sqlite:/i.test(connectionString.trim())) {
-      throw new ConfigurationError("LakesORM: the database is a SQLite file (sqlite:...) but DB_DRIVER is 'mysql': set DB_DRIVER=sqlite");
+    if (sqlitePrefixError(connectionString) || isSqliteFile(connectionString)) {
+      throw new ConfigurationError("LakesORM: DATABASE_URL is a SQLite file but DB_DRIVER is 'mysql': set DB_DRIVER=sqlite, with DATABASE_URL=./database.db");
     }
   }
 
