@@ -192,13 +192,50 @@ test("seed -c -t looks the table up in database.json", async () => {
   expect(written).toEqual(["roles", undefined]);
 });
 
+test("table -c -s: the seed name is checked first, then the table files, then a seed that inserts into the model", async () => {
+  const order: unknown[][] = [];
+  const files = {
+    createTableFiles: async (name: string) => { order.push(["table", name]); },
+    seedTable: async (name: string) => { order.push(["lookup", name]); return { ...userTable, name: "orderItem" }; },
+  };
+  const seeds = {
+    freeName: async (name: string) => { order.push(["free", name]); return SeedTemplate.seedName(name); },
+    createFile: async (...args: unknown[]) => { order.push(["seed", ...args]); return "f.ts"; },
+  };
+
+  await service({}, files, seeds).createTableFiles("OrderItems", { seed: true });
+  expect(order).toEqual([
+    ["free", "orderItem"],
+    ["table", "OrderItems"],
+    ["lookup", "OrderItems"],
+    ["seed", "order-item", { ...userTable, name: "orderItem" }],
+  ]);
+
+  // without -s: only the table files
+  order.length = 0;
+  await service({}, files, seeds).createTableFiles("User");
+  expect(order).toEqual([["table", "User"]]);
+});
+
+test("table -c -s with a seed of that name already there writes nothing", async () => {
+  const { svc, dir } = template("2026_12_31_101500");
+  await svc.createFile("orderItem");
+  let tables = 0;
+  const files = { createTableFiles: async () => { tables++; } };
+
+  await expect(service({}, files, svc).createTableFiles("OrderItem", { seed: true }))
+    .rejects.toThrow("a seed named order-item is already there: 2026_12_31_101500_order-item.ts");
+  expect(tables).toBe(0);
+  expect(readdirSync(dir)).toEqual(["2026_12_31_101500_order-item.ts"]);
+});
+
 // ---- the command line ----
 
 // runs the CLI with these arguments on a fake facade; returns the exit code it asked for and the calls made
 async function cli(args: string[]): Promise<{ code: number | undefined; calls: unknown[][] }> {
   const calls: unknown[][] = [];
   const record = (name: string) => async (...rest: unknown[]) => { calls.push([name, ...rest]); };
-  const facade = { createSeedFile: record("create"), seedRun: record("run"), seedStatus: record("status"), deleteSeedFile: record("delete"), seedExportTables: record("export") };
+  const facade = { createTableFiles: record("table"), createSeedFile: record("create"), seedRun: record("run"), seedStatus: record("status"), deleteSeedFile: record("delete"), seedExportTables: record("export") };
   const argv = process.argv;
   const exit = spyOn(process, "exit").mockImplementation((() => undefined) as never);
   const error = spyOn(console, "error").mockImplementation(() => {});
@@ -226,6 +263,17 @@ test("lakes seed -c / -t / -r / --again / -s / -d reach their methods", async ()
   expect((await cli(["seed", "-d", "roles"])).calls).toEqual([["delete", "roles"]]);
   expect((await cli(["seed", "-e"])).calls).toEqual([["export", { tables: undefined, limit: undefined }]]);
   expect((await cli(["seed", "-e", "users, orders", "--limit", "50"])).calls).toEqual([["export", { tables: ["users", "orders"], limit: 50 }]]);
+});
+
+test("lakes table -c -s User asks for the seed too; table -c User -s, -s without -c, or no name, is refused", async () => {
+  expect((await cli(["table", "-c", "-s", "OrderItem"])).calls).toEqual([["table", "OrderItem", { seed: true }]]);
+  expect((await cli(["table", "--create", "--seed", "User"])).calls).toEqual([["table", "User", { seed: true }]]);
+  expect((await cli(["table", "-c", "User"])).calls).toEqual([["table", "User", { seed: false }]]);
+  // the name goes after -s: table -c User -s is refused
+  for (const args of [["table", "-c", "User", "-s"], ["table", "-c", "User", "-s", "User"], ["table", "-c", "User", "-s", "Order"],
+    ["table", "-s"], ["table", "-s", "User"], ["table", "-c"], ["table", "-c", "-s"]]) {
+    expect((await cli(args)).code).toBe(1);
+  }
 });
 
 test("lakes seed refuses flags that don't go together, and exits with code 1", async () => {

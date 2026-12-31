@@ -55,11 +55,8 @@ export class SeedTemplate {
    * run() inserts into its model. A seed of the same name is a `LakesError`. Returns the file name.
    */
   async createFile(name: string, table?: TableSchema): Promise<string> {
-    const seedName = SeedTemplate.seedName(name);
+    const seedName = await this.freeName(name);
     const existing = await this.files();
-
-    const same = existing.find((file) => file.name === seedName);
-    if (same) throw new LakesError(`a seed named ${seedName} is already there: ${same.file}`);
 
     // seeds run in the order of their times: two seeds made in the same second wait for the next one
     const used = new Set(existing.map((file) => file.timestamp));
@@ -80,6 +77,17 @@ export class SeedTemplate {
 
     lakesLogger().info(` - seed ${seedName} created: ${filePath}`);
     return fileName;
+  }
+
+  /**
+   * The seed name of `name` (seedName()), when no seed has it yet; else a LakesError that names the file. `table -c -s`
+   * checks it before writing any file.
+   */
+  async freeName(name: string): Promise<string> {
+    const seedName = SeedTemplate.seedName(name);
+    const same = (await this.files()).find((file) => file.name === seedName);
+    if (same) throw new LakesError(`a seed named ${seedName} is already there: ${same.file}`);
+    return seedName;
   }
 
   /**

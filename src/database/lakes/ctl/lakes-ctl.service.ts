@@ -12,6 +12,7 @@ import type { ImportOptions } from "../interfaces/introspection";
 import { LakesPoolCheckCtl } from "./lakes-pool-check";
 import { SeedCtl } from "./seed";
 import { SeedTemplate } from "../templates/seed.template";
+import { naming } from "../hydrator/lakes-naming";
 import { SeedExportCtl } from "./seed-export";
 import type { SeedExport, SeedExportOptions, SeedResult, SeedRunOptions } from "../interfaces/seed";
 import type { CheckResult } from "../interfaces/check";
@@ -350,12 +351,19 @@ export class LakesCtlService
         }
     }
 
-    /** `lakes table -c`: the model, interface and create migration of a new table. */
-    async createTableFiles(tableName :string)
+    /**
+     * `lakes table -c <name> [-s]`: the model, interface and create migration of a new table; with `seed`, also a seed
+     * named after the table (OrderItem: order-item) that imports the model and inserts into it. The seed name is
+     * checked first: a seed of that name already there stops it before any file is written.
+     */
+    async createTableFiles(tableName :string, options: { seed?: boolean } = {})
     {
+        const seedName = options.seed ? await this.seedTemplate.freeName(naming.toTableKey(tableName)) : undefined;
+
         // create the table files
         await this.lakesFilesService.createTableFiles(tableName);
 
+        if (seedName) await this.createSeedFile(seedName, { table: tableName });
     }
 
     /** `lakes table -a`: a new migration that changes the table. */
