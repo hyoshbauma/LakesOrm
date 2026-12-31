@@ -3892,10 +3892,10 @@ import { RoleTable } from "../tables/role";
 import { UserTable } from "../tables/user";
 
 export class Seed extends AbstractSeed {
-  protected name = 'roles';
-  protected timestamp = 20261231101500;
+  protected override name = 'roles';
+  protected override timestamp = 20261231101500;
   // true: it also runs where LAKES_ENV=production (data every environment needs)
-  public production = true;
+  public override production = true;
 
   public async run(): Promise<void> {
     await new RoleTable().insert([{ name: 'admin' }, { name: 'member' }]);
@@ -3956,12 +3956,12 @@ import { OrderItemTable } from "../tables/order-item";
 
 export class Seed extends AbstractSeed {
 
-  protected name = 'items';
+  protected override name = 'items';
 
-  protected timestamp = 20261231102000;
+  protected override timestamp = 20261231102000;
 
   // true: it also runs where LAKES_ENV=production (data every environment needs); false: sample data
-  public production = false;
+  public override production = false;
 
   public async run(): Promise<void> {
     await new OrderItemTable().insert([
@@ -4025,9 +4025,9 @@ Encrypted columns stay encrypted in the files: running them needs the same APP_K
 import { AbstractSeed, DB } from "lakesorm";
 
 export class Seed extends AbstractSeed {
-  protected name = 'users-data';
-  protected timestamp = 20261231154112;
-  public production = false;
+  protected override name = 'users-data';
+  protected override timestamp = 20261231154112;
+  public override production = false;
 
   public async run(): Promise<void> {
     const rows: Record<string, unknown>[] = [
