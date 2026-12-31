@@ -1,12 +1,13 @@
 import * as crypto from 'crypto';
 import * as path from 'path';
-import { readdir } from "node:fs/promises";
 import type { Migration, MigrationContext, MigrationRecord, MigrationResult } from '../interfaces/migration';
 import { LakesPool, transactions } from '../pools/lakes-pool';
 import type { TransactionContext } from '../interfaces/transaction';
 import { Injectable } from '../../../../container';
 import { lakesTableMigrationPath } from '../tools/files-location';
 import { lakesLogger } from '../tools/lakes-logger';
+import { bindMethod, fileTimestamp, loadModules } from '../tools/module-loader';
+import { MigrationLock } from './migration-lock';
 import { ConfigurationError, LakesError, toLakesOrmError } from "../tools/lakes-error";
 import type { LakesResult, LakesTransactionClient } from '../interfaces/driver';
 
@@ -17,17 +18,16 @@ import type { LakesResult, LakesTransactionClient } from '../interfaces/driver';
  */
 @Injectable()
 export class MigrationCtl {
+  /** The table that records the migrations run; its lock row is in `<TABLE>_lock`. */
+  static readonly TABLE = 'schema_migrations';
+
   // the project's migration folder (relative to the working directory): where `lakes table -c` writes them
   private migrationsPath = `${lakesTableMigrationPath}/migration`;
   // the table that records the migrations run (and, with _lock, the lock row)
-  private tableName: string;
+  private readonly tableName = MigrationCtl.TABLE;
   // where the migrations' queries run: not a constructor parameter, so the container does not inject one
   private readonly connection = new LakesPool();
 
-  /** The runner records its migrations in schema_migrations. */
-  constructor() {
-    this.tableName = 'schema_migrations';
-  }
 
   // Initialize migration tracking table
   async initialize(): Promise<void> {
@@ -83,63 +83,24 @@ export class MigrationCtl {
 
   // Load all migration files
   private async loadMigrationsPath(migrationsPath: string): Promise<Migration[]> {
+    const modules = await loadModules<Migration>(
+      migrationsPath, 'Migration', 'migration', 'export class Migration implements AbstractMigration',
+    );
 
-    migrationsPath = path.resolve(process.cwd(), migrationsPath);
-
-    // no migration folder yet means no migrations
-    const files = await readdir(migrationsPath).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT') return [] as string[];
-      throw error;
-    });
-    const migrationFiles = files
-      .filter((f) => f.endsWith('.ts') || f.endsWith('.js'))
-      .sort();
-
-    const migrations: Migration[] = [];
-
-
-    for (const file of migrationFiles) { 
-      // an absolute path: import() finds it from any working directory
-      const filePath = path.join(migrationsPath, file);
-      // import the file: a syntax error or a missing import is reported with the file's name
-      let module: { Migration?: new () => Migration };
-      try {
-        module = await import(filePath);
-      } catch (error) {
-        throw new LakesError(`migration ${file} could not be loaded: ${(error as Error).message}`, { cause: error });
-      }
-
-      if (typeof module.Migration !== 'function') {
-        throw new LakesError(`migration ${file} must export a class named Migration (export class Migration implements AbstractMigration)`);
-      }
-
-      // get the class and create an instance of the class
-      const moduleClass = new module.Migration();
-
-      if (typeof moduleClass.up !== 'function' || typeof moduleClass.down !== 'function') {
+    const migrations: Migration[] = modules.map(({ file, instance }) => {
+      if (typeof instance.up !== 'function' || typeof instance.down !== 'function') {
         throw new LakesError(`Migration ${file} must define up() and down()`);
       }
 
-      // bound to the instance so that up() and down() can use this; toString() keeps
-      // returning the source, which the checksum is computed from
-      const bind = (method: Migration['up']): Migration['up'] =>
-        Object.assign(method.bind(moduleClass), { toString: () => method.toString() });
-
-      migrations.push({
-        name: moduleClass.name || path.basename(file, path.extname(file)),
-        timestamp: moduleClass.timestamp || this.extractTimestamp(file),
-        up: bind(moduleClass.up),
-        down: bind(moduleClass.down),
-      });
-    }
+      return {
+        name: instance.name || path.basename(file, path.extname(file)),
+        timestamp: instance.timestamp || fileTimestamp(file),
+        up: bindMethod(instance, instance.up),
+        down: bindMethod(instance, instance.down),
+      };
+    });
 
     return migrations.sort((a, b) => a.timestamp - b.timestamp);
-  }
-
-  // the leading digits of a file name, for a migration with no timestamp of its own; 0 when there are none
-  private extractTimestamp(filename: string): number {
-    const match = filename.match(/^(\d+)/);
-    return match ? parseInt(match[1]?? "1 ", 10) : 0;
   }
 
   // Get executed migrations from database
@@ -155,36 +116,17 @@ export class MigrationCtl {
     return crypto.createHash('sha256').update(content).digest('hex');
   }
 
-  // the id of the lock this run holds
-  private lockId?: string;
+  // the lock row: one migration or seed run at a time
+  private readonly lock = new MigrationLock(this.connection, this.tableName);
 
   // Acquire migration lock
   private async acquireLock(): Promise<boolean> {
-    const lockId = `${process.pid}-${Date.now()}`;
-    const dialect = this.connection.dialect;
-
-    const result = await this.connection.sendQuery(`
-      UPDATE ${this.tableName}_lock
-      SET locked_at = ${dialect.now()}, locked_by = $1
-      WHERE id = 1 AND (locked_at IS NULL OR ${dialect.olderThan('locked_at', 10)})
-      RETURNING *
-    `, [lockId]) as LakesResult;
-
-    const acquired = (result.rowCount ?? 0) > 0;
-    if (acquired) this.lockId = lockId;
-
-    return acquired;
+    return this.lock.acquire();
   }
 
   // Release migration lock, unless another run took over the lock after it expired
   private async releaseLock(): Promise<void> {
-    await this.connection.sendQuery(`
-      UPDATE ${this.tableName}_lock
-      SET locked_at = NULL, locked_by = NULL
-      WHERE id = 1 AND locked_by = $1
-    `, [this.lockId]);
-
-    this.lockId = undefined;
+    await this.lock.release();
   }
 
   // Run pending migrations

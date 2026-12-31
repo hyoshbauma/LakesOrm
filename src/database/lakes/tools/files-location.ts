@@ -20,6 +20,9 @@ export const lakesTablePath = `${lakesPath}/tables`;
 // the folder that holds the migration folder
 export const lakesTableMigrationPath = `${lakesPath}`;
 
+// the seed files, which `lakes seed -r` runs in order
+export const lakesSeedPath = `${lakesPath}/seed`;
+
 // the generated DatabaseSchema interface, which names every table
 export const schemaPath = lakesInterfacesPath +'/schema.ts'
 
