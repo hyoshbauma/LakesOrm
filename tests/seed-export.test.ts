@@ -164,9 +164,9 @@ test("the file: the rows inside run(), DB.table(), syncIds() for an integer key,
   const content = SeedTemplate.dataContent("users-data", "20261231101500", plan);
 
   expect(content).toContain('import { AbstractSeed, DB } from "lakesorm";');
-  expect(content).toContain("protected name = 'users-data';");
-  expect(content).toContain("protected timestamp = 20261231101500;");
-  expect(content).toContain("public production = false;");
+  expect(content).toContain("protected override name = 'users-data';");
+  expect(content).toContain("protected override timestamp = 20261231101500;");
+  expect(content).toContain("public override production = false;");
   expect(content).toContain("// Left out: full_name (generated: the database computes it).");
   // the rows are inside run(): editing them changes the seed's checksum
   expect(content).toMatch(/public async run\(\): Promise<void> \{\s+const rows: Record<string, unknown>\[\] = \[/);

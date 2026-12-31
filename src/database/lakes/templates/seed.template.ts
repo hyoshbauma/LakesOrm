@@ -200,12 +200,12 @@ import { AbstractSeed, DB } from "lakesorm";
 // a hashed password stays the hash. DB.table() inserts them as they are: nothing is encrypted again.${leftOut}${deferred}
 export class Seed extends AbstractSeed {
 
-  protected name = '${seedName}';
+  protected override name = '${seedName}';
 
-  protected timestamp = ${timestamp};
+  protected override timestamp = ${timestamp};
 
   // true: it also runs where LAKES_ENV=production (data every environment needs); false: skipped there
-  public production = false;
+  public override production = false;
 
   public async run(): Promise<void> {${insert}${links}${sync}  }
 }
