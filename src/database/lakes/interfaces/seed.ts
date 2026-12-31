@@ -65,3 +65,15 @@ export interface SeedStatus {
   /** Recorded as run, but their file is gone. */
   missing: string[];
 }
+
+/** A file of the seed folder, as `SeedTemplate.files()` lists it. */
+export interface SeedFile {
+  /** The file name, with its extension. */
+  file: string;
+  /** Its absolute path. */
+  path: string;
+  /** The leading time of its name (2026_12_31_101500), or '' when it has none. */
+  timestamp: string;
+  /** The name after the time (roles). */
+  name: string;
+}

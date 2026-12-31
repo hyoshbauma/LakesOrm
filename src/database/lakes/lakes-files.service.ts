@@ -252,6 +252,19 @@ export type ColumnType<T, K extends keyof T> = T[K];
 
 
     /**
+     * The table of database.json that `seed -c <name> -t <table>` writes into (OrderItem, orderItem and
+     * order_item are the same table); one that `table -c` did not make is a `LakesError`.
+     */
+    public async seedTable(tableName: string): Promise<TableSchema>
+    {
+        const table: TableSchema | null = await this.getDatabaseTable(tableName);
+        if (!table) {
+            throw new LakesError(`no table named ${tableName} in database.json; create it first (bun lakes table -c ${tableName}), or leave out -t`);
+        }
+        return table;
+    }
+
+    /**
      * `lakes table -a <name>`: a new migration that changes the table with alterTable(); the table must have
      * been made with `table -c`. Its timestamp is kept in database.json so that `table -d` deletes the file too.
      */

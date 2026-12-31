@@ -11,10 +11,12 @@ import { EnvTemplate } from "./templates/env.template";
 import { ImportTemplate } from "./templates/import.template";
 import { LakesIntrospector } from "./tools/lakes-introspector";
 import { LakesPoolCheckCtl } from "./ctl/lakes-pool-check";
+import { SeedCtl } from "./ctl/seed";
+import { SeedTemplate } from "./templates/seed.template";
 
 /**
  * The container of the CLI: builds every service the `lakes` commands use (templates, file service,
- * migration runner, key, database configuration, import and check) once.
+ * migration runner, seeds, key, database configuration, import and check) once.
  */
 @Injectable()
 export class LakesServiceProvider extends Container
@@ -37,6 +39,8 @@ export class LakesServiceProvider extends Container
       EnvTemplate,
       LakesIntrospector,
       LakesPoolCheckCtl,
+      SeedCtl,
+      SeedTemplate,
       LakesCtlService
     ]);
     
