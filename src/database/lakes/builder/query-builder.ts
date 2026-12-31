@@ -7,7 +7,6 @@ import { BuilderCore, ColumnRef } from "../abstracts/builder-core";
 import type { UpdateValues } from "../types/type-db";
 import { LakesError } from "../tools/lakes-error";
 import { LakesCrypto } from "../tools/lakes-crypto";
-import { LakesPool } from "../pools/lakes-pool";
 import type { LockMode, LockOptions, RowLock } from "../interfaces/lock";
 
 // The main query builder class
@@ -630,11 +629,7 @@ export class QueryBuilder<T extends object, O extends object = T> extends Builde
 
   private lock(mode: LockMode, options: LockOptions): this
   {
-    const call = mode === 'update' ? 'lockForUpdate()' : 'sharedLock()';
-
-    if (options.noWait && options.skipLocked) {
-      throw new LakesError(`LakesORM: ${call}: give noWait or skipLocked, not both: noWait fails when a row is locked, skipLocked leaves it out`);
-    }
+    this.checkLockOptions(mode, options);
     for (const table of options.of ?? []) this.hydrator.sqlName(table, 'table');
 
     this.rowLock = { mode, options };
@@ -647,7 +642,7 @@ export class QueryBuilder<T extends object, O extends object = T> extends Builde
     if (!this.rowLock) return '';
 
     const { mode, options } = this.rowLock;
-    const call = mode === 'update' ? 'lockForUpdate()' : 'sharedLock()';
+    const call = QueryBuilder.lockCall(mode);
 
     // a lock is on rows; these give groups or values computed over rows
     if (this.groupByColumns.length > 0 || this.aggregated) {
@@ -670,23 +665,11 @@ export class QueryBuilder<T extends object, O extends object = T> extends Builde
     return this.dialect.lockClause(lock);
   }
 
-  // a lock holds until the transaction ends: outside one it would end with the query
-  private checkLockInTransaction(): void
-  {
-    if (!this.rowLock || LakesPool.inTransaction()) return;
-
-    const call = this.rowLock.mode === 'update' ? 'lockForUpdate()' : 'sharedLock()';
-    throw new LakesError(
-      `LakesORM: ${call} locks rows until the transaction ends, and no transaction is open here, so the lock would end `
-      + `with the query. Run it inside DB.transaction(async () => { ... }), or after DB.beginTransaction()`
-    );
-  }
-
   // the rows of a SELECT of this builder: on a read replica, unless usePrimary() or a row lock (on the write database,
   // in the open transaction)
   private readRows<R>(query: BuiltQuery): Promise<R[]>
   {
-    this.checkLockInTransaction();
+    this.checkLockInTransaction(this.rowLock?.mode);
     return this.connection.readRows<R>(query, { primary: this.onPrimary || this.rowLock !== null });
   }
 

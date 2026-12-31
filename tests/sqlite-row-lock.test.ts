@@ -78,3 +78,21 @@ test("a write from elsewhere waits until the locking transaction commits, then s
   expect(order).toEqual(["A read", "A commits", "A wrote", "B wrote"]);
   expect((await stocks.where("sku", "A1").first())!.quantity).toBe(0);
 });
+
+test("with() and { related: true } on SQLite: the parents and their relations load inside the transaction", async () => {
+  interface Move { id?: number; stockId: number; amount: number }
+  await new CreateTableBuilder<Move>("moves")
+    .addColumn("id", "SERIAL", { primaryKey: true })
+    .addColumn("stockId", "INTEGER")
+    .addColumn("amount", "INTEGER")
+    .execute();
+  const moves = DB.table<Move>("moves");
+  await moves.insert([{ stockId: 1, amount: 3 }, { stockId: 1, amount: 2 }]);
+
+  const loaded = await DB.transaction(() =>
+    stocks.selectWithQuery()
+      .withOnly({ targetModel: moves, foreignKey: "stockId", type: "many" } as any)
+      .where("sku", "A1").lockForUpdate({ related: true }).first());
+
+  expect(loaded.moves.map((m: Move) => m.amount)).toEqual([3, 2]);
+});

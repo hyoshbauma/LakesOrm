@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { JoinableQueryBuilder } from "../src/database/lakes/builder/query-joins";
 import { QueryBuilder } from "../src/database/lakes/builder/query-builder";
+import { QueryWithBuilder } from "../src/database/lakes/builder/query-relationship";
 import { DB } from "../src/database/lakes/models/table";
 import { LakesPool } from "../src/database/lakes/pools/lakes-pool";
 
@@ -59,6 +60,14 @@ test("groupBy() and aggregates can't be locked", () => {
   expect(() => summed.build()).toThrow("sharedLock() can't be used with groupBy()");
 });
 
+test("selectWithQuery() locks the parent rows: the clause ends the parents' SELECT", () => {
+  const update = new QueryWithBuilder<Order>("orders").where("status", "paid").limit(2).lockForUpdate({ skipLocked: true }).build();
+  expect(sql(update[0]!.sql)).toBe("SELECT * FROM orders WHERE status = $1 LIMIT 2 FOR UPDATE SKIP LOCKED");
+
+  expect(sql(new QueryWithBuilder<Order>("orders").sharedLock().build()[0]!.sql)).toBe("SELECT * FROM orders FOR SHARE");
+  expect(() => new QueryWithBuilder<Order>("orders").sharedLock({ noWait: true, skipLocked: true })).toThrow("give noWait or skipLocked, not both");
+});
+
 test("the model shortcuts start a locked query", () => {
   const stocks = DB.table<Stock>("stocks");
   expect(sql(stocks.lockForUpdate().where("sku", "A1").build().sql)).toBe("SELECT * FROM stocks WHERE sku = $1 FOR UPDATE");
@@ -75,7 +84,7 @@ let log: string[];
 function record(where: string) {
   return async (text: string, params: unknown[] = []) => {
     log.push(`${where}: ${sql(text)}${params.length ? ` ${JSON.stringify(params)}` : ""}`);
-    return { rows: text.includes("COUNT") ? [{ count: "2" }] : [{ id: 1, sku: "A1", quantity: 4 }], rowCount: 1 };
+    return { rows: text.includes("COUNT") ? [{ count: "2" }] : [{ id: 1, sku: "A1", quantity: 4, order_id: 1 }], rowCount: 1 };
   };
 }
 
@@ -135,4 +144,49 @@ test("after DB.beginTransaction() the locked read runs in the transaction; after
 
   expect(log.slice(0, 3)).toEqual(["client: BEGIN", `client: SELECT * FROM stocks WHERE id = $1 LIMIT 1 FOR SHARE [1]`, "client: COMMIT"]);
   await expect(stocks.where("id", 1).sharedLock().first()).rejects.toThrow("no transaction is open here");
+});
+
+// ---- relations ----
+
+interface Item { id: number; orderId: number; sku: string }
+const items = () => ({ targetModel: DB.table<Item>("order_items"), foreignKey: "orderId", type: "many" }) as any;
+
+test("with() and a lock: the parents are locked in the transaction, the relations read without a lock", async () => {
+  const orders = DB.table<Order>("orders");
+
+  await DB.transaction(() => orders.selectWithQuery().withOnly(items()).where("id", 1).lockForUpdate().first());
+
+  expect(log).toEqual([
+    "client: BEGIN",
+    "client: SELECT * FROM orders WHERE id = $1 LIMIT 1 FOR UPDATE [1]",
+    "client: SELECT * FROM order_items WHERE order_id IN ($1) [1]",
+    "client: COMMIT",
+  ]);
+});
+
+test("with { related: true } every relation's rows are locked too, with the same noWait", async () => {
+  const orders = DB.table<Order>("orders");
+
+  await DB.transaction(() => orders.selectWithQuery().withOnly(items()).sharedLock({ related: true, noWait: true }).execute());
+
+  expect(log.slice(1, 3)).toEqual([
+    "client: SELECT * FROM orders FOR SHARE NOWAIT",
+    "client: SELECT * FROM order_items WHERE order_id IN ($1) FOR SHARE NOWAIT [1]",
+  ]);
+});
+
+test("with() and a lock outside a transaction is refused before anything is sent", async () => {
+  const orders = DB.table<Order>("orders");
+
+  await expect(orders.selectWithQuery().withOnly(items()).lockForUpdate({ related: true }).first())
+    .rejects.toThrow("lockForUpdate() locks rows until the transaction ends, and no transaction is open here");
+  expect(log).toEqual([]);
+});
+
+test("related: true with a relation whose query can't lock is refused", async () => {
+  const orders = DB.table<Order>("orders");
+  const plain = { targetModel: { tableName: "notes", selectQuery: () => ({ usePrimary() {}, whereIn: () => ({ execute: async () => [] }) }) }, foreignKey: "orderId", type: "many" } as any;
+
+  await expect(DB.transaction(() => orders.selectWithQuery().withOnly(plain).lockForUpdate({ related: true }).execute()))
+    .rejects.toThrow("with related: the query of notes can't lock its rows");
 });

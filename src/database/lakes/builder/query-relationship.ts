@@ -7,6 +7,7 @@ import { BuilderCore } from "../abstracts/builder-core";
 import { belongsTo } from "../interfaces/belongto";
 import { LakesError } from "../tools/lakes-error";
 import type { RelatedQueryModel } from '../interfaces/belongto';
+import type { LockMode, RelationLockOptions } from '../interfaces/lock';
 
 // a row as loaded, before the relations are attached
 type Row = Record<string, unknown>;
@@ -30,6 +31,8 @@ export class QueryWithBuilder<T extends object> extends BuilderCore {
   private targets: RelatedQueryModel[] = [];
   // usePrimary(): these queries run on the write database (DATABASE_URL, or the writes of database-config.ts), not on a read replica
   private onPrimary = false;
+  // lockForUpdate() / sharedLock(): the lock on the parent rows (and the related rows with `related`) until the transaction ends
+  private rowLock: { mode: LockMode; options: RelationLockOptions } | null = null;
 
   // the table name is checked for SQL; the encrypted columns are kept in snake_case, as in the rows
   constructor(table: string, encryptedColumns: string[]  = []) {
@@ -257,6 +260,12 @@ export class QueryWithBuilder<T extends object> extends BuilderCore {
       parts.push(` OFFSET ${this.offsetValue}`);
     }
 
+    // FOR UPDATE / FOR SHARE on the parent rows (nothing on SQLite)
+    if (this.rowLock) {
+      const { mode, options } = this.rowLock;
+      parts.push(this.dialect.lockClause({ mode, noWait: options.noWait === true, skipLocked: options.skipLocked === true, of: [] }));
+    }
+
     // the related rows are loaded by execute(), each by its own model, once the parent rows are known
     return [{ sql: parts.join(''), params: [...this.params] }];
   }
@@ -270,6 +279,30 @@ export class QueryWithBuilder<T extends object> extends BuilderCore {
   usePrimary(): this
   {
     this.onPrimary = true;
+    return this;
+  }
+
+  /**
+   * Lock the parent rows until the transaction ends (FOR UPDATE); with `{ related: true }`, the rows of the relations
+   * too, each in its own locked query. Only inside a transaction; `noWait` / `skipLocked` as on QueryBuilder (with
+   * `related`, skipLocked also leaves out the related rows another transaction holds). Nothing is added on SQLite.
+   *
+   *   await DB.transaction(async () => {
+   *     const order = await orderTable.with(orderTable.items()).where('id', id).lockForUpdate({ related: true }).first();
+   *   });
+   */
+  lockForUpdate(options: RelationLockOptions = {}): this
+  {
+    this.checkLockOptions('update', options);
+    this.rowLock = { mode: 'update', options };
+    return this;
+  }
+
+  /** Lock the parent rows (and with `{ related: true }` the related rows) against changes until the transaction ends (FOR SHARE). */
+  sharedLock(options: RelationLockOptions = {}): this
+  {
+    this.checkLockOptions('share', options);
+    this.rowLock = { mode: 'share', options };
     return this;
   }
 
@@ -287,6 +320,15 @@ export class QueryWithBuilder<T extends object> extends BuilderCore {
     return this.execute();
   }
 
+  // the related rows locked like the parents (their own query, their own table)
+  private lockRelated(related: ReturnType<RelatedQueryModel['selectQuery']>, table: string): void
+  {
+    const { mode, options } = this.rowLock!;
+    const lock = mode === 'update' ? related.lockForUpdate : related.sharedLock;
+    if (!lock) throw new LakesError(`LakesORM: ${QueryWithBuilder.lockCall(mode)} with related: the query of ${table} can't lock its rows`);
+    lock.call(related, { noWait: options.noWait, skipLocked: options.skipLocked });
+  }
+
   // the hidden key columns the parents kept for the relations, removed once they are attached
   private withoutHiddenKeys(rows: Row[]): Row[] {
     const hidden = super.hiddenInRows();
@@ -300,7 +342,8 @@ export class QueryWithBuilder<T extends object> extends BuilderCore {
   {
     const queries =  this.build();
 
-    const parents = await this.connection.readRows(queries[0], { primary: this.onPrimary });
+    this.checkLockInTransaction(this.rowLock?.mode);
+    const parents = await this.connection.readRows(queries[0], { primary: this.onPrimary || this.rowLock !== null });
     const responseOne: Row[] = await this.hydrator.hydrateAll(parents) as Row[];
 
     // no relation asked or no parent found: nothing to attach
@@ -327,6 +370,7 @@ export class QueryWithBuilder<T extends object> extends BuilderCore {
       // the foreign key stays in them until they are matched
       const related = this.targets[relation].selectQuery();
       if (this.onPrimary) related.usePrimary();
+      if (this.rowLock?.options.related) this.lockRelated(related, this.targets[relation].tableName);
       related.makeVisible?.(foreignKey);
       const relatedHidden = (this.targets[relation].hidden ?? []).map((column) => this.hydrator.camelToSnakeCase(column));
       const responseTwo: Row[] = await related

@@ -13,6 +13,17 @@ export interface LockOptions {
   of?: string[];
 }
 
+/**
+ * The options of lockForUpdate() and sharedLock() on selectWithQuery() / with(): the parent rows are locked; `related`
+ * locks the related rows too, each relation in its own query (with the same noWait / skipLocked).
+ */
+export interface RelationLockOptions {
+  noWait?: boolean;
+  skipLocked?: boolean;
+  /** Lock the rows of the relations too, not only the parents. */
+  related?: boolean;
+}
+
 /** The lock a SELECT takes, as the dialect writes it: the tables of OF already checked. */
 export interface RowLock {
   mode: LockMode;
