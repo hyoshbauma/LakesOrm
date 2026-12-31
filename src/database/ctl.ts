@@ -75,6 +75,34 @@ program
 
 
 program
+  // seed -c / -r / -s / -d: the seed files and the seed runner
+  .command('seed')
+  .description('Create, run or delete seeds: files in src/database/lakes/seed/ that write rows')
+  .option('-c, --create <name>', 'Create a seed file (src/database/lakes/seed/<timestamp>_<name>.ts)')
+  .option('-t, --table <name>', 'With -c: the seed inserts into this table\'s model')
+  .option('-r, --run [name]', 'Run the seeds not run yet, oldest first (or only the one named)')
+  .option('-a, --again', 'With -r: run seeds that already ran too')
+  .option('-s, --status', 'Show the seeds run, pending, and changed since they ran')
+  .option('-d, --delete <name>', 'Delete a seed file (the rows it wrote stay)')
+  .action(async (options, command: Command) => {
+    const actions = [options.create, options.run, options.status, options.delete].filter((value) => value !== undefined);
+    if (actions.length === 0) command.help({ error: true });
+    if (actions.length > 1) command.error('error: -c (--create), -r (--run), -s (--status) and -d (--delete) are separate commands: run one, then the other');
+    if (options.table && options.create === undefined) command.error('error: --table only goes with -c (--create)');
+    if (options.again && options.run === undefined) command.error('error: --again only goes with -r (--run)');
+
+    if (options.create !== undefined) await lakesCtl.createSeedFile(options.create, { table: options.table });
+
+    if (options.run !== undefined) await lakesCtl.seedRun({ only: options.run === true ? undefined : options.run, again: options.again });
+
+    if (options.status) await lakesCtl.seedStatus();
+
+    if (options.delete !== undefined) await lakesCtl.deleteSeedFile(options.delete);
+
+  });
+
+
+program
   // key -g / -s: APP_KEY, the key of encrypted columns and ids
   .command('key')
   .description('Generate the APP_KEY of encrypted columns and ids')

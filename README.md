@@ -64,6 +64,7 @@ CONNECTION_LIMIT=15                                               # optional: co
 CONNECTION_WAIT_TIME=30                                           # optional: seconds, or infinite (the default)
 SSL_MODE=true                                                     # optional: true (SSL/TLS, certificate verified) or false; not set: no SSL
 SSL_PATH=./certs/ca.pem                                           # optional: CA certificate (.pem or .crt) to verify the server with
+NODE_ENV=production                                               # optional: in production, only the seeds marked production = true run
 ```
 
 `SSL_MODE` and `SSL_PATH` are explained in [SSL/TLS](#ssltls). A missing required variable is a `ConfigurationError` at the first query that needs it. Full reference: [.env.example](.env.example).
@@ -94,6 +95,8 @@ bun run lakes table -a User          # a new migration that changes the table wi
 bun run lakes table -d -a User       # delete only the alter migrations of the table (the model and create migration stay)
 bun run lakes migrate -i             # set up the migration system (once)
 bun run lakes migrate -u             # run the pending migrations (-d rolls back, -s shows the status)
+bun run lakes seed -c roles          # a seed file: rows to put in the database (see Seeds)
+bun run lakes seed -r                # run the seeds not run yet (-s shows the status, -d deletes a file)
 bun run lakes key -g                 # write APP_KEY in .env (--force replaces one; -s only prints a key)
 bun run lakes database -c            # write database-config.ts (see below)
 bun run lakes database -c -u         # ... with each database given by URL
@@ -344,6 +347,53 @@ public async down(): Promise<User | null> {
 }
 ```
 
+### Seeds
+
+A seed puts rows in the database: the data every environment needs (roles, countries, plans), or sample data for development, tests and previews. Each seed is a file in `src/database/lakes/seed/`, run once by `seed -r` and recorded in the `schema_seeds` table, like migrations in `schema_migrations`.
+
+```bash
+bun run lakes seed -c roles                # src/database/lakes/seed/<timestamp>_roles.ts
+bun run lakes seed -c items -t orderItem   # ... whose run() inserts with the OrderItem model
+bun run lakes seed -r                      # run the seeds not run yet, oldest first
+bun run lakes seed -r roles                # only that one
+bun run lakes seed -r --again              # run every seed again, those already run too (-r roles --again: that one)
+bun run lakes seed -s                      # run, pending, changed since it ran, file gone
+bun run lakes seed -d roles                # delete the file (the rows it wrote stay)
+```
+
+Fill in `run()` with the models (encrypted columns, ids and timestamps are handled as in the app), `DB.table()`, or `ctx.query(sql, params)`:
+
+```typescript
+// src/database/lakes/seed/2026_12_31_101500_roles.ts
+import { AbstractSeed, LakesCrypto } from "lakesorm";
+import { RoleTable } from "../tables/role";
+import { UserTable } from "../tables/user";
+
+export class Seed extends AbstractSeed {
+
+  protected name = 'roles';
+
+  protected timestamp = 20261231101500;
+
+  // true: it also runs where NODE_ENV=production (data every environment needs); false: sample data, skipped there
+  public production = true;
+
+  public async run(): Promise<void> {
+    await new RoleTable().insert([{ name: 'admin' }, { name: 'member' }]);
+    await new UserTable().insert([{ email: 'admin@example.com', password: await LakesCrypto.hash('change-me') }]);
+  }
+}
+```
+
+- **Once each.** A seed that ran is skipped by the next `seed -r`, so running it again after adding seeds only runs the new ones. `--again` runs seeds that already ran (for a database that was emptied). A seed whose file changed since it ran is not run again on its own: `seed -r` and `seed -s` say so.
+- **One transaction per seed.** Everything `run()` writes is in its transaction: a seed that throws is rolled back, not recorded, and stops the run (the seeds before it stay). The error names the seed, never the values.
+- **Order.** Seeds run in the order of their `timestamp` (the time `seed -c` wrote in the file and its name).
+- **Migrations first.** `seed -r` refuses to run while a migration is pending: `bun run lakes migrate -u` first.
+- **Production.** Where `NODE_ENV=production`, only the seeds with `production = true` run; the others are skipped (`SKIP sample (not for production)`) and not recorded, so they run in another environment.
+- **Many rows.** `await this.insertInChunks(new UserTable(), rows)` inserts them 500 at a time (fewer when rows have many columns), under the limit of placeholders of one query (65,535 in PostgreSQL, 32,766 in SQLite); every chunk is in the seed's transaction. It cuts the rows as the insert builder's `insertInChunks()` does (`userTable.insertQuery().values(rows).insertInChunks().execute()` works in a seed too; see [build() and execute()](#build-and-execute)).
+- **One run at a time.** Seeds take the migrations' lock: a seed run and a migration run never overlap.
+- A new seed's `run()` inserts nothing until it is filled in: run untouched, it fails (`insertQuery() needs at least one row`) and is rolled back.
+
 ### Importing an existing database
 
 `bun run lakes database -i` (PostgreSQL only) reads the tables of the database (its `public` schema, on the write database) and, for each table `database.json` doesn't have yet, writes what `table -c` writes, with the columns filled in: the model and its interface in `tables/`, and a `create` migration that builds the table as it is. `-t users,orders` (`--tables`) imports only the tables named.
@@ -510,7 +560,15 @@ A join by table name (`leftJoin('team', ...)`) uses the `hidden` of that table's
 
 ### build() and execute()
 
-Every builder (`selectQuery()`, `createQuery()`, `insertQuery()`, `updateQuery()`, `deleteQuery()`, `upsertQuery()`, `insertUsingQuery()`, `createTable()`...) has `build()`, which returns the SQL and its params, and `execute()`, which runs it.
+Every builder (`selectQuery()`, `createQuery()`, `insertQuery()`, `updateQuery()`, `deleteQuery()`, `upsertQuery()`, `insertUsingQuery()`, `createTable()`...) has `build()`, which returns the SQL and its params without running anything, and `execute()`, which runs it. `build()` gives exactly what `execute()` sends:
+
+| Builder | `build()` returns |
+|---|---|
+| a SELECT, a write (`createQuery()`, `insertQuery()`, `updateQuery()`, `deleteQuery()`, `upsertQuery()`, `insertUsingQuery()`), a schema builder | `{ sql, params }` |
+| `insertQuery()...insertInChunks()` | `[{ sql, params }, ...]`: every INSERT, each with its own `$1, $2…` (a list of one when the rows fit in one) |
+| `selectWithQuery()` | `[{ sql, params }]`: the parents' SELECT (the relations' queries depend on the parent rows, so `execute()` makes them) |
+| `TransactionBuilder` | prints the statements `commit()` would send (it is not a query builder) |
+
 
 ```typescript
 userTable.createQuery().values({ firstName: 'John', email: 'john@doe.com' }).build();
@@ -518,6 +576,16 @@ userTable.createQuery().values({ firstName: 'John', email: 'john@doe.com' }).bui
 
 await orderTable.updateQuery().set('status', 'paid').where('id', 3).execute();
 await sessionTable.deleteQuery().all().execute();     // an update or delete without where() needs all()
+```
+
+Many rows go in with `insertInChunks()`: several INSERTs of 500 rows (or the size given; fewer when rows have so many columns that one INSERT would pass 30,000 placeholders, under SQLite's 32,766 and PostgreSQL's 65,535). `execute()` runs them in one transaction, so a failure keeps none of the rows (inside `DB.transaction()` or a seed, they join it), and returns every new row. `build()` then gives every INSERT, as a list (one item when the rows fit in one); without `insertInChunks()` it gives the one INSERT, `{ sql, params }`.
+
+```typescript
+await userTable.insertQuery().values(users).insertInChunks().execute();          // 10,000 users: 20 INSERTs of 500
+await DB.table('tags').insertQuery().values(tags).insertInChunks(1000).execute();
+
+userTable.insertQuery().values(users).insertInChunks(2).build();
+// [{ sql: 'INSERT INTO users (email) VALUES ($1), ($2) RETURNING *', params: [...] }, ...]
 ```
 
 ### TransactionBuilder
@@ -530,6 +598,11 @@ await tx.begin();
 tx.addOperation(async (c) => {
   const q = userTable.createQuery().values({ firstName: 'John', email: 'john@doe.com' }).build();
   await c.query(q.sql, q.params);
+
+  // insertInChunks(): build() gives a list, send each INSERT
+  for (const insert of tagTable.insertQuery().values(tags).insertInChunks().build()) {
+    await c.query(insert.sql, insert.params);
+  }
 });
 await tx.commit();       // BEGIN, the operations, COMMIT (ROLLBACK on failure)
 ```

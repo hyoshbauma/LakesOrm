@@ -11,6 +11,8 @@ export * from './src/database/ctl.ts';
 // transactions, migrations and models
 export * from './src/database/lakes/builder/query-transaction.ts';
 export * from './src/database/lakes/abstracts/migration.ts';
+export * from './src/database/lakes/abstracts/seed.ts';
+export type { SeedContext } from './src/database/lakes/interfaces/seed.ts';
 export * from './src/database/lakes/models/model.ts';
 // the shapes of the driver, the schema and the relations
 export * from './src/database/lakes/interfaces/driver.ts';

@@ -8,6 +8,7 @@ import type { UpdateValues } from "../types/type-db";
 import { BuilderCore } from "../abstracts/builder-core";
 import { QueryBuilder } from "./query-builder";
 import { LakesError } from "../tools/lakes-error";
+import { TransactionRunner } from "./transaction-runner";
 import type { SelectSource } from '../interfaces/structure';
 
 
@@ -31,6 +32,31 @@ function rowValues(rows: Record<string, unknown>[]): { columns: string[]; values
   }).join(', ');
 
   return { columns, values, params };
+}
+
+
+/** The most placeholders one INSERT of insertInChunks() gets: under SQLite's 32766 and PostgreSQL's 65535. */
+export const MAX_INSERT_PARAMS = 30000;
+
+/** Rows per INSERT of insertInChunks() when no size is given. */
+export const INSERT_CHUNK_SIZE = 500;
+
+/**
+ * The rows cut into chunks of `size` (fewer when the rows have so many columns that one INSERT would pass
+ * MAX_INSERT_PARAMS placeholders). A size that isn't a whole number of 1 or more is a LakesError.
+ */
+export function chunkRows<R extends object>(rows: R[], size: number = INSERT_CHUNK_SIZE): R[][] {
+  if (!Number.isInteger(size) || size < 1) {
+    throw new LakesError(`LakesORM: insertInChunks() takes a size that is a whole number of 1 or more (it is ${size})`);
+  }
+
+  // every INSERT lists the columns of all its rows: the widest case is every column any row has
+  const columns = Math.max(1, new Set(rows.flatMap(row => Object.keys(row))).size);
+  const perInsert = Math.max(1, Math.min(size, Math.floor(MAX_INSERT_PARAMS / columns)));
+
+  const chunks: R[][] = [];
+  for (let start = 0; start < rows.length; start += perInsert) chunks.push(rows.slice(start, start + perInsert));
+  return chunks;
 }
 
 
@@ -88,10 +114,16 @@ export class CreateBuilder<T extends object> extends BuilderCore {
 }
 
 
-/** INSERT several rows in one statement and return them: `orderTable.insertQuery().values([...]).execute()`. */
-export class InsertBuilder<T extends object> extends BuilderCore {
+/**
+ * INSERT several rows in one statement and return them: `orderTable.insertQuery().values([...]).execute()`.
+ * With insertInChunks(), many rows go in several INSERTs, all in one transaction, and build() gives
+ * every INSERT (`Chunked` is true then).
+ */
+export class InsertBuilder<T extends object, Chunked extends boolean = false> extends BuilderCore {
   protected tableName: string;
   private rows: T[] = [];
+  // rows per INSERT, set by insertInChunks(); one INSERT of every row when unset
+  private chunkSize?: number;
 
   // the table name is checked for SQL, and the encrypted columns kept in snake_case, as rows are written
   constructor(table: string, encryptedColumns: string[]) {
@@ -106,8 +138,33 @@ export class InsertBuilder<T extends object> extends BuilderCore {
     return this;
   }
 
-  /** The INSERT of every row, in one statement. Throws a LakesError without any row. */
-  build(): BuiltQuery {
+  /**
+   * Many rows: `size` rows per INSERT (500 by default; fewer when rows have so many columns that one INSERT
+   * would pass 30,000 placeholders, under the limits of SQLite and PostgreSQL). execute() runs the INSERTs in
+   * one transaction (inside DB.transaction() or a seed, in that one), so a failure keeps none of the rows, and
+   * returns every new row. build() then gives the INSERTs, as a list (one item when the rows fit in one).
+   *
+   *   await userTable.insertQuery().values(users).insertInChunks().execute();      // 500 rows per INSERT
+   *   await DB.table('tags').insertQuery().values(tags).insertInChunks(1000).execute();
+   *   userTable.insertQuery().values(users).insertInChunks(2).build();            // [{ sql, params }, ...]
+   */
+  insertInChunks(size: number = INSERT_CHUNK_SIZE): InsertBuilder<T, true> {
+    chunkRows([], size);
+    this.chunkSize = size;
+    return this as unknown as InsertBuilder<T, true>;
+  }
+
+  /**
+   * What execute() sends: the INSERT of every row ({ sql, params }), or with insertInChunks() the list of
+   * INSERTs, one per chunk, each with its own $1, $2... Throws a LakesError without any row.
+   */
+  build(): Chunked extends true ? BuiltQuery[] : BuiltQuery {
+    const statements = this.statements();
+    return (this.chunkSize === undefined ? statements[0]! : statements) as Chunked extends true ? BuiltQuery[] : BuiltQuery;
+  }
+
+  // the INSERTs execute() sends: one of every row, or one per chunk
+  private statements(): BuiltQuery[] {
     if (this.rows.length === 0) {
       throw new LakesError("LakesORM: insertQuery() needs at least one row in values()");
     }
@@ -116,17 +173,31 @@ export class InsertBuilder<T extends object> extends BuilderCore {
     this.rows = this.hydrator.withIds(this.rows);
 
     const rows = this.rows.map(row => this.hydrator.convertKeysToSnakeCase(definedOnly(row)) as Record<string, unknown>);
-    const { columns, values, params } = rowValues(rows);
+    const chunks = this.chunkSize === undefined ? [rows] : chunkRows(rows, this.chunkSize);
 
-    return {
-      sql: `INSERT INTO ${this.tableName} (${columns.join(', ')}) VALUES ${values} RETURNING *`,
-      params,
-    };
+    return chunks.map(chunk => {
+      const { columns, values, params } = rowValues(chunk);
+      return {
+        sql: `INSERT INTO ${this.tableName} (${columns.join(', ')}) VALUES ${values} RETURNING *`,
+        params,
+      };
+    });
   }
 
-  /** Runs the INSERT: the new rows. */
+  /** Runs the INSERT (several, in one transaction, with insertInChunks()): the new rows. */
   async execute(): Promise<T[]> {
-    const rows = await this.connection.rows<Record<string, unknown>>(this.build());
+    const queries = this.statements();
+
+    if (queries.length === 1) {
+      return this.hydrator.hydrate(await this.connection.rows<Record<string, unknown>>(queries[0]!)) as T[];
+    }
+
+    // all or nothing: the INSERTs share a transaction (a savepoint inside an open one)
+    const rows = await new TransactionRunner().run(async () => {
+      const inserted: Record<string, unknown>[] = [];
+      for (const query of queries) inserted.push(...await this.connection.rows<Record<string, unknown>>(query));
+      return inserted;
+    });
 
     return this.hydrator.hydrate(rows) as T[];
   }

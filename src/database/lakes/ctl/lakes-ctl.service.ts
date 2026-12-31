@@ -10,6 +10,9 @@ import { LakesIntrospector } from "../tools/lakes-introspector";
 import { ImportTemplate } from "../templates/import.template";
 import type { ImportOptions } from "../interfaces/introspection";
 import { LakesPoolCheckCtl } from "./lakes-pool-check";
+import { SeedCtl } from "./seed";
+import { SeedTemplate } from "../templates/seed.template";
+import type { SeedResult, SeedRunOptions } from "../interfaces/seed";
 import type { CheckResult } from "../interfaces/check";
 import { LakesPool } from "../pools/lakes-pool";
 import { SQLITE_MEMORY, isSqliteFile } from "../pools/sqlite-path";
@@ -33,7 +36,68 @@ export class LakesCtlService
         protected envTemplate: EnvTemplate = new EnvTemplate(),
         protected introspector: LakesIntrospector = new LakesIntrospector(),
         protected lakesCheck: LakesPoolCheckCtl = new LakesPoolCheckCtl(),
+        protected seedCtl: SeedCtl = new SeedCtl(),
+        protected seedTemplate: SeedTemplate = new SeedTemplate(),
     ){}
+
+    /**
+     * `lakes seed -c <name> [-t <table>]`: writes src/database/lakes/seed/<timestamp>_<name>.ts, with run() to
+     * fill in; with `table` (a table of database.json), run() inserts into its model.
+     */
+    async createSeedFile(name: string, options: { table?: string } = {}): Promise<string> {
+        const table = options.table ? await this.lakesFilesService.seedTable(options.table) : undefined;
+        return this.seedTemplate.createFile(name, table);
+    }
+
+    /** `lakes seed -d <name>`: deletes the seed file; the rows it wrote stay. */
+    async deleteSeedFile(name: string): Promise<string> {
+        return this.seedTemplate.deleteFile(name);
+    }
+
+    /**
+     * `lakes seed -r [name] [--again]`: runs the seeds not run yet (`only`: that one; `again`: those that ran
+     * too), each in a transaction, and prints each result.
+     */
+    async seedRun(options: SeedRunOptions = {}): Promise<SeedResult[]> {
+        let results: SeedResult[] = [];
+        await this.withMigrations(async () => {
+            results = await this.seedCtl.run(options);
+
+            if (results.length === 0) {
+                lakesLogger().info('No seed to run (bun lakes seed -c <name> makes one)');
+                return;
+            }
+
+            lakesLogger().info('\nSeed summary:');
+            if (results.some((r) => r.reason === 'not for production')) {
+                lakesLogger().info('NODE_ENV is production: only the seeds with production = true run');
+            }
+            results.forEach((r) => {
+                const status = r.status === 'success' ? 'OK' : r.status === 'skipped' ? 'SKIP' : 'FAIL';
+                const detail = r.status === 'skipped' ? (r.reason ?? 'skipped') : `${r.duration} ms`;
+                lakesLogger().info(`  ${status} ${r.name} (${detail})`);
+            });
+        });
+        return results;
+    }
+
+    /** `lakes seed -s`: prints the seeds run, the pending ones, those changed since they ran and those whose file is gone. */
+    async seedStatus(): Promise<void> {
+        await this.withMigrations(async () => {
+            const status = await this.seedCtl.status();
+
+            lakesLogger().info('\nSeeds run:');
+            status.executed.forEach((name) => lakesLogger().info(`  [x] ${name}${status.changed.includes(name) ? ' (changed since it ran: seed -r --again runs it again)' : ''}`));
+
+            lakesLogger().info('\nPending seeds:');
+            status.pending.forEach((name) => lakesLogger().info(`  [ ] ${name}`));
+
+            if (status.missing.length) {
+                lakesLogger().info('\nRun, but their file is gone:');
+                status.missing.forEach((name) => lakesLogger().info(`  [?] ${name}`));
+            }
+        });
+    }
 
     /**
      * `lakes database --check`: checks database-config.ts (or DATABASE_URL), DB_DRIVER, CONNECTION_LIMIT,
