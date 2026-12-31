@@ -13,7 +13,7 @@ export class LakesNamingStrategy {
   }
 
   /**
-   * The key of a table (database.json, DatabaseSchema, the model's file name), in camelCase and singular, from
+   * The key of a table (DatabaseSchema, the model's file name), in camelCase and singular, from
    * the name given to `table -c`: OrderItem, OrderItems, orderItem, order_items and ORDER_ITEM all give orderItem;
    * User and USERS give user, Category and categories give category, Status gives status.
    */

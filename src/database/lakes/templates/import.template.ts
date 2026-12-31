@@ -72,7 +72,7 @@ export class ImportTemplate {
   constructor(protected toolServices: ToolLakesService) {}
 
   /**
-   * database.json's key of a table, in camelCase and singular as table -c makes it: users -> user,
+   * The key of a table, in camelCase and singular as table -c makes it: users -> user,
    * order_items -> orderItem, categories -> category, statuses -> status, person -> person (the model keeps
    * the real SQL name); null when the name can't be one.
    */
@@ -93,7 +93,7 @@ export class ImportTemplate {
   }
 
   /**
-   * What to write for the tables of `schema`: the tables already in database.json (`existing`), LakesORM's
+   * What to write for the tables of `schema`: the tables the project already has (`existing`, from its model files), LakesORM's
    * own and the ones whose files are already there (`fileExists`) are left out. Migration times are the
    * seconds before `now`, one each, skipping the ones in `used`.
    */
@@ -108,7 +108,7 @@ export class ImportTemplate {
       }
     }
 
-    // the tables database.json already has: their SQL name (naming.toTableName(), as table -c makes it) -> key
+    // the tables the project already has: their SQL name (naming.toTableName(), as table -c makes it) -> key
     const known = new Map<string, { key: string; order: number }>();
     for (const table of existing) known.set(naming.toTableName(table.name), { key: table.name, order: -1 });
     const keys = new Set(existing.map((t) => t.name));
@@ -120,11 +120,11 @@ export class ImportTemplate {
       const skip = (reason: string) => skipped.push({ table: table.name, reason });
 
       if (MIGRATION_TABLES.has(table.name)) { skip("LakesORM's migration table"); continue; }
-      if (known.has(table.name)) { skip('already in database.json'); continue; }
+      if (known.has(table.name)) { skip('already in the project (tables/)'); continue; }
 
       const key = ImportTemplate.tableKey(table.name);
       if (!key) { skip('its name is not snake_case (lowercase letters, digits and single _, starting with a letter), which a model needs'); continue; }
-      if (keys.has(key)) { skip(`database.json already has a table named ${key}`); continue; }
+      if (keys.has(key)) { skip(`the project already has a table named ${key}`); continue; }
       if (options.fileExists?.has(key)) { skip(`${lakesTablePath}/${naming.toFileName(key)}.ts already exists`); continue; }
       if (table.columns.length === 0) { skip('it has no columns'); continue; }
 

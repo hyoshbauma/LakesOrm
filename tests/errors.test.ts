@@ -226,11 +226,11 @@ test("the ORM's own errors are LakesErrors", async () => {
   await expect(DB.commit()).rejects.toBeInstanceOf(LakesError);
 });
 
-test("deleting a table that is not in database.json is an error, not a silent success", async () => {
+test("deleting a table that has no files is an error, not a silent success", async () => {
   const files: any = Object.create(LakesFilesService.prototype);
   files.getDatabaseTable = async () => null;
 
-  await expect(files.deleteTableFiles("ghosts")).rejects.toThrow("LakesORM: no table named ghosts in database.json");
+  await expect(files.deleteTableFiles("ghosts")).rejects.toThrow("LakesORM: no table named ghosts: no model file or migration of it");
 });
 
 test("the container names a class that was never registered", () => {

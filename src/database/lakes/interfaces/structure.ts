@@ -57,27 +57,14 @@ export interface WhereCondition {
   value?: unknown;
 }
 
-/** src/database/data/database.json: the tables the CLI made. */
-export interface DatabaseJson 
-{
-    /** Always 'lakes'. */
-    name : string;
-    /** The tables made with `table -c` (or imported). */
-    tables: TableSchema[]
-    /** How many tables there are. */
-    tableCount: number;
-    // written empty and never read
-    migration : string[];
-}
-
-/** A table of database.json. */
+/** A table of the project, as its files give it (LakesFilesService): its model file and its migrations. */
 export interface TableSchema
 {
     /** The table's key: the model file's name (user, orderitem). */
     name: string;
     /** The model's class name, without Table (User). */
     class: string;
-    /** The timestamp of its create migration (the file's leading digits). */
+    /** The timestamp of its create migration (the file's leading digits); empty when there is none. */
     migration: string;
     /** timestamps of the alter migrations made with `table -a` (files <timestamp>_alter_<name>.ts, the name in kebab-case) */
     alterations?: string[];

@@ -5,7 +5,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Injectable } from '../../../../container';
 import { LakesError } from '../tools/lakes-error';
-import { databaseConfigPath } from '../tools/files-location';
+import { databaseConfigPath, databaseDataPath } from '../tools/files-location';
 import { sqlitePath } from '../pools/sqlite-path';
 import type { DatabaseConfigStyle, DatabaseConfigWritten, DatabaseReplicasRemoved } from '../interfaces/database-config';
 
@@ -34,8 +34,8 @@ export class DatabaseConfigTemplate {
     ['connectionWaitTime', 'CONNECTION_WAIT_TIME', '5', "seconds a write waits for a running transaction, or 'infinite': 5 when not set"],
   ];
 
-  /** The SQLite file a new .env gets (DATABASE_URL=<file>), next to database.json: the first migration makes it. */
-  static readonly SQLITE_FILE = './src/database/data/database.sqlite';
+  /** The SQLite file a new .env gets (DATABASE_URL=<file>), in the project's data folder: the first migration makes it. */
+  static readonly SQLITE_FILE = `${databaseDataPath}/database.sqlite`;
 
   // the settings of the file of `style`
   private static settingsOf(style: DatabaseConfigStyle) {
@@ -90,7 +90,7 @@ export class DatabaseConfigTemplate {
   // every variable of the file of `style`, with the value a new .env gets
   private allEnvValues(style: DatabaseConfigStyle, databaseUrl: string | undefined): [string, string][] {
     const settings = DatabaseConfigTemplate.settingsOf(style).map(([, variable, value]): [string, string] => [variable, value]);
-    // SQLite: a DATABASE_URL that is a file is kept, else a file next to database.json
+    // SQLite: a DATABASE_URL that is a file is kept, else a file in the data folder
     if (style === 'sqlite') {
       const url = DatabaseConfigTemplate.sqliteFile(databaseUrl) ?? DatabaseConfigTemplate.SQLITE_FILE;
       return [...settings, ['DATABASE_URL', url]];

@@ -180,7 +180,7 @@ test("the pool is closed after a seed run, also when it fails", async () => {
   expect(closed).toBe(1);
 });
 
-test("seed -c -t looks the table up in database.json", async () => {
+test("seed -c -t looks the table up by its model file", async () => {
   let written: unknown[] = [];
   const files = { seedTable: async (name: string) => ({ ...userTable, name }) };
   const seeds = { createFile: async (...args: unknown[]) => { written = args; return "f.ts"; } };

@@ -79,9 +79,9 @@ export interface DbSchema {
   enums: DbEnum[];
 }
 
-/** A table of `lakes database --import`, ready to be written: its names in database.json and what its migration runs. */
+/** A table of `lakes database --import`, ready to be written: its names (key, class) and what its migration runs. */
 export interface ImportedTable {
-  /** Its entry in database.json: key, class name and migration time. */
+  /** Its key, class name and migration time, as table -c would give them. */
   schema: TableSchema;
   /** The table as the catalog described it. */
   table: DbTable;

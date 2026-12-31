@@ -51,7 +51,7 @@ export class SeedTemplate {
   }
 
   /**
-   * `seed -c <name>`: writes `<timestamp>_<name>.ts` with an empty run(); with `table` (from database.json),
+   * `seed -c <name>`: writes `<timestamp>_<name>.ts` with an empty run(); with `table` (a table of the project, by its model file),
    * run() inserts into its model. A seed of the same name is a `LakesError`. Returns the file name.
    */
   async createFile(name: string, table?: TableSchema): Promise<string> {
