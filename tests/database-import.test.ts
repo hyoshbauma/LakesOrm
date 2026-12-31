@@ -166,13 +166,13 @@ test("the model has the columns' types, and the settings the table needs", () =>
   expect(items).toContain("  readonly lineTotal?: string | null;");
 });
 
-test("tables database.json has, or whose file is there, are left out; --tables keeps the ones named", () => {
+test("tables the project has, or whose file is there, are left out; --tables keeps the ones named", () => {
   const plan = planOf(schema, [{ name: "user", class: "User", migration: "2026_01_01_000000" }], { fileExists: new Set(["person"]) });
 
   expect(plan.tables.map((t) => t.table.name)).not.toContain("users");
-  expect(plan.skipped).toContainEqual({ table: "users", reason: "already in database.json" });
+  expect(plan.skipped).toContainEqual({ table: "users", reason: "already in the project (tables/)" });
   expect(plan.skipped).toContainEqual({ table: "person", reason: "./src/database/lakes/tables/person.ts already exists" });
-  // users is in database.json (table -c made it, created before): the foreign key is still written with addColumn()
+  // users is in the project (table -c made it, created before): the foreign key is still written with addColumn()
   expect(entry(plan, "orders").foreignKeys.get("user_id")).toMatchObject({ table: "user" });
   // person is not imported: its foreign key goes in as SQL, with a warning
   expect(plan.warnings.some((w) => w.includes("orders_person_id_fkey"))).toBe(true);
@@ -353,9 +353,9 @@ test("an imported table's files are named in kebab-case: tables/order-item.ts an
   ]);
 });
 
-test("an imported table is matched with a table -c table of database.json by its camelCase key", () => {
+test("an imported table is matched with a table -c table of the project by its camelCase key", () => {
   const shop: DbSchema = { enums: [], tables: [table("order_items", [id("order_items")], [pk("order_items")])] };
   const plan = new ImportTemplate(new ToolLakesService()).plan(shop, [{ name: "orderItem", class: "OrderItem", migration: "2026_12_01_100000" }]);
   expect(plan.tables).toEqual([]);
-  expect(plan.skipped).toEqual([{ table: "order_items", reason: "already in database.json" }]);
+  expect(plan.skipped).toEqual([{ table: "order_items", reason: "already in the project (tables/)" }]);
 });

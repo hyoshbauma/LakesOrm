@@ -3277,14 +3277,13 @@ bun run lakes database -k        # --check: checks the settings, connects to eve
         ["src/database/lakes/tables/user.ts", "The <font face='Courier'>User</font> interface (<font face='Courier'>id</font>, <font face='Courier'>createdAt</font>, <font face='Courier'>updatedAt</font>) and the <font face='Courier'>UserTable</font> model, on table <font face='Courier'>users</font>. Add your columns to both the interface and the migration."],
         ["src/database/lakes/migration/<br/>2026_12_21_100000_create_user.ts", "A migration that creates the table with <font face='Courier'>id SERIAL</font>, <font face='Courier'>created_at</font> and <font face='Courier'>updated_at</font>, and drops it on rollback."],
         ["src/database/lakes/interfaces/schema.ts", "Regenerated: <font face='Courier'>DatabaseSchema</font> (one key per table: <font face='Courier'>user</font>, <font face='Courier'>order</font>...) and <font face='Courier'>ColumnNames&lt;T&gt;</font>. Don't edit it by hand."],
-        ["src/database/data/database.json", "The list of tables the CLI created or imported, with the alter migrations of each. Commit it with the rest."],
         ["With -s: src/database/lakes/seed/<br/>2026_12_21_100000_user.ts", "A seed named <font face='Courier'>user</font> that imports <font face='Courier'>UserTable</font> and inserts into it (section 7). A seed of that name already there stops the command before any file is written."],
     ], [0.42, 0.58], mono=(0,)),
     p("<b>What </b>"+CF("table -a User")+"<b> writes.</b> "+CF("src/database/lakes/migration/2026_12_22_090000_alter_user.ts")+": a migration with its own "
       +CF("name")+" ("+CF("alter_users_20261222090000")+") and a later "+CF("timestamp")+", whose "+CF("up()")+" and "+CF("down()")+" call "
       +CF("alterTable&lt;DatabaseSchema&gt;()")+" with commented examples to fill in (section 6). The table must have been made with "+CF("table -c")
       +"; run it as often as needed, each run writes a new file. Left as generated, the migration changes nothing but is still recorded as run. "
-      +CF("table -d -a User")+" deletes those alter migrations only, and forgets them in "+CF("database.json")+": the model and its create migration stay."),
+      +CF("table -d -a User")+" deletes those alter migrations only (found by their file names): the model and its create migration stay."),
     bullets([
         "<b>Names.</b> They follow the naming strategy: the key is camelCase and singular, the files kebab-case, the SQL table snake_case and plural. "
         "<font face='Courier'>table -c User</font> gives table <font face='Courier'>users</font>; <font face='Courier'>table -c OrderItem</font> "
@@ -3302,7 +3301,10 @@ bun run lakes database -k        # --check: checks the settings, connects to eve
         "<font face='Courier'>table -c -s User</font> also writes a seed (<font face='Courier'>user</font>) that imports <font face='Courier'>UserTable</font> (section 7). "
         "The name comes after <font face='Courier'>-s</font>: <font face='Courier'>table -c User -s</font> is refused. A seed of that name already there stops the command "
         "before any file is written; <font face='Courier'>table -d</font> leaves the seed, which <font face='Courier'>seed -d user</font> deletes.",
-        "<font face='Courier'>table -c</font> refuses a table that already exists. <font face='Courier'>table -d</font> deletes only the files (the model, its create migration and the ones "
+        "<b>No list of tables.</b> Like the seeds, the tables are read from their files: a table is its model file <font face='Courier'>tables/&lt;name&gt;.ts</font> "
+        "(whose class extends <font face='Courier'>BaseModel&lt;Interface&gt;</font>), with its <font face='Courier'>_create_&lt;name&gt;</font> and "
+        "<font face='Courier'>_alter_&lt;name&gt;</font> migrations, and <font face='Courier'>schema.ts</font> lists the model files. Every new migration takes a time no migration file has.",
+        "<font face='Courier'>table -c</font> refuses a name whose model file or create migration is already there, so no file is written twice. <font face='Courier'>table -d</font> deletes only the files (the model, its create migration and the ones "
         "<font face='Courier'>table -a</font> made): the table stays in the "
         "database until a migration drops it, so roll back first. The same goes for <font face='Courier'>table -d -a</font>: "
         "roll back the alter migrations that ran before deleting their files.",
@@ -3788,8 +3790,8 @@ new UserTable().alterTable<DatabaseSchema>()
     ]),
     p("<b>Importing an existing database</b>"),
     p("For a database that already has its tables, <font face='Courier'>bun run lakes database -i</font> reads them from PostgreSQL's catalog "
-      "(the <font face='Courier'>public</font> schema, on the write database) and writes, for each table <font face='Courier'>database.json</font> "
-      "doesn't have yet, the model with its interface and a create migration that builds the table as it is. "
+      "(the <font face='Courier'>public</font> schema, on the write database) and writes, for each table the project "
+      "doesn't have yet (no model file of that name), the model with its interface and a create migration that builds the table as it is. "
       "<font face='Courier'>-t users,orders</font> (<font face='Courier'>--tables</font>) imports only the tables named."),
     figure(steps_diagram([
         ("Read", "bun run lakes\ndatabase -i", "columns, keys, indexes, enums"),
@@ -3897,8 +3899,8 @@ export class OrderTable extends BaseModel<Order>{
         "<b>Recorded as run.</b> The new migrations are added to this database's <font face='Courier'>schema_migrations</font> "
         "(<font face='Courier'>migrate -i</font> is done for you), so <font face='Courier'>migrate -u</font> doesn't create the tables again. "
         "On another, empty database, <font face='Courier'>migrate -u</font> builds them, in foreign-key order, and <font face='Courier'>migrate -d</font> drops them.",
-        "<b>Left out, with the reason:</b> tables already in <font face='Courier'>database.json</font>, LakesORM's own "
-        "<font face='Courier'>schema_migrations</font>, a table whose model file is already there (never overwritten), and a table or column "
+        "<b>Left out, with the reason:</b> tables already in the project (their model file is there: never overwritten), LakesORM's own "
+        "<font face='Courier'>schema_migrations</font>, and a table or column "
         "whose name isn't lowercase letters, digits and <font face='Courier'>_</font>. Running the import again changes nothing.",
         "<b>Warnings:</b> a column whose name doesn't map back to itself (<font face='Courier'>startedAt</font> would be queried as "
         "<font face='Courier'>started_at</font>), a type the migration doesn't create (a domain, a type of another schema), "
@@ -3991,7 +3993,7 @@ public async run(): Promise<void> {
         "A new seed inserts nothing until it is filled in: run as <font face='Courier'>seed -c</font> wrote it, it fails "
         "(<font face='Courier'>insertQuery() needs at least one row</font>) and is rolled back.",
     ]),
-    p("With <font face='Courier'>-t</font>, the file imports the table's model, found in <font face='Courier'>database.json</font> "
+    p("With <font face='Courier'>-t</font>, the file imports the table's model, found by its file in <font face='Courier'>tables/</font> "
       "(<font face='Courier'>OrderItem</font>, <font face='Courier'>orderItem</font> and <font face='Courier'>order_item</font> are the same table); "
       "without it, <font face='Courier'>run()</font> has two commented examples, a model and <font face='Courier'>DB.table()</font>:"),
     c('''

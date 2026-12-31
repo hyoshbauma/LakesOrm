@@ -64,7 +64,7 @@ test("the SQLite database-config.ts gives one file, no replicas and no SSL, and 
   expect(await DB.rawQuery("SELECT sqlite_version() AS version")).toHaveLength(1);
 });
 
-test("the SQLite .env values: DB_DRIVER=sqlite, and DATABASE_URL: a file one kept, else a file next to database.json", () => {
+test("the SQLite .env values: DB_DRIVER=sqlite, and DATABASE_URL: a file one kept, else a file in the data folder", () => {
   const template = new DatabaseConfigTemplate();
   expect(template.variables("sqlite")).toEqual(["DB_DRIVER", "APP_KEY", "CONNECTION_LIMIT", "CONNECTION_WAIT_TIME", "DATABASE_URL"]);
   expect(template.envValues("sqlite", undefined)).toEqual([

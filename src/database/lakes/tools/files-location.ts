@@ -5,7 +5,7 @@
 // the project's database folder
 export const databasePath = './src/database';
 
-// the folder of database.json, the ORM's record of the tables it made
+// the project's data folder: the default SQLite file (DATABASE_URL=./src/database/data/database.sqlite)
 export const databaseDataPath = databasePath +'/data';
 
 // the folder of the generated code: tables, migrations, interfaces, ctl.ts, database-config.ts

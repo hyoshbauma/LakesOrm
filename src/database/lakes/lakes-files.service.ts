@@ -1,10 +1,11 @@
-// lakes-files.service.ts: the files of the tables (models, migrations, database.json, schema.ts) the CLI writes and deletes
+// lakes-files.service.ts: the files of the tables (models, migrations, schema.ts) the CLI writes and deletes
+import { readdir } from "node:fs/promises";
 import { Injectable } from "../../../container";
 import { TableTemplate } from "./templates/table.template";
 import { ToolLakesService } from "./tools/tools.service";
 import { MigrationTemplate } from "./templates/migration.template";
-import { databaseDataPath, schemaPath } from "./tools/files-location";
-import type {  DatabaseJson, TableSchema } from "./interfaces/structure";
+import { lakesTableMigrationPath, schemaPath } from "./tools/files-location";
+import type { TableSchema } from "./interfaces/structure";
 import { LakesError } from "./tools/lakes-error";
 import { ImportTemplate } from "./templates/import.template";
 import type { DbSchema, ImportOptions, ImportPlan } from "./interfaces/introspection";
@@ -12,17 +13,21 @@ import { lakesTablePath } from "./tools/files-location";
 import { lakesLogger } from "./tools/lakes-logger";
 import { naming } from "./hydrator/lakes-naming";
 
-// database.json: the tables made with the CLI, their migration times and alter migrations
-const structure = databaseDataPath + '/database.json';
-
 
 /**
  * What `lakes table` and `lakes database -i` do to the project's files: writes and deletes the model and
- * migrations of a table, keeps database.json in step, and rewrites schema.ts (the DatabaseSchema interface).
+ * migrations of a table, and rewrites schema.ts (the DatabaseSchema interface). The tables are read from the
+ * files themselves, as the seeds are: a table is its model file `tables/<name>.ts` (whose class extends
+ * `BaseModel<Interface>`), with its `<time>_create_<name>.ts` migration and its `<time>_alter_<name>.ts` ones.
  */
 @Injectable()
 export class LakesFilesService 
 {
+    // where the files are, from the project's folder (tests point them at a folder of their own)
+    protected tablesPath: string = lakesTablePath;
+    protected migrationsPath: string = `${lakesTableMigrationPath}/migration`;
+    protected schemaFile: string = schemaPath;
+
     // Accepts dependencies through constructor injection
     constructor(
         private toolService: ToolLakesService,
@@ -30,7 +35,11 @@ export class LakesFilesService
         private migrationTemplate : MigrationTemplate,
         private importTemplate: ImportTemplate) {}
 
-    
+    // a migration file name: its time, what it does (create / alter) and the table's file name
+    private static readonly MIGRATION_FILE = /^(\d{4}_\d{2}_\d{2}_\d{6})_(create|alter)_([a-z0-9-]+)\.ts$/;
+    // the interface a model file's class extends BaseModel with: export class UserTable extends BaseModel<User>
+    private static readonly MODEL_CLASS = /export\s+class\s+[A-Za-z_]\w*\s+extends\s+BaseModel\s*<\s*([A-Za-z_]\w*)\s*>/;
+
     // the names of a new table: the SQL name, the class name and a migration time
     private tableNamesFactory(name :string) : TableSchema{
         
@@ -45,57 +54,94 @@ export class LakesFilesService
         return tableNames;
     }
 
-    /** database.json, made (empty) when it is not there yet. */
-    private async getDbJsonSchema ()
+    // the .ts files of a folder, by name; none when the folder isn't there yet
+    private async filesIn(folder: string): Promise<string[]>
     {
-
-        const file = Bun.file(structure);
-
-        // Check if the file exists (returns a Promise<boolean>)
-        const fileExists = await file.exists(); 
-
-        // create file if it doesn't exist
-        if (!fileExists)
-        {  
-            // set the structure
-            await this.updateDbSchema({ name : 'lakes', tables: [], tableCount : 0 , migration : [] });
-
-            return await this.readJson(structure);
-        }
-
-        return await this.readJson(structure);
+        const files = await readdir(folder).catch((error: NodeJS.ErrnoException) => {
+            if (error.code === 'ENOENT') return [] as string[];
+            throw new LakesError(`could not read ${folder}: ${error.message}`, { cause: error });
+        });
+        return files.filter((file) => file.endsWith('.ts')).sort();
     }
 
-    // database.json, or an error that names it when it is not valid JSON
-    private async readJson(path: string)
+    // the migration files: time, kind and table file name of each create / alter migration
+    private async migrationFiles(): Promise<{ file: string; time: string; kind: string; table: string }[]>
     {
-        try {
-            return await Bun.file(path).json();
-        } catch (error) {
-            throw new LakesError(`${path} is not valid JSON: ${(error as Error).message}. Fix the file, or restore it from version control`, { cause: error });
-        }
+        return (await this.filesIn(this.migrationsPath)).flatMap((file) => {
+            const match = LakesFilesService.MIGRATION_FILE.exec(file);
+            return match ? [{ file, time: match[1]!, kind: match[2]!, table: match[3]! }] : [];
+        });
     }
 
-    // rewrites schema.ts from the tables of database.json
+    // the times every migration file starts with: a new migration takes another one
+    private async migrationTimes(): Promise<Set<string>>
+    {
+        const times = (await this.filesIn(this.migrationsPath)).map((file) => /^(\d{4}_\d{2}_\d{2}_\d{6})_/.exec(file)?.[1]);
+        return new Set(times.filter((time): time is string => time !== undefined));
+    }
+
+    // a table's key from its file name: order-item -> orderItem
+    private static keyOf(fileName: string): string
+    {
+        return fileName.replace(/-([a-z0-9])/g, (_, letter: string) => letter.toUpperCase());
+    }
+
+    /**
+     * The table of this file name (order-item) as its files give it: the interface its model extends
+     * BaseModel with (else the key with a capital), its create migration's time, its alter migrations' times.
+     * `model` is whether the model file is there.
+     */
+    private async tableOf(fileName: string, migrations?: { time: string; kind: string; table: string }[]): Promise<{ schema: TableSchema; model: boolean; create: boolean }>
+    {
+        const key = LakesFilesService.keyOf(fileName);
+        const modelFile = Bun.file(`${this.tablesPath}/${fileName}.ts`);
+        const model = await modelFile.exists();
+        const interfaceName = model ? LakesFilesService.MODEL_CLASS.exec(await modelFile.text())?.[1] : undefined;
+
+        const own = (migrations ?? await this.migrationFiles()).filter((m) => m.table === fileName);
+        const create = own.find((m) => m.kind === 'create');
+        const alterations = own.filter((m) => m.kind === 'alter').map((m) => m.time);
+
+        const schema: TableSchema = { name: key, class: interfaceName ?? this.toolService.capitalizeFirstLetter(key), migration: create?.time ?? '' };
+        if (alterations.length) schema.alterations = alterations;
+        return { schema, model, create: create !== undefined };
+    }
+
+    /**
+     * The tables of the project: each model file of tables/ whose class extends BaseModel (by file name),
+     * with its migrations. A file there that isn't a model is left out.
+     */
+    protected async databaseTables(): Promise<TableSchema[]>
+    {
+        const migrations = await this.migrationFiles();
+        const tables: TableSchema[] = [];
+        for (const file of await this.filesIn(this.tablesPath)) {
+            const name = file.slice(0, -3);
+            if (!/^[a-z][a-z0-9-]*$/.test(name)) continue;
+            const text = await Bun.file(`${this.tablesPath}/${file}`).text();
+            if (!LakesFilesService.MODEL_CLASS.test(text)) continue;
+            tables.push((await this.tableOf(name, migrations)).schema);
+        }
+        return tables;
+    }
+
+    // the table of this name (OrderItem, orderItem and order_item are the same table) as its files give it,
+    // when its model file or its create migration is there; else null
+    private async getDatabaseTable(tableName : string): Promise<{ schema: TableSchema; model: boolean; create: boolean } | null>
+    {
+        if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(tableName)) return null;
+        const found = await this.tableOf(naming.toFileName(naming.toTableKey(tableName)));
+        return found.model || found.create || found.schema.alterations ? found : null;
+    }
+
+    // rewrites schema.ts from the model files of tables/
     private async generatreSchemaFile()
     {
-
         const tables = await this.databaseTables();
 
         const interfaces = this.databaseInterface(tables);
         
-        return await Bun.write(schemaPath, interfaces);
-    }
-
-
-    // saves database.json, then rewrites schema.ts to match
-    private async updateDbSchema (db: DatabaseJson)
-    {
-        // database.json, indented with 2 spaces
-        await Bun.write(structure, JSON.stringify(db, null, 2));
-
-        // regenerate the schema
-        await this.generatreSchemaFile();
+        return await Bun.write(this.schemaFile, interfaces);
     }
 
 
@@ -141,84 +187,10 @@ export type ColumnType<T, K extends keyof T> = T[K];
 
     }
 
-    /** The tables listed in database.json. */
-    protected async databaseTables(): Promise<TableSchema[]>
-    {
-
-        // database
-        const database: DatabaseJson = await this.getDbJsonSchema();
-
-        // tables schema
-        let tables: TableSchema[] = database.tables;
-
-        return tables;
-    }
-
-    // the table of database.json with this name (OrderItem, orderItem and order_item are the same table), or null
-    private async getDatabaseTable(tableName : string): Promise<TableSchema | null>
-    {
-        const tables: TableSchema[] = await this.databaseTables();
-
-        // the caller reports a missing table
-        return tables.find(table => table.name === naming.toTableKey(tableName)) ?? null;
-    }
-
-
-    // whether database.json already lists a table with this name (OrderItem, orderItem and order_item are the same table)
-    private ifTableExist(tableName : string, database : DatabaseJson ): boolean
-    {
-
-        let tables = database.tables;
-
-        // the caller reports a table already created
-        return tables.some(table => table.name === naming.toTableKey(tableName));
-    }
-
-
-    // adds a table to database.json; an error when one with that name is there
-    private async addTableJson(tableSchema: TableSchema  )
-    {
-
-        // get the database
-        const database: DatabaseJson = await this.getDbJsonSchema();
-
-        // check if the table exist
-        if(this.ifTableExist(tableSchema.name, database)) throw new LakesError(`table ${tableSchema.name} already exists in database.json; choose another name, or delete it first (bun lakes table -d ${tableSchema.name})`);
-
-        // push new table
-        database.tables.push(tableSchema);
-
-        // adjust the count
-        database.tableCount = database.tables.length; 
-        
-        // update database
-        await this.updateDbSchema(database);
-    }
-
-    // removes a table from database.json
-    private async deleteTableJson(tableName : string )
-    {
-
-        // get the database
-        const database: DatabaseJson = await this.getDbJsonSchema();
-
-
-        database.tables = database.tables.filter((element) => {
-            // Return true to keep the element, false to discard it
-            return element.name != naming.toTableKey(tableName)
-            });
-
-        // adjust the count
-        database.tableCount = database.tables.length; 
-
-        // update database
-        await this.updateDbSchema(database);
-    }
-
-
     /**
-     * `lakes table -c <name>`: the model, the interface and the create migration of a new table, and the
-     * table added to database.json. The name must start with a letter, then letters, digits or _.
+     * `lakes table -c <name>`: the model, the interface and the create migration of a new table, then schema.ts.
+     * The name must start with a letter, then letters, digits or _. A table whose model file or create migration
+     * is already there is refused before anything is written: no file is made twice.
      */
     public async createTableFiles(tableName : string): Promise<void>
     {
@@ -230,17 +202,23 @@ export type ColumnType<T, K extends keyof T> = T[K];
 
         // factory of the table name
         let tableSchema: TableSchema = this.tableNamesFactory(tableName);
+        const fileName = naming.toFileName(tableSchema.name);
 
-        // migrations run in the order of their times: two tables made in the same second would run in the
-        // order of their names, so the second one waits for the next second
-        const used = new Set((await this.databaseTables()).map((table) => table.migration));
+        // the files there are, as for seeds: a model or a create migration of this table stops it
+        const existing = await this.tableOf(fileName);
+        if (existing.model) {
+            throw new LakesError(`table ${tableSchema.name} already exists: ${this.tablesPath}/${fileName}.ts; choose another name, or delete it first (bun lakes table -d ${tableSchema.name})`);
+        }
+        if (existing.create) {
+            throw new LakesError(`table ${tableSchema.name} already has a create migration: ${this.migrationsPath}/${existing.schema.migration}_create_${fileName}.ts; delete it first (bun lakes table -d ${tableSchema.name})`);
+        }
+
+        // migrations run in the order of their times: a time another migration file has waits for the next second
+        const used = await this.migrationTimes();
         while (used.has(tableSchema.migration)) {
             await Bun.sleep(200);
             tableSchema = this.tableNamesFactory(tableName);
         }
-
-        // add the table to the JSON Database
-        await this.addTableJson(tableSchema);
 
         // create a table Class file
         await this.tableTemplate.createFile(tableSchema);
@@ -248,136 +226,117 @@ export type ColumnType<T, K extends keyof T> = T[K];
         // create a table Migration file
         await this.migrationTemplate.createFile(tableSchema);
 
+        // the new table in DatabaseSchema
+        await this.generatreSchemaFile();
     }
 
 
     /**
-     * The table of database.json that `seed -c <name> -t <table>` writes into (OrderItem, orderItem and
-     * order_item are the same table); one that `table -c` did not make is a `LakesError`.
+     * The table that `seed -c <name> -t <table>` writes into (OrderItem, orderItem and order_item are the same
+     * table): its model file must be there, else a `LakesError`.
      */
     public async seedTable(tableName: string): Promise<TableSchema>
     {
-        const table: TableSchema | null = await this.getDatabaseTable(tableName);
-        if (!table) {
-            throw new LakesError(`no table named ${tableName} in database.json; create it first (bun lakes table -c ${tableName}), or leave out -t`);
+        const table = await this.getDatabaseTable(tableName);
+        if (!table?.model) {
+            throw new LakesError(`no table named ${tableName}: no model file ${this.tablesPath}/${naming.toFileName(naming.toTableKey(tableName))}.ts; create it first (bun lakes table -c ${tableName}), or leave out -t`);
         }
-        return table;
+        return table.schema;
     }
 
     /**
-     * `lakes table -a <name>`: a new migration that changes the table with alterTable(); the table must have
-     * been made with `table -c`. Its timestamp is kept in database.json so that `table -d` deletes the file too.
+     * `lakes table -a <name>`: a new migration that changes the table with alterTable(); the table's model file must
+     * be there. `table -d` finds it by its file name (`<time>_alter_<name>.ts`) and deletes it too.
      */
     public async alterTableFiles(tableName : string): Promise<string>
     {
-        const table: TableSchema | null = await this.getDatabaseTable(tableName);
+        const table = await this.getDatabaseTable(tableName);
 
-        if (!table) {
-            throw new LakesError(`no table named ${tableName} in database.json; create it first (bun lakes table -c ${tableName})`);
+        if (!table?.model) {
+            throw new LakesError(`no table named ${tableName}: no model file ${this.tablesPath}/${naming.toFileName(naming.toTableKey(tableName))}.ts; create it first (bun lakes table -c ${tableName})`);
         }
 
-        // a migration time no other migration has: in the same second, wait for the next one
-        const used = new Set((await this.databaseTables()).flatMap((t) => [t.migration, ...(t.alterations ?? [])]));
+        // a migration time no other migration file has: in the same second, wait for the next one
+        const used = await this.migrationTimes();
         let timestamp = this.tableNamesFactory(tableName).migration;
         while (used.has(timestamp)) {
             await Bun.sleep(200);
             timestamp = this.tableNamesFactory(tableName).migration;
         }
 
-        // the file first: database.json names only files that were written
-        const fileName = await this.migrationTemplate.createAlterFile(table, timestamp);
-
-        const database: DatabaseJson = await this.getDbJsonSchema();
-        const stored = database.tables.find((t) => t.name === table.name);
-        if (stored) stored.alterations = [...(stored.alterations ?? []), timestamp];
-        await this.updateDbSchema(database);
-
-        return fileName;
+        return await this.migrationTemplate.createAlterFile(table.schema, timestamp);
     }
 
 
     /**
-     * `lakes database --import`: the model and the migration of each table of `schema` that database.json
-     * doesn't have yet, then the tables added to database.json (and schema.ts) at once. A table whose model
-     * file is already there is left out, never overwritten.
+     * `lakes database --import`: the model and the migration of each table of `schema` the project doesn't have
+     * yet (no model file of that name), then schema.ts. A table whose model file is already there is left out,
+     * never overwritten.
      */
     public async importDatabase(schema: DbSchema, options: ImportOptions = {}): Promise<ImportPlan>
     {
-        const database: DatabaseJson = await this.getDbJsonSchema();
-        const used = new Set(database.tables.flatMap((t) => [t.migration, ...(t.alterations ?? [])]));
+        const existing = await this.databaseTables();
+        const used = await this.migrationTimes();
 
         const fileExists = new Set<string>();
         for (const table of schema.tables) {
             const key = ImportTemplate.tableKey(table.name);
-            if (key && await Bun.file(`${lakesTablePath}/${naming.toFileName(key)}.ts`).exists()) fileExists.add(key);
+            if (key && await Bun.file(`${this.tablesPath}/${naming.toFileName(key)}.ts`).exists()) fileExists.add(key);
         }
 
-        const plan = this.importTemplate.plan(schema, database.tables, { ...options, used, fileExists });
+        const plan = this.importTemplate.plan(schema, existing, { ...options, used, fileExists });
 
-        // the files first: database.json names only files that were written
         for (const table of plan.tables) await this.importTemplate.writeFiles(table, schema.enums);
 
-        if (plan.tables.length) {
-            database.tables.push(...plan.tables.map((t) => t.schema));
-            database.tableCount = database.tables.length;
-            await this.updateDbSchema(database);
-        }
+        if (plan.tables.length) await this.generatreSchemaFile();
 
         return plan;
     }
 
 
     /**
-     * `lakes table -d -a <name>`: deletes the alter migrations `table -a` made for the table and forgets them in
-     * database.json; the model and the create migration stay. Like `table -d`, it deletes files only: roll back first.
-     * Returns the file names deleted.
+     * `lakes table -d -a <name>`: deletes the alter migrations `table -a` made for the table (its
+     * `<time>_alter_<name>.ts` files); the model and the create migration stay. Like `table -d`, it deletes files
+     * only: roll back first. Returns the file names deleted.
      */
     public async deleteAlterFiles(tableName : string): Promise<string[]>
     {
-        const table: TableSchema | null = await this.getDatabaseTable(tableName);
+        const table = await this.getDatabaseTable(tableName);
 
         if (!table) {
-            throw new LakesError(`no table named ${tableName} in database.json; the tables created with "table -c" are listed there`);
+            throw new LakesError(`no table named ${tableName}: no model file or migration of it in ${this.tablesPath} or ${this.migrationsPath}`);
         }
 
-        if (!table.alterations?.length) {
-            lakesLogger().info(`table ${table.name} has no alter migrations to delete`);
+        if (!table.schema.alterations?.length) {
+            lakesLogger().info(`table ${table.schema.name} has no alter migrations to delete`);
             return [];
         }
 
-        const deleted = await this.migrationTemplate.deleteAlterFiles(table);
-
-        const database: DatabaseJson = await this.getDbJsonSchema();
-        const stored = database.tables.find((t) => t.name === table.name);
-        if (stored) delete stored.alterations;
-        await this.updateDbSchema(database);
-
-        return deleted;
+        return await this.migrationTemplate.deleteAlterFiles(table.schema);
     }
 
 
     /**
-     * `lakes table -d <name>`: deletes the model and the migrations of the table and removes it from
-     * database.json. Files only: roll the migration back first to drop the table itself.
+     * `lakes table -d <name>`: deletes the model and the migrations of the table (those its files give: also a
+     * model or migrations left without the others), then schema.ts. Files only: roll the migration back first to
+     * drop the table itself.
      */
     public async deleteTableFiles(tableName : string): Promise<string | void>
     {
-        // factory of the table name
-        const tableSchema : TableSchema  | null =   await this.getDatabaseTable(tableName);
+        const table = await this.getDatabaseTable(tableName);
 
-        if (!tableSchema) {
-            throw new LakesError(`no table named ${tableName} in database.json; the tables created with "table -c" are listed there`);
+        if (!table) {
+            throw new LakesError(`no table named ${tableName}: no model file or migration of it in ${this.tablesPath} or ${this.migrationsPath}`);
         }
 
-        // remove the table from database.json
-        await this.deleteTableJson(tableName);
         // delete a table class file
-        await this.tableTemplate.deleteFile(tableSchema);
-        // delete a table Migration file
-        await this.migrationTemplate.deleteFile(tableSchema);
+        if (table.model) await this.tableTemplate.deleteFile(table.schema);
+        // delete its migrations: the alter ones, then the create one
+        if (table.create) await this.migrationTemplate.deleteFile(table.schema);
+        else await this.migrationTemplate.deleteAlterFiles(table.schema);
+
+        await this.generatreSchemaFile();
     }
 
     
 }
-
-

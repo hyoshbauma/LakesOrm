@@ -279,6 +279,8 @@ flowchart LR
 
 `bun run lakes table -c -s User` (`--create --seed`) also writes a seed named after the table, `src/database/lakes/seed/<timestamp>_user.ts`, that imports `UserTable` and inserts into it ([seeds](#seeds)); `table -c -s OrderItem` gives the seed `order-item`. The name comes after `-s`: `table -c User -s` is refused. A seed of that name already there stops the command before any file is written; `table -d` deletes the table files only, so delete the seed with `seed -d user`.
 
+The CLI keeps no list of tables: like the seeds, the tables are read from their files. A table is its model file `tables/<name>.ts` (whose class extends `BaseModel<Interface>`), with its `<timestamp>_create_<name>.ts` migration and its `<timestamp>_alter_<name>.ts` ones; `schema.ts` (`DatabaseSchema`) lists the model files. So `table -c` refuses a name whose model or create migration is already there (nothing is written twice), `table -a` needs the model file, `table -d` deletes whatever files of the table are there, and every new migration takes a time no migration file has.
+
 ```typescript
 // src/database/lakes/tables/user.ts
 import { BaseModel, Injectable, Singleton, type Relation } from "lakesorm";
@@ -452,14 +454,14 @@ export class Seed extends AbstractSeed {
 
 ### Importing an existing database
 
-`bun run lakes database -i` (PostgreSQL only) reads the tables of the database (its `public` schema, on the write database) and, for each table `database.json` doesn't have yet, writes what `table -c` writes, with the columns filled in: the model and its interface in `tables/`, and a `create` migration that builds the table as it is. `-t users,orders` (`--tables`) imports only the tables named.
+`bun run lakes database -i` (PostgreSQL only) reads the tables of the database (its `public` schema, on the write database) and, for each table the project doesn't have yet (no model file of that name in `tables/`), writes what `table -c` writes, with the columns filled in: the model and its interface in `tables/`, and a `create` migration that builds the table as it is. `-t users,orders` (`--tables`) imports only the tables named.
 
 - Names follow the naming strategy, as `table -c` writes them: table `users` becomes `user` / `UserTable`, `order_items` becomes `orderItem` / `OrderItemTable` (file `tables/order-item.ts`, foreign keys `table: 'orderItem'`), columns become camelCase (`user_id` → `userId`). Plurals follow the same rules as `table -c` (`categories` → `category`, `statuses` → `status`, `boxes` → `box`); a table whose name isn't a plural (`person`) keeps it as the key (`tableName = 'person'`); a name that isn't snake_case (`OrderItems`, `order__items`) is left out.
 - The interface has the types pg gives back (`bigint` and `numeric` as `string`, an enum as the union of its labels, nullable columns as `?: T | null`). The model sets `primaryKey` when the key isn't `id`, and `timestamps = false` when the table has no `updated_at`.
 - The migrations are ordered so that a table comes after the tables its foreign keys reference, so `migrate -u` also builds the database from nothing. What `createTable()` can't write goes into the same migration as SQL (`DB.rawQuery()`): enum types (created before the table, dropped after it), check and multi-column unique constraints, indexes other than plain ones, foreign keys to a table whose name isn't the plural of its key (`person`), and in a cycle of foreign keys the key back to the first table (added by the later table's migration). Generated columns also go in as SQL, `STORED` and nullable as they were, so they work before PostgreSQL 18 too.
 - Identity columns (`GENERATED ... AS IDENTITY`) come back as `SERIAL` / `BIGSERIAL`: `DataType` has no identity type. Generated columns are added after the others, so they end up last in a rebuilt table.
 - The migrations are recorded as run in this database's `schema_migrations` (`migrate -i` is done for you): the tables are already there, so `migrate -u` doesn't create them again.
-- Tables already in `database.json`, LakesORM's own `schema_migrations`, a table whose model file is already there (never overwritten), and tables or columns whose names LakesORM can't use are left out, each with the reason; running the import again changes nothing. A column whose name doesn't map back to itself in camelCase (`startedAt` → `started_at`), a type the migration doesn't create (a domain, a type of another schema), or a foreign key to a table no migration creates is reported as a warning.
+- Tables already in the project (their model file is there: never overwritten), LakesORM's own `schema_migrations`, and tables or columns whose names LakesORM can't use are left out, each with the reason; running the import again changes nothing. A column whose name doesn't map back to itself in camelCase (`startedAt` → `started_at`), a type the migration doesn't create (a domain, a type of another schema), or a foreign key to a table no migration creates is reported as a warning.
 - After the import, the tables are like the others: `table -a` changes them, `table -d` (or `table -d -a`) deletes their files.
 
 ### Column types

@@ -45,7 +45,7 @@ export class LakesCtlService
 
     /**
      * `lakes seed -c <name> [-t <table>]`: writes src/database/lakes/seed/<timestamp>_<name>.ts, with run() to
-     * fill in; with `table` (a table of database.json), run() inserts into its model.
+     * fill in; with `table` (a table whose model file is there), run() inserts into its model.
      */
     async createSeedFile(name: string, options: { table?: string } = {}): Promise<string> {
         const table = options.table ? await this.lakesFilesService.seedTable(options.table) : undefined;
@@ -131,7 +131,7 @@ export class LakesCtlService
 
     /**
      * `lakes database --import`: reads the tables of the database (its public schema) and writes, for each
-     * table database.json doesn't have, its model and a migration that creates it as it is; then records
+     * table the project doesn't have (no model file of that name), its model and a migration that creates it as it is; then records
      * those migrations as run, since their tables are already there. `tables` keeps only the ones named.
      */
     async importDatabase(options: ImportOptions = {}){
