@@ -1,5 +1,6 @@
 import type { LakesPool } from '../pools/lakes-pool';
 import type { LakesResult } from '../interfaces/driver';
+import { LakesError } from '../tools/lakes-error';
 
 /**
  * The lock row of `<table>_lock` (made by `MigrationCtl.initialize()`): one run at a time, migrations and seeds
@@ -28,6 +29,22 @@ export class MigrationLock {
     if (acquired) this.lockId = lockId;
 
     return acquired;
+  }
+
+  /**
+   * Keeps the lock held (called between migrations and between seeds): its time is set to now, so a long run
+   * doesn't let it expire. A LakesError when another run took it over after it expired.
+   */
+  async refresh(): Promise<void> {
+    const result = await this.connection.sendQuery(`
+      UPDATE ${this.table}_lock
+      SET locked_at = ${this.connection.dialect.now()}
+      WHERE id = 1 AND locked_by = $1
+    `, [this.lockId]) as LakesResult;
+
+    if ((result.rowCount ?? 0) === 0) {
+      throw new LakesError(`the lock of ${this.table}_lock was taken over by another run (a step took more than 10 minutes): stopped; check bun lakes migrate -s and seed -s`);
+    }
   }
 
   /** Releases the lock, unless another run took it over after it expired. */

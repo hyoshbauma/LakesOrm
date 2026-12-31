@@ -15,6 +15,9 @@ const POSTGRES_ONLY_TYPES = new Set(['INTERVAL', 'MONEY', 'INET', 'CIDR', 'MACAD
  * numbered types become INTEGER, and the types SQLite has nothing for are refused.
  */
 export class SqliteDialect implements Dialect {
+  // VALUES (?1, DEFAULT) is a syntax error in SQLite
+  readonly defaultInValues = false;
+
   readonly driver = 'sqlite';
 
   now(): string {
@@ -122,13 +125,23 @@ export class SqliteDialect implements Dialect {
     return `${column} < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-${Math.trunc(minutes)} minutes')`;
   }
 
-  // the tables of the file (not SQLite's own), each with the tables its foreign keys point at
+  // the tables of the file (not SQLite's own), each with the columns of its foreign keys and what they point at
+  // (a foreign key without a column points at the primary key)
   tableReferences(): string {
-    return `SELECT m.name AS table_name, f."table" AS references_table
+    return `SELECT m.name AS table_name, f."from" AS column_name, f."table" AS references_table,
+  COALESCE(f."to", (SELECT p.name FROM pragma_table_info(f."table") p WHERE p.pk = 1)) AS references_column
 FROM sqlite_master m
 LEFT JOIN pragma_foreign_key_list(m.name) f
 WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite_%'
 ORDER BY m.name`;
+  }
+
+  // the columns of a table: declared type, generated (hidden 2 and 3), part of the primary key
+  tableColumns(): string {
+    return `SELECT name AS column_name, type, CASE WHEN hidden IN (2, 3) THEN 'computed' ELSE '' END AS generated, pk > 0 AS primary_key
+FROM pragma_table_xinfo($1)
+WHERE hidden <> 1
+ORDER BY cid`;
   }
 
   // an INTEGER PRIMARY KEY (the rowid) continues from the largest id: nothing to move

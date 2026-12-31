@@ -106,3 +106,47 @@ export interface SeedExport {
   /** How many rows it holds. */
   rows: number;
 }
+
+/** How `lakes seed -e` writes a column's values: integers exactly, DATE as its day, JSON as JSON text. */
+export type ExportedKind = 'integer' | 'date' | 'json' | 'other';
+
+/** A column a seed of `lakes seed -e` writes. */
+export interface ExportedColumn {
+  /** The SQL column. */
+  name: string;
+  /** How its values are read and written. */
+  kind: ExportedKind;
+}
+
+/**
+ * Values a seed of `lakes seed -e` sets with UPDATEs once its rows are in: a foreign key that points at rows of
+ * its own table, or of a table whose seed runs later (a cycle). The row is found by its primary key.
+ */
+export interface SeedLink {
+  /** The table updated. */
+  table: string;
+  /** Its primary key column. */
+  key: string;
+  /** The foreign key column set. */
+  column: string;
+  /** [primary key, value] of every row whose column isn't null. */
+  pairs: [unknown, unknown][];
+}
+
+/** What one seed of `lakes seed -e` holds. */
+export interface SeedDataPlan {
+  /** The SQL table. */
+  table: string;
+  /** The columns written (not generated ones, nor names that aren't snake_case). */
+  columns: ExportedColumn[];
+  /** Its rows, as stored; the `deferred` columns are inserted as null and set by a link. */
+  rows: Record<string, unknown>[];
+  /** Columns inserted as null, set later by a link (in this seed or a later one). */
+  deferred: string[];
+  /** UPDATEs this seed runs after its insert. */
+  links: SeedLink[];
+  /** The integer primary key whose sequence syncIds() moves, when there is one. */
+  syncKey?: string;
+  /** Columns left out, and why: shown in the file's comment. */
+  leftOut: string[];
+}
