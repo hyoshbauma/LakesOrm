@@ -3227,6 +3227,7 @@ Checking the database settings and connections
 bun run lakes --help
 
 bun run lakes table -c User      # --create: model + interface, and its create migration
+bun run lakes table -c User -s   # --seed: also a seed (user) that imports UserTable
 bun run lakes table -a User      # --alter: a new migration that changes the table with alterTable()
 bun run lakes table -d User      # --delete: removes the model and all its migrations
 bun run lakes table -d -a User   # removes only the alter migrations of the table
@@ -3277,6 +3278,7 @@ bun run lakes database -k        # --check: checks the settings, connects to eve
         ["src/database/lakes/migration/<br/>2026_12_21_100000_create_user.ts", "A migration that creates the table with <font face='Courier'>id SERIAL</font>, <font face='Courier'>created_at</font> and <font face='Courier'>updated_at</font>, and drops it on rollback."],
         ["src/database/lakes/interfaces/schema.ts", "Regenerated: <font face='Courier'>DatabaseSchema</font> (one key per table: <font face='Courier'>user</font>, <font face='Courier'>order</font>...) and <font face='Courier'>ColumnNames&lt;T&gt;</font>. Don't edit it by hand."],
         ["src/database/data/database.json", "The list of tables the CLI created or imported, with the alter migrations of each. Commit it with the rest."],
+        ["With -s: src/database/lakes/seed/<br/>2026_12_21_100000_user.ts", "A seed named <font face='Courier'>user</font> that imports <font face='Courier'>UserTable</font> and inserts into it (section 7). A seed of that name already there stops the command before any file is written."],
     ], [0.42, 0.58], mono=(0,)),
     p("<b>What </b>"+CF("table -a User")+"<b> writes.</b> "+CF("src/database/lakes/migration/2026_12_22_090000_alter_user.ts")+": a migration with its own "
       +CF("name")+" ("+CF("alter_users_20261222090000")+") and a later "+CF("timestamp")+", whose "+CF("up()")+" and "+CF("down()")+" call "
@@ -3911,6 +3913,7 @@ export class OrderTable extends BaseModel<Order>{
     c('''
 bun run lakes seed -c roles                # src/database/lakes/seed/2026_12_31_101500_roles.ts
 bun run lakes seed -c items -t orderItem   # ... whose run() inserts with the OrderItem model
+bun run lakes table -c OrderItem -s        # a new table and its seed at once (order-item)
 bun run lakes seed -r                      # run the seeds not run yet, oldest first
 bun run lakes seed -r roles                # only that one
 bun run lakes seed -r --again              # run them again, those already run too

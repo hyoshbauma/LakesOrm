@@ -91,6 +91,7 @@ Run it from the project root:
 ```bash
 bun run lakes --help
 bun run lakes table -c User          # model, interface and migration of a table (-d deletes the files)
+bun run lakes table -c User -s       # the same, plus a seed (user) that imports UserTable and inserts into it
 bun run lakes table -a User          # a new migration that changes the table with alterTable()
 bun run lakes table -d -a User       # delete only the alter migrations of the table (the model and create migration stay)
 bun run lakes migrate -i             # set up the migration system (once)
@@ -357,6 +358,7 @@ A seed puts rows in the database: the data every environment needs (roles, count
 ```bash
 bun run lakes seed -c roles                # src/database/lakes/seed/<timestamp>_roles.ts
 bun run lakes seed -c items -t orderItem   # ... whose run() inserts with the OrderItem model
+bun run lakes table -c OrderItem -s        # a new table and its seed at once: order-item, inserting with OrderItemTable
 bun run lakes seed -r                      # run the seeds not run yet, oldest first
 bun run lakes seed -r roles                # only that one
 bun run lakes seed -r --again              # run every seed again, those already run too (-r roles --again: that one)

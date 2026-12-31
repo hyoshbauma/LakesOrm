@@ -26,6 +26,7 @@ program
   .command('table')
   .description('Create, alter or delete table files')
   .option('-c, --create <name>', 'Create Table Files (TableClass & Migration)')
+  .option('-s, --seed', 'With -c: also a seed file that imports the new model and inserts into it')
   .option('-a, --alter <name>', 'Create a Migration that changes the table with alterTable()')
   .option('-d, --delete [name]', 'Delete Table Files (TableClass & Migrations); with -a <name>: only its alter migrations')
   .action(async (options, command: Command) => {
@@ -42,8 +43,9 @@ program
       return;
     }
     if (options.delete === true) command.error('error: -d (--delete) needs a table name: table -d User, or table -d -a User for its alter migrations only');
+    if (options.seed && !options.create) command.error('error: -s (--seed) only goes with -c (--create): table -c User -s');
 
-    if(options.create) await lakesCtl.createTableFiles(options.create) ;
+    if(options.create) await lakesCtl.createTableFiles(options.create, { seed: options.seed === true }) ;
 
     if(options.alter) await lakesCtl.alterTableFiles(options.alter);
 
