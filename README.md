@@ -560,7 +560,15 @@ A join by table name (`leftJoin('team', ...)`) uses the `hidden` of that table's
 
 ### build() and execute()
 
-Every builder (`selectQuery()`, `createQuery()`, `insertQuery()`, `updateQuery()`, `deleteQuery()`, `upsertQuery()`, `insertUsingQuery()`, `createTable()`...) has `build()`, which returns the SQL and its params, and `execute()`, which runs it.
+Every builder (`selectQuery()`, `createQuery()`, `insertQuery()`, `updateQuery()`, `deleteQuery()`, `upsertQuery()`, `insertUsingQuery()`, `createTable()`...) has `build()`, which returns the SQL and its params without running anything, and `execute()`, which runs it. `build()` gives exactly what `execute()` sends:
+
+| Builder | `build()` returns |
+|---|---|
+| a SELECT, a write (`createQuery()`, `insertQuery()`, `updateQuery()`, `deleteQuery()`, `upsertQuery()`, `insertUsingQuery()`), a schema builder | `{ sql, params }` |
+| `insertQuery()...insertInChunks()` | `[{ sql, params }, ...]`: every INSERT, each with its own `$1, $2…` (a list of one when the rows fit in one) |
+| `selectWithQuery()` | `[{ sql, params }]`: the parents' SELECT (the relations' queries depend on the parent rows, so `execute()` makes them) |
+| `TransactionBuilder` | prints the statements `commit()` would send (it is not a query builder) |
+
 
 ```typescript
 userTable.createQuery().values({ firstName: 'John', email: 'john@doe.com' }).build();
@@ -570,13 +578,13 @@ await orderTable.updateQuery().set('status', 'paid').where('id', 3).execute();
 await sessionTable.deleteQuery().all().execute();     // an update or delete without where() needs all()
 ```
 
-Many rows go in with `insertInChunks()`: several INSERTs of 500 rows (or the size given; fewer when rows have so many columns that one INSERT would pass 30,000 placeholders, under SQLite's 32,766 and PostgreSQL's 65,535). `execute()` runs them in one transaction, so a failure keeps none of the rows (inside `DB.transaction()` or a seed, they join it), and returns every new row. `buildChunks()` gives the statements; `build()` refuses when there are several.
+Many rows go in with `insertInChunks()`: several INSERTs of 500 rows (or the size given; fewer when rows have so many columns that one INSERT would pass 30,000 placeholders, under SQLite's 32,766 and PostgreSQL's 65,535). `execute()` runs them in one transaction, so a failure keeps none of the rows (inside `DB.transaction()` or a seed, they join it), and returns every new row. `build()` then gives every INSERT, as a list (one item when the rows fit in one); without `insertInChunks()` it gives the one INSERT, `{ sql, params }`.
 
 ```typescript
 await userTable.insertQuery().values(users).insertInChunks().execute();          // 10,000 users: 20 INSERTs of 500
 await DB.table('tags').insertQuery().values(tags).insertInChunks(1000).execute();
 
-userTable.insertQuery().values(users).insertInChunks(2).buildChunks();
+userTable.insertQuery().values(users).insertInChunks(2).build();
 // [{ sql: 'INSERT INTO users (email) VALUES ($1), ($2) RETURNING *', params: [...] }, ...]
 ```
 
@@ -590,6 +598,11 @@ await tx.begin();
 tx.addOperation(async (c) => {
   const q = userTable.createQuery().values({ firstName: 'John', email: 'john@doe.com' }).build();
   await c.query(q.sql, q.params);
+
+  // insertInChunks(): build() gives a list, send each INSERT
+  for (const insert of tagTable.insertQuery().values(tags).insertInChunks().build()) {
+    await c.query(insert.sql, insert.params);
+  }
 });
 await tx.commit();       // BEGIN, the operations, COMMIT (ROLLBACK on failure)
 ```

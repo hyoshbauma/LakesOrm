@@ -116,9 +116,10 @@ export class CreateBuilder<T extends object> extends BuilderCore {
 
 /**
  * INSERT several rows in one statement and return them: `orderTable.insertQuery().values([...]).execute()`.
- * With insertInChunks(), many rows go in several INSERTs, all in one transaction.
+ * With insertInChunks(), many rows go in several INSERTs, all in one transaction, and build() gives
+ * every INSERT (`Chunked` is true then).
  */
-export class InsertBuilder<T extends object> extends BuilderCore {
+export class InsertBuilder<T extends object, Chunked extends boolean = false> extends BuilderCore {
   protected tableName: string;
   private rows: T[] = [];
   // rows per INSERT, set by insertInChunks(); one INSERT of every row when unset
@@ -141,28 +142,29 @@ export class InsertBuilder<T extends object> extends BuilderCore {
    * Many rows: `size` rows per INSERT (500 by default; fewer when rows have so many columns that one INSERT
    * would pass 30,000 placeholders, under the limits of SQLite and PostgreSQL). execute() runs the INSERTs in
    * one transaction (inside DB.transaction() or a seed, in that one), so a failure keeps none of the rows, and
-   * returns every new row. buildChunks() gives the statements.
+   * returns every new row. build() then gives the INSERTs, as a list (one item when the rows fit in one).
    *
    *   await userTable.insertQuery().values(users).insertInChunks().execute();      // 500 rows per INSERT
    *   await DB.table('tags').insertQuery().values(tags).insertInChunks(1000).execute();
+   *   userTable.insertQuery().values(users).insertInChunks(2).build();            // [{ sql, params }, ...]
    */
-  insertInChunks(size: number = INSERT_CHUNK_SIZE): this {
+  insertInChunks(size: number = INSERT_CHUNK_SIZE): InsertBuilder<T, true> {
     chunkRows([], size);
     this.chunkSize = size;
-    return this;
+    return this as unknown as InsertBuilder<T, true>;
   }
 
-  /** The INSERT of every row, in one statement. Throws a LakesError without any row, or when insertInChunks() makes several. */
-  build(): BuiltQuery {
-    const chunks = this.buildChunks();
-    if (chunks.length > 1) {
-      throw new LakesError(`LakesORM: insertInChunks() makes ${chunks.length} INSERTs of these rows: buildChunks() gives them, execute() runs them`);
-    }
-    return chunks[0]!;
+  /**
+   * What execute() sends: the INSERT of every row ({ sql, params }), or with insertInChunks() the list of
+   * INSERTs, one per chunk, each with its own $1, $2... Throws a LakesError without any row.
+   */
+  build(): Chunked extends true ? BuiltQuery[] : BuiltQuery {
+    const statements = this.statements();
+    return (this.chunkSize === undefined ? statements[0]! : statements) as Chunked extends true ? BuiltQuery[] : BuiltQuery;
   }
 
-  /** The INSERTs execute() sends: one of every row, or one per chunk with insertInChunks(). Throws a LakesError without any row. */
-  buildChunks(): BuiltQuery[] {
+  // the INSERTs execute() sends: one of every row, or one per chunk
+  private statements(): BuiltQuery[] {
     if (this.rows.length === 0) {
       throw new LakesError("LakesORM: insertQuery() needs at least one row in values()");
     }
@@ -184,7 +186,7 @@ export class InsertBuilder<T extends object> extends BuilderCore {
 
   /** Runs the INSERT (several, in one transaction, with insertInChunks()): the new rows. */
   async execute(): Promise<T[]> {
-    const queries = this.buildChunks();
+    const queries = this.statements();
 
     if (queries.length === 1) {
       return this.hydrator.hydrate(await this.connection.rows<Record<string, unknown>>(queries[0]!)) as T[];

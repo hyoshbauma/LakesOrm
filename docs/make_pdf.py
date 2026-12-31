@@ -2071,7 +2071,7 @@ def builder_fork():
     bw = W - bx
     top_y, low_y = H - 23 * mm, 4 * mm
     for y, colour_, title_text, lines in [
-        (top_y, "#d97706", "build()", ["returns { sql, params }: nothing is sent", "print it, test it, or send it with", "c.query() inside a TransactionBuilder"]),
+        (top_y, "#d97706", "build()", ["returns { sql, params }: nothing is sent", "a list of them after insertInChunks()", "print it, test it, or send it with c.query()"]),
         (low_y, "#16a34a", "execute()", ["sends it on a pooled connection and returns", "what the model's interface types:", "User | null, Order[], a count ..."]),
     ]:
         _arrow(d, fx + 1, cy + 11 * mm, bx - 1, y + 9 * mm, colour_, 1.2)
@@ -4471,6 +4471,16 @@ invoiceTable.with(orderTable.user());   // compiles; throws when it runs
       "<font face='Courier'>execute()</font> runs it. That covers the write builders below, the schema builders, and every query: on a SELECT, "
       "<font face='Courier'>execute()</font> returns the rows and <font face='Courier'>first()</font> the first one, or null. Values go through encryption like any other write. "
       "A SELECT also has <font face='Courier'>get()</font>, the same as <font face='Courier'>execute()</font>: this document reads rows with <font face='Courier'>get()</font>."),
+    p("<font face='Courier'>build()</font> gives exactly what <font face='Courier'>execute()</font> sends:"),
+    ref_table(["Builder", "build() returns"], [
+        ["a SELECT, a write (<font face='Courier'>createQuery()</font>, <font face='Courier'>insertQuery()</font>, <font face='Courier'>updateQuery()</font>, <font face='Courier'>deleteQuery()</font>, <font face='Courier'>upsertQuery()</font>, <font face='Courier'>insertUsingQuery()</font>), a schema builder",
+         "<font face='Courier'>{ sql, params }</font>"],
+        ["<font face='Courier'>insertQuery()...insertInChunks()</font>",
+         "<font face='Courier'>[{ sql, params }, ...]</font>: every INSERT, each with its own $1, $2... (a list of one when the rows fit in one)"],
+        ["<font face='Courier'>selectWithQuery()</font>",
+         "<font face='Courier'>[{ sql, params }]</font>: the parents' SELECT; the relations' queries depend on the parent rows, so <font face='Courier'>execute()</font> makes them"],
+        ["<font face='Courier'>TransactionBuilder</font>", "prints the statements <font face='Courier'>commit()</font> would send (it is not a query builder)"],
+    ], [0.45, 0.55]),
     p("<font face='Courier'>execute()</font> is typed by the model's interface: <font face='Courier'>userTable.createQuery()...execute()</font> is a "
       "<font face='Courier'>Promise&lt;User | null&gt;</font>, <font face='Courier'>orderTable.updateQuery()...execute()</font> a <font face='Courier'>Promise&lt;Order[]&gt;</font>. It takes no type argument. "
       "A <font face='Courier'>TransactionBuilder</font> is not a builder of queries: it runs its operations with <font face='Courier'>commit()</font>."),
@@ -4529,7 +4539,8 @@ const orders = await orderTable.insertQuery()
     p("<b>Many rows.</b> <font face='Courier'>insertInChunks(size)</font> sends the rows in several INSERTs of "
       "<font face='Courier'>size</font> rows (500 by default; fewer when the rows have so many columns that one INSERT would pass 30,000 placeholders, "
       "under SQLite's 32,766 and PostgreSQL's 65,535). <font face='Courier'>execute()</font> runs them in one transaction and returns every new row; "
-      "<font face='Courier'>buildChunks()</font> gives the statements, and <font face='Courier'>build()</font> refuses when there are several."),
+      "<font face='Courier'>build()</font> then gives every INSERT, as a list (one item when the rows fit in one); "
+      "without <font face='Courier'>insertInChunks()</font> it gives the one INSERT, <font face='Courier'>{ sql, params }</font>."),
     figure(seed_chunks(False), "insertInChunks(): several INSERTs, each with its own $1, $2...; one transaction holds them all."),
     c('''
 const users = Array.from({ length: 10_000 }, (_, i) => ({ email: `user${i}@example.com`, status: 'new' }));
@@ -4538,7 +4549,7 @@ const users = Array.from({ length: 10_000 }, (_, i) => ({ email: `user${i}@examp
 await userTable.insertQuery().values(users).insertInChunks().execute();
 await DB.table('tags').insertQuery().values(tags).insertInChunks(1000).execute();
 
-userTable.insertQuery().values(users.slice(0, 3)).insertInChunks(2).buildChunks();
+userTable.insertQuery().values(users.slice(0, 3)).insertInChunks(2).build();
 // [ { sql: 'INSERT INTO users (email, status) VALUES ($1, $2), ($3, $4) RETURNING *', params: [...] },
 //   { sql: 'INSERT INTO users (email, status) VALUES ($1, $2) RETURNING *',            params: [...] } ]
 
@@ -4708,6 +4719,11 @@ try {
     .build();
   await c.query(q.sql, q.params);
   await c.query('INSERT INTO audit (event) VALUES ($1)', ['signup']);
+
+  // insertInChunks(): build() gives a list, send each INSERT
+  for (const insert of tagTable.insertQuery().values(tags).insertInChunks().build()) {
+    await c.query(insert.sql, insert.params);
+  }
 
   // refused: these would run outside the transaction, so they throw and commit() rolls back
   await userTable.create({ firstName: 'Jane', lastName: 'Doe', email: 'jane@doe.com' });

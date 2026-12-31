@@ -28,7 +28,7 @@ function builder() {
 
 test("insertInChunks(2) cuts 5 rows into 3 INSERTs, each with its own $1, $2...", () => {
   const { b } = builder();
-  const chunks = b.values(tags(5)).insertInChunks(2).buildChunks();
+  const chunks = b.values(tags(5)).insertInChunks(2).build();
 
   expect(chunks.map((q) => sql(q.sql))).toEqual([
     "INSERT INTO tags (name) VALUES ($1), ($2) RETURNING *",
@@ -39,8 +39,8 @@ test("insertInChunks(2) cuts 5 rows into 3 INSERTs, each with its own $1, $2..."
 });
 
 test("500 rows per INSERT by default; without insertInChunks() every row is in one", () => {
-  expect(builder().b.values(tags(1200)).insertInChunks().buildChunks().map((q) => q.params.length)).toEqual([500, 500, 200]);
-  expect(builder().b.values(tags(1200)).buildChunks().map((q) => q.params.length)).toEqual([1200]);
+  expect(builder().b.values(tags(1200)).insertInChunks().build().map((q) => q.params.length)).toEqual([500, 500, 200]);
+  expect(builder().b.values(tags(1200)).build().params.length).toBe(1200);
 });
 
 test("wide rows get fewer rows per INSERT: at most 30,000 placeholders", () => {
@@ -53,10 +53,27 @@ test("wide rows get fewer rows per INSERT: at most 30,000 placeholders", () => {
   expect(chunkRows(mixed, 2).map((chunk) => chunk.length)).toEqual([2, 1]);
 });
 
-test("build() gives the one INSERT, and refuses when insertInChunks() makes several", () => {
-  expect(sql(builder().b.values(tags(2)).insertInChunks(5).build().sql)).toBe("INSERT INTO tags (name) VALUES ($1), ($2) RETURNING *");
-  expect(() => builder().b.values(tags(3)).insertInChunks(2).build())
-    .toThrow("insertInChunks() makes 2 INSERTs of these rows: buildChunks() gives them, execute() runs them");
+test("build() gives { sql, params } without insertInChunks(), and the list of INSERTs with it, even a list of one", () => {
+  const one = builder().b.values(tags(2)).build();
+  expect(sql(one.sql)).toBe("INSERT INTO tags (name) VALUES ($1), ($2) RETURNING *");
+  expect(one.params).toEqual(["tag-0", "tag-1"]);
+
+  const fits = builder().b.values(tags(2)).insertInChunks(5).build();
+  expect(fits.map((q) => sql(q.sql))).toEqual(["INSERT INTO tags (name) VALUES ($1), ($2) RETURNING *"]);
+  expect(builder().b.values(tags(3)).insertInChunks(2).build()).toHaveLength(2);
+});
+
+test("build() is what execute() sends, chunks or not", async () => {
+  const chunked = builder();
+  const built = chunked.b.values(tags(3)).insertInChunks(2).build();
+  await chunked.b.execute();
+  const sent = chunked.seen.filter((q) => q.text.startsWith("INSERT"));
+  expect(sent.map((q) => ({ sql: q.text, params: q.params }))).toEqual(built);
+
+  const plain = builder();
+  const query = plain.b.values(tags(2)).build();
+  await plain.b.execute();
+  expect(plain.seen.map((q) => ({ sql: q.text, params: q.params }))).toEqual([query]);
 });
 
 test("a size that isn't a whole number of 1 or more is refused at once", () => {
@@ -66,7 +83,7 @@ test("a size that isn't a whole number of 1 or more is refused at once", () => {
 });
 
 test("no row is refused, as without chunks", () => {
-  expect(() => builder().b.values([]).insertInChunks().buildChunks()).toThrow("insertQuery() needs at least one row in values()");
+  expect(() => builder().b.values([]).insertInChunks().build()).toThrow("insertQuery() needs at least one row in values()");
 });
 
 test("rows that fit in one INSERT run as one statement, without a transaction", async () => {
