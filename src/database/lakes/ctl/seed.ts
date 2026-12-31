@@ -123,6 +123,8 @@ export class SeedCtl {
       const executed = new Map((await this.getExecutedSeeds()).map((record) => [record.name, record]));
 
       for (const seed of seeds) {
+        // a long run keeps its lock: each seed renews it
+        await this.lock.refresh();
         const record = executed.get(seed.name);
         const checksum = this.checksum(seed);
 

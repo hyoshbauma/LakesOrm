@@ -157,6 +157,8 @@ export class MigrationCtl {
 
       for (const migration of toRun) {
         const startTime = Date.now();
+        // a long run keeps its lock: each migration renews it
+        await this.lock.refresh();
 
         try {
           await client.query('BEGIN');
@@ -241,6 +243,7 @@ export class MigrationCtl {
         .slice(0, options.steps || 1);
 
       for (const record of toRollback) {
+        await this.lock.refresh();
         const migration = migrations.find((m) => m.name === record.name);
 
         // skipping it would leave its row as the latest one: every later down() would stop on it again

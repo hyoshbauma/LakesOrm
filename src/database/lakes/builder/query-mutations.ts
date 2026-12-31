@@ -35,6 +35,19 @@ function rowValues(rows: Record<string, unknown>[]): { columns: string[]; values
 }
 
 
+// rows that follow one another and set the same columns, in their order: what one INSERT takes where VALUES has no DEFAULT
+function sameColumnRuns(rows: Record<string, unknown>[]): Record<string, unknown>[][] {
+  const runs: Record<string, unknown>[][] = [];
+  let key = '';
+  for (const row of rows) {
+    const columns = Object.keys(row).sort().join(',');
+    if (runs.length === 0 || columns !== key) runs.push([]);
+    runs[runs.length - 1]!.push(row);
+    key = columns;
+  }
+  return runs;
+}
+
 /** The most placeholders one INSERT of insertInChunks() gets: under SQLite's 32766 and PostgreSQL's 65535. */
 export const MAX_INSERT_PARAMS = 30000;
 
@@ -160,6 +173,10 @@ export class InsertBuilder<T extends object, Chunked extends boolean = false> ex
    */
   build(): Chunked extends true ? BuiltQuery[] : BuiltQuery {
     const statements = this.statements();
+    if (this.chunkSize === undefined && statements.length > 1) {
+      throw new LakesError(`LakesORM: SQLite has no DEFAULT in VALUES, and these rows set different columns, so they take ${statements.length} INSERTs: `
+        + 'give every row the same columns, or use insertInChunks(), whose build() gives the list (execute() runs them either way)');
+    }
     return (this.chunkSize === undefined ? statements[0]! : statements) as Chunked extends true ? BuiltQuery[] : BuiltQuery;
   }
 
@@ -173,7 +190,9 @@ export class InsertBuilder<T extends object, Chunked extends boolean = false> ex
     this.rows = this.hydrator.withIds(this.rows);
 
     const rows = this.rows.map(row => this.hydrator.convertKeysToSnakeCase(definedOnly(row)) as Record<string, unknown>);
-    const chunks = this.chunkSize === undefined ? [rows] : chunkRows(rows, this.chunkSize);
+    const cut = this.chunkSize === undefined ? [rows] : chunkRows(rows, this.chunkSize);
+    // SQLite has no DEFAULT in VALUES: rows that set different columns go in INSERTs of their own, in order
+    const chunks = this.dialect.defaultInValues ? cut : cut.flatMap(sameColumnRuns);
 
     return chunks.map(chunk => {
       const { columns, values, params } = rowValues(chunk);
@@ -253,6 +272,9 @@ export class UpsertQueryBuilder<T extends object> extends BuilderCore {
     this.rows = this.hydrator.withIds(this.rows);
 
     const rows = this.rows.map(row => this.hydrator.convertKeysToSnakeCase(definedOnly(row)) as Record<string, unknown>);
+    if (!this.dialect.defaultInValues && sameColumnRuns(rows).length > 1) {
+      throw new LakesError("LakesORM: SQLite has no DEFAULT in VALUES: give every row of upsertQuery() the same columns (null where there is no value)");
+    }
     const { columns, values, params } = rowValues(rows);
 
     // the existing row keeps its id; updated_at is set to NOW() once, when the model keeps it

@@ -154,3 +154,41 @@ test("inside DB.transaction() the chunks join it: its rollback removes them", as
   });
   expect(await count()).toBe(300);
 });
+
+// ---- rows that set different columns ----
+
+test("PostgreSQL: a row that leaves a column out gets DEFAULT in the same INSERT", () => {
+  const query = builder().b.values([{ name: "a" }, { name: "b", color: "red" }]).build();
+  expect(sql(query.sql)).toBe("INSERT INTO tags (name, color) VALUES ($1, DEFAULT), ($2, $3) RETURNING *");
+});
+
+test("SQLite (no DEFAULT in VALUES): rows that set different columns go in INSERTs of their own, in order, and keep the defaults", async () => {
+  await DB.rawQuery(`CREATE TABLE labels (id INTEGER PRIMARY KEY, name TEXT NOT NULL, color TEXT NOT NULL DEFAULT 'grey')`);
+  const rows = [{ name: "a" }, { name: "b", color: "red" }, { name: "c", color: "blue" }, { name: "d" }];
+
+  const inserted = await DB.table("labels").insertQuery().values(rows).execute();
+
+  expect(inserted.map((row) => [row.name, row.color])).toEqual([["a", "grey"], ["b", "red"], ["c", "blue"], ["d", "grey"]]);
+  // with insertInChunks(), build() gives the INSERTs: one per run of rows with the same columns
+  const built = DB.table("labels").insertQuery().values(rows).insertInChunks().build();
+  expect(built.map((q) => sql(q.sql))).toEqual([
+    "INSERT INTO labels (name) VALUES ($1) RETURNING *",
+    "INSERT INTO labels (name, color) VALUES ($1, $2), ($3, $4) RETURNING *",
+    "INSERT INTO labels (name) VALUES ($1) RETURNING *",
+  ]);
+  // build() without it gives one statement: it says what to do
+  expect(() => DB.table("labels").insertQuery().values(rows).build()).toThrow("SQLite has no DEFAULT in VALUES, and these rows set different columns, so they take 3 INSERTs");
+  expect(sql(DB.table("labels").insertQuery().values([{ name: "x" }, { name: "y" }]).build().sql)).toBe("INSERT INTO labels (name) VALUES ($1), ($2) RETURNING *");
+});
+
+test("SQLite: the INSERTs of rows with different columns share a transaction: a failure keeps none", async () => {
+  await DB.rawQuery(`CREATE TABLE labels (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, color TEXT NOT NULL DEFAULT 'grey')`);
+
+  await expect(DB.table("labels").insertQuery().values([{ name: "a" }, { name: "b", color: "red" }, { name: "a" }]).execute()).rejects.toThrow();
+  expect(await DB.rawQuery("SELECT COUNT(*) AS n FROM labels")).toEqual([{ n: 0 }]);
+});
+
+test("SQLite: an upsert whose rows set different columns is refused with what to do", async () => {
+  expect(() => DB.table<Tag>("tags").upsertQuery().values([{ name: "a" }, { name: "b", color: "red" }]).conflictOn("name").build())
+    .toThrow("SQLite has no DEFAULT in VALUES: give every row of upsertQuery() the same columns (null where there is no value)");
+});

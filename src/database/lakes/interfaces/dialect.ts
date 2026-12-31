@@ -10,6 +10,12 @@ export interface Dialect {
   /** The driver it is for (DB_DRIVER). */
   readonly driver: string;
 
+  /**
+   * Whether VALUES takes the keyword DEFAULT for a column a row leaves out (PostgreSQL); SQLite does not, so rows
+   * that set different columns go in INSERTs of their own.
+   */
+  readonly defaultInValues: boolean;
+
   /** The current date and time, in SQL: NOW(). */
   now(): string;
 
@@ -50,10 +56,17 @@ export interface Dialect {
   olderThan(column: string, minutes: number): string;
 
   /**
-   * A query of the database's tables (`lakes seed -e`): one row per table and table it references by a foreign
-   * key, columns `table_name` and `references_table` (null for a table that references none).
+   * A query of the database's tables (`lakes seed -e`): one row per table and column of a foreign key, columns
+   * `table_name`, `column_name`, `references_table` and `references_column` (nulls for a table without one).
    */
   tableReferences(): string;
+
+  /**
+   * A query of the columns of the table $1, in order (`lakes seed -e`): `column_name`, `type` (as declared),
+   * `generated` ('identity' for GENERATED ALWAYS AS IDENTITY, 'computed' for a GENERATED column, else '') and
+   * `primary_key` (true or 1 for a column of the primary key).
+   */
+  tableColumns(): string;
 
   /**
    * The statement that moves the id sequence of `table`.`column` past its largest value, after rows were

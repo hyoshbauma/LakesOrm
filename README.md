@@ -394,7 +394,7 @@ export class Seed extends AbstractSeed {
 - **Migrations first.** `seed -r` refuses to run while a migration is pending: `bun run lakes migrate -u` first.
 - **Production.** Where `LAKES_ENV=production`, only the seeds with `production = true` run; the others are skipped (`SKIP sample (not for production)`) and not recorded, so they run in another environment.
 - **Many rows.** `await this.insertInChunks(new UserTable(), rows)` inserts them 500 at a time (fewer when rows have many columns), under the limit of placeholders of one query (65,535 in PostgreSQL, 32,766 in SQLite); every chunk is in the seed's transaction. It cuts the rows as the insert builder's `insertInChunks()` does (`userTable.insertQuery().values(rows).insertInChunks().execute()` works in a seed too; see [build() and execute()](#build-and-execute)).
-- **One run at a time.** Seeds take the migrations' lock: a seed run and a migration run never overlap.
+- **One run at a time.** Seeds take the migrations' lock: a seed run and a migration run never overlap. Each seed (and each migration) renews it, so a long run keeps it; a lock left by a crashed run expires after 10 minutes.
 - A new seed's `run()` inserts nothing until it is filled in: run untouched, it fails (`insertQuery() needs at least one row`) and is rolled back.
 
 #### Seeds of existing tables
@@ -423,23 +423,25 @@ export class Seed extends AbstractSeed {
   public production = false;
 
   public async run(): Promise<void> {
+    const rows: Record<string, unknown>[] = [
+      { id: 1, email: "ann@example.com", secret: "v1:...", born: "1990-05-17", created_at: new Date("2026-12-30T08:15:00.000Z") },
+      { id: 2, email: "bob@example.com", secret: null, born: null, created_at: new Date("2026-12-31T09:00:00.000Z") },
+    ];
     await this.insertInChunks(DB.table('users'), rows);
     // the next id the app inserts comes after these (PostgreSQL's sequence; nothing to do on SQLite)
     await this.syncIds('users');
   }
 }
-
-const rows: Record<string, unknown>[] = [
-  { id: 1, email: "ann@example.com", secret: "v1:...", active: true, created_at: new Date("2026-12-30T08:15:00.000Z") },
-  { id: 2, email: "bob@example.com", secret: null, active: false, created_at: new Date("2026-12-31T09:00:00.000Z") },
-];
 ```
 
-- **Order.** The files' times put a table after the tables its foreign keys point at, so `seed -r` inserts the parents first.
+- **Order.** The files' times put a table after the tables its foreign keys point at, so `seed -r` inserts the parents first. A foreign key to its own table (`categories.parent_id`), or one of a cycle between tables, is inserted as null and set with an UPDATE once the rows it points at are in (in the same seed, or in the later seed of the cycle); this needs a primary key of one column, else a warning says a row may come before the row it points at.
 - **As stored.** An encrypted column stays encrypted (no plain text in the file; running the seed needs the same `APP_KEY`), a hashed password stays the hash, hidden columns are included. `DB.table()` inserts the rows without a model, so nothing is encrypted twice and `created_at`/`updated_at` keep their values.
-- **Ids kept.** Rows keep their ids, so foreign keys between the seeds still match. With a numeric id the seed calls `this.syncIds(table)`, which moves PostgreSQL's id sequence past the largest id (SQLite needs nothing); you can call it in your own seeds too.
-- **Values.** Dates as `new Date("...")`, JSON columns as JSON, bytes as `Buffer.from(base64)`.
-- **No file is written** when a seed of the same name is already there (`seed -d users-data` first), or when a table named doesn't exist. A table without rows gets no seed.
+- **Ids kept.** Rows keep their ids, so foreign keys between the seeds still match. With an integer primary key the seed calls `this.syncIds(table)` (`syncIds(table, column)` for another key name), which moves PostgreSQL's id sequence past the largest id (SQLite needs nothing); you can call it in your own seeds too.
+- **Columns left out**, named in the file's comment: generated columns (the database computes them), PostgreSQL's `GENERATED ALWAYS AS IDENTITY` columns (they take no value: the rows get new ones, with a warning, since rows pointing at them won't match), and names that aren't snake_case (with a warning).
+- **`--limit`** keeps the first rows of each table (by primary key), plus the rows they point at in the other tables exported, so every foreign key of the seeds finds its row.
+- **Values.** A `DATE` as its day (`"1990-05-17"`, the same in any time zone), other dates as `new Date("...")`, JSON columns as JSON text (`JSON.stringify([...])`: PostgreSQL's driver would send a JavaScript array as a PostgreSQL array), integers exactly (past 2^53 as `bigint`, `1234567890123456789n`), bytes as `Buffer.from(base64)`.
+- **The rows are inside `run()`**, so editing them in the file is a change `seed -s` and `seed -r` report, like any edit of a seed.
+- **No file is written** when a seed of the same name is already there (`seed -d users-data` first), when two tables would get the same seed name (`order_items`, `order__items`), or when a table named doesn't exist. A table without rows gets no seed.
 - **Sample data, not a backup.** The rows are in the file: keep large tables to a `--limit`, and use the database's own dump for backups. The seeds are `production = false`; set `true` for data production needs.
 
 ### Importing an existing database
@@ -627,6 +629,8 @@ await sessionTable.deleteQuery().all().execute();     // an update or delete wit
 ```
 
 Many rows go in with `insertInChunks()`: several INSERTs of 500 rows (or the size given; fewer when rows have so many columns that one INSERT would pass 30,000 placeholders, under SQLite's 32,766 and PostgreSQL's 65,535). `execute()` runs them in one transaction, so a failure keeps none of the rows (inside `DB.transaction()` or a seed, they join it), and returns every new row. `build()` then gives every INSERT, as a list (one item when the rows fit in one); without `insertInChunks()` it gives the one INSERT, `{ sql, params }`.
+
+Rows don't need the same columns: on PostgreSQL a row that leaves a column out gets `DEFAULT` in the same INSERT. SQLite has no `DEFAULT` in `VALUES`, so there rows that set different columns go in INSERTs of their own, in their order and in one transaction, and keep their defaults: `execute()` does it for you, `insertInChunks().build()` lists those INSERTs, and `build()` alone says so when one statement isn't enough. An `upsertQuery()` on SQLite needs the same columns in every row.
 
 ```typescript
 await userTable.insertQuery().values(users).insertInChunks().execute();          // 10,000 users: 20 INSERTs of 500

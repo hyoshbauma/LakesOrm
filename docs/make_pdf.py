@@ -3940,7 +3940,7 @@ public async run(): Promise<void> {
         "<b>Migrations first.</b> While a migration is pending, <font face='Courier'>seed -r</font> runs no seed: <font face='Courier'>migrate -u</font> first.",
         "<b>Production.</b> Where <font face='Courier'>LAKES_ENV=production</font>, only the seeds with <font face='Courier'>production = true</font> run; "
         "the others are skipped and not recorded, so they run in another environment.",
-        "<b>One run at a time.</b> Seeds take the migrations' lock row, so a seed run and a migration run never overlap.",
+        "<b>One run at a time.</b> Seeds take the migrations' lock row, so a seed run and a migration run never overlap. Each seed and each migration renews it, so a long run keeps it; a lock left by a crashed run expires after 10 minutes.",
         "A new seed inserts nothing until it is filled in: run as <font face='Courier'>seed -c</font> wrote it, it fails "
         "(<font face='Courier'>insertQuery() needs at least one row</font>) and is rolled back.",
     ]),
@@ -4028,21 +4028,24 @@ export class Seed extends AbstractSeed {
   public production = false;
 
   public async run(): Promise<void> {
+    const rows: Record<string, unknown>[] = [
+      { id: 1, email: "ann@example.com", secret: "v1:...", born: "1990-05-17" },
+      { id: 2, email: "bob@example.com", secret: null, born: null },
+    ];
     await this.insertInChunks(DB.table('users'), rows);
     // the next id the app inserts comes after these (PostgreSQL's sequence; nothing to do on SQLite)
     await this.syncIds('users');
   }
 }
-
-const rows: Record<string, unknown>[] = [
-  { id: 1, email: "ann@example.com", secret: "v1:...", created_at: new Date("2026-12-30T08:15:00Z") },
-  { id: 2, email: "bob@example.com", secret: null, created_at: new Date("2026-12-31T09:00:00Z") },
-];
 '''),
     bullets([
         "<b>As stored.</b> The rows are copied as the database holds them: an encrypted column stays encrypted (no plain text in the file; running the seed needs the same APP_KEY), a hashed password stays the hash, hidden columns are included. <font face='Courier'>DB.table()</font> inserts them without a model, so nothing is encrypted twice and <font face='Courier'>created_at</font>/<font face='Courier'>updated_at</font> keep their values.",
-        "<b>Ids kept.</b> Rows keep their ids, so the foreign keys between the seeds still match. With a numeric id the seed calls <font face='Courier'>this.syncIds(table)</font>, which moves PostgreSQL's id sequence past the largest id (on SQLite the next id already follows).",
-        "<b>Values.</b> Dates are written as <font face='Courier'>new Date(\"...\")</font>, JSON columns as JSON, bytes as <font face='Courier'>Buffer.from(base64)</font>.",
+        "<b>Ids kept.</b> Rows keep their ids, so the foreign keys between the seeds still match. With an integer primary key the seed calls <font face='Courier'>this.syncIds(table)</font>, which moves PostgreSQL's id sequence past the largest id (on SQLite the next id already follows).",
+        "<b>Links set after.</b> A foreign key to its own table (<font face='Courier'>categories.parent_id</font>), or one of a cycle between tables, is inserted as null and set with an UPDATE once the rows it points at are in (in the same seed, or the later seed of the cycle). It needs a primary key of one column; else a warning.",
+        "<b>Columns left out</b>, named in the file's comment: generated columns, PostgreSQL's <font face='Courier'>GENERATED ALWAYS AS IDENTITY</font> columns (the rows get new values, with a warning), names that aren't snake_case (with a warning).",
+        "<b>--limit</b> keeps the first rows of each table by primary key, plus the rows they point at in the other tables exported, so every foreign key finds its row.",
+        "<b>Values.</b> A DATE as its day (<font face='Courier'>\"1990-05-17\"</font>, the same in any time zone), other dates as <font face='Courier'>new Date(\"...\")</font>, JSON columns as JSON text (<font face='Courier'>JSON.stringify([...])</font>), integers exactly (past 2^53 as <font face='Courier'>1234567890123456789n</font>), bytes as <font face='Courier'>Buffer.from(base64)</font>.",
+        "<b>Rows inside run().</b> Editing them is a change <font face='Courier'>seed -s</font> and <font face='Courier'>seed -r</font> report. Two tables that would get the same seed name stop the export before any file is written.",
         "<b>Sample data, not a backup.</b> The rows are in the file: keep large tables to a <font face='Courier'>--limit</font>, and use the database's own dump for backups. The seeds are <font face='Courier'>production = false</font>: set it to <font face='Courier'>true</font> for data production needs.",
     ]),
 
@@ -4626,6 +4629,11 @@ const orders = await orderTable.insertQuery()
       "under SQLite's 32,766 and PostgreSQL's 65,535). <font face='Courier'>execute()</font> runs them in one transaction and returns every new row; "
       "<font face='Courier'>build()</font> then gives every INSERT, as a list (one item when the rows fit in one); "
       "without <font face='Courier'>insertInChunks()</font> it gives the one INSERT, <font face='Courier'>{ sql, params }</font>."),
+    p("<b>Rows with different columns.</b> On PostgreSQL a row that leaves a column out gets <font face='Courier'>DEFAULT</font> in the same INSERT. "
+      "SQLite has no <font face='Courier'>DEFAULT</font> in <font face='Courier'>VALUES</font>, so there rows that set different columns go in INSERTs of their own, "
+      "in their order and in one transaction, and keep their defaults: <font face='Courier'>execute()</font> does it, "
+      "<font face='Courier'>insertInChunks().build()</font> lists those INSERTs, and <font face='Courier'>build()</font> alone says so when one statement isn't enough. "
+      "An <font face='Courier'>upsertQuery()</font> on SQLite needs the same columns in every row."),
     figure(seed_chunks(False), "insertInChunks(): several INSERTs, each with its own $1, $2...; one transaction holds them all."),
     c('''
 const users = Array.from({ length: 10_000 }, (_, i) => ({ email: `user${i}@example.com`, status: 'new' }));
