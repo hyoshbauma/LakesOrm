@@ -3145,6 +3145,8 @@ export default defineDatabaseConfig({
         ["update() returns", "RETURNING users.*", "RETURNING *"],
         ["alterTable()", "one ALTER TABLE", "one ALTER TABLE per column"],
         ["dropTable()", "DROP TABLE ... CASCADE", "DROP TABLE ..."],
+        ["insert() of rows with different columns", "one INSERT, DEFAULT for a column left out", "one INSERT per run of rows with the same columns, in one transaction"],
+        ["upsertQuery() of rows with different columns", "DEFAULT for a column left out", "refused: give every row the same columns"],
         ["whereJsonEquals()", "->> $1::text", "CAST(... ->> ?1 AS TEXT)"],
         ["Other column types", "as written", "kept: SQLite takes PostgreSQL's names"],
     ], [0.3, 0.3, 0.4], mono=(0, 1, 2)),
