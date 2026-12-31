@@ -3227,7 +3227,7 @@ Checking the database settings and connections
 bun run lakes --help
 
 bun run lakes table -c User      # --create: model + interface, and its create migration
-bun run lakes table -c User -s   # --seed: also a seed (user) that imports UserTable
+bun run lakes table -c -s User   # --seed: also a seed (user) that imports UserTable
 bun run lakes table -a User      # --alter: a new migration that changes the table with alterTable()
 bun run lakes table -d User      # --delete: removes the model and all its migrations
 bun run lakes table -d -a User   # removes only the alter migrations of the table
@@ -3913,7 +3913,7 @@ export class OrderTable extends BaseModel<Order>{
     c('''
 bun run lakes seed -c roles                # src/database/lakes/seed/2026_12_31_101500_roles.ts
 bun run lakes seed -c items -t orderItem   # ... whose run() inserts with the OrderItem model
-bun run lakes table -c OrderItem -s        # a new table and its seed at once (order-item)
+bun run lakes table -c -s OrderItem        # a new table and its seed at once (order-item)
 bun run lakes seed -r                      # run the seeds not run yet, oldest first
 bun run lakes seed -r roles                # only that one
 bun run lakes seed -r --again              # run them again, those already run too

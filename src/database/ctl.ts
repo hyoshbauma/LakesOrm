@@ -25,8 +25,8 @@ program
   // table -c / -a / -d: the model, interface and migrations of a table
   .command('table')
   .description('Create, alter or delete table files')
-  .option('-c, --create <name>', 'Create Table Files (TableClass & Migration)')
-  .option('-s, --seed', 'With -c: also a seed file that imports the new model and inserts into it')
+  .option('-c, --create [name]', 'Create Table Files (TableClass & Migration)')
+  .option('-s, --seed [name]', 'With -c: also a seed file that imports the new model and inserts into it (table -c -s User)')
   .option('-a, --alter <name>', 'Create a Migration that changes the table with alterTable()')
   .option('-d, --delete [name]', 'Delete Table Files (TableClass & Migrations); with -a <name>: only its alter migrations')
   .action(async (options, command: Command) => {
@@ -43,9 +43,15 @@ program
       return;
     }
     if (options.delete === true) command.error('error: -d (--delete) needs a table name: table -d User, or table -d -a User for its alter migrations only');
-    if (options.seed && !options.create) command.error('error: -s (--seed) only goes with -c (--create): table -c User -s');
+    if (options.seed && !options.create) command.error('error: -s (--seed) only goes with -c (--create): table -c -s User');
 
-    if(options.create) await lakesCtl.createTableFiles(options.create, { seed: options.seed === true }) ;
+    // the name comes after -c or after -s: table -c User, table -c -s User, table -c User -s
+    if (options.create) {
+      const names = [options.create, options.seed].filter((value): value is string => typeof value === 'string');
+      if (names.length === 0) command.error('error: -c (--create) needs a table name: table -c User, or table -c -s User for its seed too');
+      if (names.length === 2 && names[0] !== names[1]) command.error(`error: -c ${names[0]} -s ${names[1]} names two tables: table -c -s ${names[0]}`);
+      await lakesCtl.createTableFiles(names[0]!, { seed: options.seed !== undefined });
+    }
 
     if(options.alter) await lakesCtl.alterTableFiles(options.alter);
 
