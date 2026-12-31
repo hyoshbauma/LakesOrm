@@ -62,9 +62,9 @@ test("seed -c writes <timestamp>_<name>.ts with the seed's name and timestamp", 
   const source = readFileSync(path.join(dir, file), "utf8");
   expect(source).toContain('import { AbstractSeed } from "lakesorm";');
   expect(source).toContain("export class Seed extends AbstractSeed {");
-  expect(source).toContain("protected name = 'demo-users';");
-  expect(source).toContain("protected timestamp = 20261231101500;");
-  expect(source).toContain("public production = false;");
+  expect(source).toContain("protected override name = 'demo-users';");
+  expect(source).toContain("protected override timestamp = 20261231101500;");
+  expect(source).toContain("public override production = false;");
   expect(source).toContain("this.insertInChunks(model, rows)");
   expect(source).toContain("await DB.table('demo_users')");
   expect(lines).toEqual([` - seed demo-users created: ${dir}/2026_12_31_101500_demo-users.ts`]);

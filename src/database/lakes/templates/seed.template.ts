@@ -266,12 +266,12 @@ ${imports}
 
 export class Seed extends AbstractSeed {
 
-  protected name = '${seedName}';
+  protected override name = '${seedName}';
 
-  protected timestamp = ${timestamp};
+  protected override timestamp = ${timestamp};
 
   // true: it also runs where LAKES_ENV=production (data every environment needs); false: sample data, skipped there
-  public production = false;
+  public override production = false;
 
   // Write the seed's rows here. \`bun run lakes seed -r\` runs it once, in a transaction of its own:
   // if it throws, its rows are rolled back. Many rows: await this.insertInChunks(model, rows).

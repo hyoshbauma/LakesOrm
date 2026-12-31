@@ -11,7 +11,7 @@ import { LakesPool } from '../pools/lakes-pool';
  * `production` is true run (data every environment needs: roles, countries...); the others are skipped.
  *
  *   export class Seed extends AbstractSeed {
- *     protected name = 'roles';
+ *     protected override name = 'roles';
  *     public async run(): Promise<void> {
  *       await new RoleTable().insert([{ name: 'admin' }, { name: 'member' }]);
  *     }
