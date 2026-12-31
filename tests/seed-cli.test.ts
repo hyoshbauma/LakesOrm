@@ -152,7 +152,7 @@ test("seed -r prints a summary: run, skipped, and nothing to run", async () => {
 
   lines.length = 0;
   await service({ run: async () => [{ name: "sample", status: "skipped", reason: "not for production", duration: 0 }] }).seedRun();
-  expect(lines).toEqual(["\nSeed summary:", "NODE_ENV is production: only the seeds with production = true run", "  SKIP sample (not for production)"]);
+  expect(lines).toEqual(["\nSeed summary:", "LAKES_ENV is production: only the seeds with production = true run", "  SKIP sample (not for production)"]);
 
   lines.length = 0;
   await service({ run: async () => [] }).seedRun();

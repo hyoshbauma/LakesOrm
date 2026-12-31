@@ -1599,7 +1599,7 @@ def seed_run():
         ("Already run", "SKIP", "#64748b", "#f1f5f9",
          ["recorded in schema_seeds:", "skipped, unless --again", "changed since: a warning"]),
         ("Not for production", "SKIP", "#d97706", "#fff7ed",
-         ["NODE_ENV=production and", "production = false:", "skipped, not recorded"]),
+         ["LAKES_ENV=production and", "production = false:", "skipped, not recorded"]),
         ("Runs", "OK", "#16a34a", "#f0fdf4",
          ["BEGIN · run() · its row", "in schema_seeds · COMMIT", "models and DB.table() join it"]),
         ("Throws", "FAIL", red, "#fef2f2",
@@ -2723,7 +2723,7 @@ DB_READ_DATABASE=
          "With SQLite: how long a write waits for another one's transaction to end, 5 seconds when it is not set."],
         ["SSL_MODE", "no", "<font face='Courier'>true</font>: connections use SSL/TLS and the server's certificate is verified; <font face='Courier'>false</font>: no SSL. Not set: no SSL, unless <font face='Courier'>SSL_PATH</font> is set (see <i>SSL/TLS</i> below)."],
         ["SSL_PATH", "no", "The CA certificate the server's certificate is verified against: a <font face='Courier'>.pem</font> or <font face='Courier'>.crt</font> file, PEM or DER, relative to the project's folder. Setting it turns SSL on."],
-        ["NODE_ENV", "no", "<font face='Courier'>production</font>: <font face='Courier'>seed -r</font> runs only the seeds marked <font face='Courier'>production = true</font> (section 7)."],
+        ["LAKES_ENV", "no", "<font face='Courier'>production</font>: <font face='Courier'>seed -r</font> runs only the seeds marked <font face='Courier'>production = true</font> (section 7)."],
     ], [0.27, 0.13, 0.6], mono=(0,)),
     callout("note", "<b>After changing .env, restart the application:</b> <font face='Courier'>database-config.ts</font> is loaded once per process. "
       "A project without that file still works with <font face='Courier'>.env</font> alone: <font face='Courier'>DATABASE_URL</font> and "
@@ -3851,7 +3851,7 @@ import { UserTable } from "../tables/user";
 export class Seed extends AbstractSeed {
   protected name = 'roles';
   protected timestamp = 20261231101500;
-  // true: it also runs where NODE_ENV=production (data every environment needs)
+  // true: it also runs where LAKES_ENV=production (data every environment needs)
   public production = true;
 
   public async run(): Promise<void> {
@@ -3872,9 +3872,9 @@ Seed summary:
   OK roles (4 ms)
   OK demo-users (31 ms)
 
-$ NODE_ENV=production bun run lakes seed -r     # a new database
+$ LAKES_ENV=production bun run lakes seed -r     # a new database
 Seed summary:
-NODE_ENV is production: only the seeds with production = true run
+LAKES_ENV is production: only the seeds with production = true run
   OK roles (5 ms)
   SKIP demo-users (not for production)
 ''', 'sh'),
@@ -3897,7 +3897,7 @@ public async run(): Promise<void> {
         "<b>One transaction per seed.</b> A seed that throws is rolled back, not recorded, and stops the run; the seeds before it stay. "
         "The error names the seed, never the values.",
         "<b>Migrations first.</b> While a migration is pending, <font face='Courier'>seed -r</font> runs no seed: <font face='Courier'>migrate -u</font> first.",
-        "<b>Production.</b> Where <font face='Courier'>NODE_ENV=production</font>, only the seeds with <font face='Courier'>production = true</font> run; "
+        "<b>Production.</b> Where <font face='Courier'>LAKES_ENV=production</font>, only the seeds with <font face='Courier'>production = true</font> run; "
         "the others are skipped and not recorded, so they run in another environment.",
         "<b>One run at a time.</b> Seeds take the migrations' lock row, so a seed run and a migration run never overlap.",
         "A new seed inserts nothing until it is filled in: run as <font face='Courier'>seed -c</font> wrote it, it fails "
@@ -3917,7 +3917,7 @@ export class Seed extends AbstractSeed {
 
   protected timestamp = 20261231102000;
 
-  // true: it also runs where NODE_ENV=production (data every environment needs); false: sample data
+  // true: it also runs where LAKES_ENV=production (data every environment needs); false: sample data
   public production = false;
 
   public async run(): Promise<void> {

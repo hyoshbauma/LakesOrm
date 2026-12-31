@@ -6,7 +6,7 @@ import { chunkRows } from '../builder/query-mutations';
  * What every seed file extends: run() writes rows, with the project's models (encrypted columns, ids and
  * timestamps handled as in the app), `DB.table()`, or `ctx.query(sql, params)`. The seed runner
  * (`bun run lakes seed -r`) runs each seed once, oldest first, in a transaction of its own, and records it;
- * a seed that fails is rolled back and not recorded. Where NODE_ENV=production, only the seeds whose
+ * a seed that fails is rolled back and not recorded. Where LAKES_ENV=production, only the seeds whose
  * `production` is true run (data every environment needs: roles, countries...); the others are skipped.
  *
  *   export class Seed extends AbstractSeed {
@@ -21,7 +21,7 @@ export abstract class AbstractSeed {
   protected name?: string;
   /** The order the seeds run in; the file name's leading digits when left out. */
   protected timestamp?: number;
-  /** true: it runs where NODE_ENV=production too; false (sample data, the default): skipped there. */
+  /** true: it runs where LAKES_ENV=production too; false (sample data, the default): skipped there. */
   public production = false;
 
   /**

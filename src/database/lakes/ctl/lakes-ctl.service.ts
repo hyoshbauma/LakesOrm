@@ -70,7 +70,7 @@ export class LakesCtlService
 
             lakesLogger().info('\nSeed summary:');
             if (results.some((r) => r.reason === 'not for production')) {
-                lakesLogger().info('NODE_ENV is production: only the seeds with production = true run');
+                lakesLogger().info('LAKES_ENV is production: only the seeds with production = true run');
             }
             results.forEach((r) => {
                 const status = r.status === 'success' ? 'OK' : r.status === 'skipped' ? 'SKIP' : 'FAIL';

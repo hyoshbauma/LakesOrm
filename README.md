@@ -64,7 +64,7 @@ CONNECTION_LIMIT=15                                               # optional: co
 CONNECTION_WAIT_TIME=30                                           # optional: seconds, or infinite (the default)
 SSL_MODE=true                                                     # optional: true (SSL/TLS, certificate verified) or false; not set: no SSL
 SSL_PATH=./certs/ca.pem                                           # optional: CA certificate (.pem or .crt) to verify the server with
-NODE_ENV=production                                               # optional: in production, only the seeds marked production = true run
+LAKES_ENV=production                                               # optional: in production, only the seeds marked production = true run
 ```
 
 `SSL_MODE` and `SSL_PATH` are explained in [SSL/TLS](#ssltls). A missing required variable is a `ConfigurationError` at the first query that needs it. Full reference: [.env.example](.env.example).
@@ -375,7 +375,7 @@ export class Seed extends AbstractSeed {
 
   protected timestamp = 20261231101500;
 
-  // true: it also runs where NODE_ENV=production (data every environment needs); false: sample data, skipped there
+  // true: it also runs where LAKES_ENV=production (data every environment needs); false: sample data, skipped there
   public production = true;
 
   public async run(): Promise<void> {
@@ -389,7 +389,7 @@ export class Seed extends AbstractSeed {
 - **One transaction per seed.** Everything `run()` writes is in its transaction: a seed that throws is rolled back, not recorded, and stops the run (the seeds before it stay). The error names the seed, never the values.
 - **Order.** Seeds run in the order of their `timestamp` (the time `seed -c` wrote in the file and its name).
 - **Migrations first.** `seed -r` refuses to run while a migration is pending: `bun run lakes migrate -u` first.
-- **Production.** Where `NODE_ENV=production`, only the seeds with `production = true` run; the others are skipped (`SKIP sample (not for production)`) and not recorded, so they run in another environment.
+- **Production.** Where `LAKES_ENV=production`, only the seeds with `production = true` run; the others are skipped (`SKIP sample (not for production)`) and not recorded, so they run in another environment.
 - **Many rows.** `await this.insertInChunks(new UserTable(), rows)` inserts them 500 at a time (fewer when rows have many columns), under the limit of placeholders of one query (65,535 in PostgreSQL, 32,766 in SQLite); every chunk is in the seed's transaction. It cuts the rows as the insert builder's `insertInChunks()` does (`userTable.insertQuery().values(rows).insertInChunks().execute()` works in a seed too; see [build() and execute()](#build-and-execute)).
 - **One run at a time.** Seeds take the migrations' lock: a seed run and a migration run never overlap.
 - A new seed's `run()` inserts nothing until it is filled in: run untouched, it fails (`insertQuery() needs at least one row`) and is rolled back.

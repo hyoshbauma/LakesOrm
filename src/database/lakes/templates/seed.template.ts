@@ -133,7 +133,7 @@ export class Seed extends AbstractSeed {
 
   protected timestamp = ${timestamp};
 
-  // true: it also runs where NODE_ENV=production (data every environment needs); false: sample data, skipped there
+  // true: it also runs where LAKES_ENV=production (data every environment needs); false: sample data, skipped there
   public production = false;
 
   // Write the seed's rows here. \`bun run lakes seed -r\` runs it once, in a transaction of its own:
