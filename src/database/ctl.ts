@@ -75,9 +75,9 @@ program
 
 
 program
-  // seed -c / -r / -s / -d: the seed files and the seed runner
+  // seed -c / -r / -s / -d / -e: the seed files, the seed runner, and seeds of existing tables
   .command('seed')
-  .description('Create, run or delete seeds: files in src/database/lakes/seed/ that write rows')
+  .description('Create, run, delete or export seeds: files in src/database/lakes/seed/ that write rows')
   .option('-c, --create <name>', 'Create a seed file (src/database/lakes/seed/<timestamp>_<name>.ts)')
   .option('-t, --table <name>', 'With -c: the seed inserts into this table\'s model')
   .option('-r, --run [name]', 'Run the seeds not run yet, oldest first (or only the one named)')

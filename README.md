@@ -7,12 +7,12 @@ This README is the short guide. **Every feature in detail, with diagrams, is in 
 **Contents**
 
 - [Install](#install)
-- [Setup](#setup): [`.env`](#env), [the CLI](#the-cli), [database configuration](#database-configuration), [SQLite](#sqlite)
-- [Tables and migrations](#tables-and-migrations)
-- [Model queries](#model-queries): [read](#read), [write](#write), [joins](#joins), [relations](#relations), [aliases and aggregates](#aliases-and-aggregates)
+- [Setup](#setup): [`.env`](#env), [the CLI](#the-cli), [SSL/TLS](#ssltls), [database configuration](#database-configuration), [SQLite](#sqlite), [checking the databases](#checking-the-databases)
+- [Tables and migrations](#tables-and-migrations): [seeds](#seeds), [seeds of existing tables](#seeds-of-existing-tables), [importing an existing database](#importing-an-existing-database), [column types](#column-types)
+- [Model queries](#model-queries): [models](#models-dependency-injection-and-lakespool), [read](#read), [write](#write), [joins](#joins), [relations](#relations), [aliases and aggregates](#aliases-and-aggregates), [hidden columns](#hidden-columns)
 - [Query builders](#query-builders): [`build()` and `execute()`](#build-and-execute), [`TransactionBuilder`](#transactionbuilder)
 - [DB](#db): [`DB.table()`](#dbtable), [`DB.rawQuery()`](#dbrawquery), [transactions](#transactions)
-- [Tools](#tools): [encryption](#encrypted-columns-and-ids), [UUIDs](#uuids), [errors](#errors), [logging](#logging)
+- [Tools](#tools): [encryption](#encrypted-columns-and-ids), [hashing passwords](#hashing-passwords), [UUIDs](#uuids), [errors](#errors), [logging](#logging)
 
 | Layer | Technology |
 |---|---|
@@ -350,7 +350,7 @@ public async down(): Promise<User | null> {
 
 ### Seeds
 
-A seed puts rows in the database: the data every environment needs (roles, countries, plans), or sample data for development, tests and previews. Each seed is a file in `src/database/lakes/seed/`, run once by `seed -r` and recorded in the `schema_seeds` table, like migrations in `schema_migrations`.
+A seed puts rows in the database: the data every environment needs (roles, countries, plans), or sample data for development, tests and previews. Each seed is a file in `src/database/lakes/seed/`, run once by `seed -r` and recorded in the `schema_seeds` table, like migrations in `schema_migrations`. Write a seed with `seed -c`, or make seeds of the rows your tables already hold with `seed -e` ([below](#seeds-of-existing-tables)).
 
 ```bash
 bun run lakes seed -c roles                # src/database/lakes/seed/<timestamp>_roles.ts
