@@ -1,6 +1,6 @@
 // seed.ts: the base of every seed file
 import type { SeedContext, SeedTarget } from '../interfaces/seed';
-import { LakesError } from '../tools/lakes-error';
+import { chunkRows } from '../builder/query-mutations';
 
 /**
  * What every seed file extends: run() writes rows, with the project's models (encrypted columns, ids and
@@ -24,9 +24,6 @@ export abstract class AbstractSeed {
   /** true: it runs where NODE_ENV=production too; false (sample data, the default): skipped there. */
   public production = false;
 
-  /** The most placeholders one INSERT gets from insertInChunks(), under SQLite's 32766 and PostgreSQL's 65535. */
-  static readonly MAX_PARAMS = 30000;
-
   /**
    * Inserts many rows in several INSERTs of `size` rows (500 by default, fewer when a row has so many columns
    * that one INSERT would pass the databases' limit of placeholders). `target` is a model or `DB.table()`.
@@ -35,16 +32,9 @@ export abstract class AbstractSeed {
    *   await this.insertInChunks(new UserTable(), users);
    */
   protected async insertInChunks<R extends object>(target: SeedTarget<R>, rows: R[], size = 500): Promise<number> {
-    if (!Number.isInteger(size) || size < 1) {
-      throw new LakesError(`insertInChunks() takes a size that is a whole number of 1 or more (it is ${size})`);
-    }
-
-    const columns = Math.max(1, ...rows.map((row) => Object.keys(row).length));
-    const chunk = Math.max(1, Math.min(size, Math.floor(AbstractSeed.MAX_PARAMS / columns)));
-
+    // the chunks of the insert query builder's insertInChunks(), each through the target's insert()
     let inserted = 0;
-    for (let start = 0; start < rows.length; start += chunk) {
-      const part = rows.slice(start, start + chunk);
+    for (const part of chunkRows(rows, size)) {
       await target.insert(part);
       inserted += part.length;
     }
