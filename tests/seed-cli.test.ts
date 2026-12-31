@@ -265,13 +265,13 @@ test("lakes seed -c / -t / -r / --again / -s / -d reach their methods", async ()
   expect((await cli(["seed", "-e", "users, orders", "--limit", "50"])).calls).toEqual([["export", { tables: ["users", "orders"], limit: 50 }]]);
 });
 
-test("lakes table -c -s User asks for the seed too; -s without -c, or no name, is refused", async () => {
+test("lakes table -c -s User asks for the seed too; table -c User -s, -s without -c, or no name, is refused", async () => {
   expect((await cli(["table", "-c", "-s", "OrderItem"])).calls).toEqual([["table", "OrderItem", { seed: true }]]);
   expect((await cli(["table", "--create", "--seed", "User"])).calls).toEqual([["table", "User", { seed: true }]]);
-  expect((await cli(["table", "-c", "User", "-s"])).calls).toEqual([["table", "User", { seed: true }]]);
-  expect((await cli(["table", "-c", "User", "-s", "User"])).calls).toEqual([["table", "User", { seed: true }]]);
   expect((await cli(["table", "-c", "User"])).calls).toEqual([["table", "User", { seed: false }]]);
-  for (const args of [["table", "-s"], ["table", "-s", "User"], ["table", "-c"], ["table", "-c", "-s"], ["table", "-c", "User", "-s", "Order"]]) {
+  // the name goes after -s: table -c User -s is refused
+  for (const args of [["table", "-c", "User", "-s"], ["table", "-c", "User", "-s", "User"], ["table", "-c", "User", "-s", "Order"],
+    ["table", "-s"], ["table", "-s", "User"], ["table", "-c"], ["table", "-c", "-s"]]) {
     expect((await cli(args)).code).toBe(1);
   }
 });

@@ -45,12 +45,15 @@ program
     if (options.delete === true) command.error('error: -d (--delete) needs a table name: table -d User, or table -d -a User for its alter migrations only');
     if (options.seed && !options.create) command.error('error: -s (--seed) only goes with -c (--create): table -c -s User');
 
-    // the name comes after -c or after -s: table -c User, table -c -s User, table -c User -s
+    // table -c User, or table -c -s User with its seed: with -s, the name comes after it
     if (options.create) {
-      const names = [options.create, options.seed].filter((value): value is string => typeof value === 'string');
-      if (names.length === 0) command.error('error: -c (--create) needs a table name: table -c User, or table -c -s User for its seed too');
-      if (names.length === 2 && names[0] !== names[1]) command.error(`error: -c ${names[0]} -s ${names[1]} names two tables: table -c -s ${names[0]}`);
-      await lakesCtl.createTableFiles(names[0]!, { seed: options.seed !== undefined });
+      if (options.seed !== undefined && (options.create !== true || typeof options.seed !== 'string')) {
+        const name = [options.seed, options.create].find((value) => typeof value === 'string') ?? 'User';
+        command.error(`error: with -s (--seed), the table name comes after it: table -c -s ${name}`);
+      }
+      const name = options.seed ?? options.create;
+      if (typeof name !== 'string') command.error('error: -c (--create) needs a table name: table -c User, or table -c -s User for its seed too');
+      await lakesCtl.createTableFiles(name, { seed: options.seed !== undefined });
     }
 
     if(options.alter) await lakesCtl.alterTableFiles(options.alter);
