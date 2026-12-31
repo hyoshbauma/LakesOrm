@@ -227,9 +227,9 @@ test("a pending migration stops the run before any seed", async () => {
   expect(await DB.rawQuery(`SELECT locked_by FROM ${MigrationCtl.TABLE}_lock`)).toEqual([{ lockedBy: null }]);
 });
 
-test("where NODE_ENV=production only the seeds with production = true run", async () => {
-  const saved = process.env.NODE_ENV;
-  process.env.NODE_ENV = " Production ";
+test("where LAKES_ENV=production only the seeds with production = true run", async () => {
+  const saved = process.env.LAKES_ENV;
+  process.env.LAKES_ENV = " Production ";
   try {
     const forProduction = insertRoles(["admin"]).replace("extends AbstractSeed {", "extends AbstractSeed {\n  public production = true;");
     const svc = runner({ "1_admins.ts": forProduction, "2_sample.ts": insertRoles(["sample"]) });
@@ -238,12 +238,12 @@ test("where NODE_ENV=production only the seeds with production = true run", asyn
       ["1_admins", "success", undefined], ["2_sample", "skipped", "not for production"],
     ]);
     expect(await roles()).toEqual(["admin"]);
-    // not recorded: it runs once NODE_ENV isn't production
+    // not recorded: it runs once LAKES_ENV isn't production
     expect(await DB.rawQuery("SELECT name FROM schema_seeds")).toEqual([{ name: "1_admins" }]);
     // --again doesn't bring it in either
     expect((await svc.run({ again: true, only: "2_sample" })).map((r) => r.reason)).toEqual(["not for production"]);
   } finally {
-    if (saved === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = saved;
+    if (saved === undefined) delete process.env.LAKES_ENV; else process.env.LAKES_ENV = saved;
   }
 
   expect((await runner({ "2_sample.ts": insertRoles(["sample"]) }).run()).map((r) => r.status)).toEqual(["success"]);
@@ -291,11 +291,10 @@ export class Seed extends AbstractSeed {
   expect(await DB.rawQuery("SELECT COUNT(*) AS n FROM roles")).toEqual([{ n: 1234 }]);
 });
 
-test("the bundle still reads NODE_ENV when the seeds run (bun build replaces process.env.NODE_ENV)", async () => {
+test("the bundle still reads LAKES_ENV when the seeds run (bun build replaces none of it)", async () => {
   const build = await Bun.build({ entrypoints: [`${src}/ctl/seed.ts`], target: "node", external: ["bun:sqlite"] });
   const code = await build.outputs[0]!.text();
   const method = code.slice(code.indexOf("static inProduction()"), code.indexOf("static inProduction()") + 200);
 
-  expect(method).toContain("process.env[");
-  expect(method).not.toContain('"development"');
+  expect(method).toContain("process.env.LAKES_ENV");
 });

@@ -152,7 +152,7 @@ test("seed -r prints a summary: run, skipped, and nothing to run", async () => {
 
   lines.length = 0;
   await service({ run: async () => [{ name: "sample", status: "skipped", reason: "not for production", duration: 0 }] }).seedRun();
-  expect(lines).toEqual(["\nSeed summary:", "NODE_ENV is production: only the seeds with production = true run", "  SKIP sample (not for production)"]);
+  expect(lines).toEqual(["\nSeed summary:", "LAKES_ENV is production: only the seeds with production = true run", "  SKIP sample (not for production)"]);
 
   lines.length = 0;
   await service({ run: async () => [] }).seedRun();
@@ -198,7 +198,7 @@ test("seed -c -t looks the table up in database.json", async () => {
 async function cli(args: string[]): Promise<{ code: number | undefined; calls: unknown[][] }> {
   const calls: unknown[][] = [];
   const record = (name: string) => async (...rest: unknown[]) => { calls.push([name, ...rest]); };
-  const facade = { createSeedFile: record("create"), seedRun: record("run"), seedStatus: record("status"), deleteSeedFile: record("delete") };
+  const facade = { createSeedFile: record("create"), seedRun: record("run"), seedStatus: record("status"), deleteSeedFile: record("delete"), seedExportTables: record("export") };
   const argv = process.argv;
   const exit = spyOn(process, "exit").mockImplementation((() => undefined) as never);
   const error = spyOn(console, "error").mockImplementation(() => {});
@@ -224,10 +224,12 @@ test("lakes seed -c / -t / -r / --again / -s / -d reach their methods", async ()
   expect((await cli(["seed", "-r", "-a"])).calls).toEqual([["run", { only: undefined, again: true }]]);
   expect((await cli(["seed", "-s"])).calls).toEqual([["status"]]);
   expect((await cli(["seed", "-d", "roles"])).calls).toEqual([["delete", "roles"]]);
+  expect((await cli(["seed", "-e"])).calls).toEqual([["export", { tables: undefined, limit: undefined }]]);
+  expect((await cli(["seed", "-e", "users, orders", "--limit", "50"])).calls).toEqual([["export", { tables: ["users", "orders"], limit: 50 }]]);
 });
 
 test("lakes seed refuses flags that don't go together, and exits with code 1", async () => {
-  for (const args of [["seed"], ["seed", "-c", "a", "-r"], ["seed", "-s", "-d", "a"], ["seed", "-t", "user"], ["seed", "--again"], ["seed", "-s", "--again"]]) {
+  for (const args of [["seed"], ["seed", "-c", "a", "-r"], ["seed", "-s", "-d", "a"], ["seed", "-t", "user"], ["seed", "--again"], ["seed", "-s", "--again"], ["seed", "-e", "-s"], ["seed", "--limit", "5"], ["seed", "-r", "-l", "5"]]) {
     // process.exit is a fake here, so the action may go on after it; the real CLI stops at the exit
     expect((await cli(args)).code).toBe(1);
   }

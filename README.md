@@ -7,12 +7,12 @@ This README is the short guide. **Every feature in detail, with diagrams, is in 
 **Contents**
 
 - [Install](#install)
-- [Setup](#setup): [`.env`](#env), [the CLI](#the-cli), [database configuration](#database-configuration), [SQLite](#sqlite)
-- [Tables and migrations](#tables-and-migrations)
-- [Model queries](#model-queries): [read](#read), [write](#write), [joins](#joins), [relations](#relations), [aliases and aggregates](#aliases-and-aggregates)
+- [Setup](#setup): [`.env`](#env), [the CLI](#the-cli), [SSL/TLS](#ssltls), [database configuration](#database-configuration), [SQLite](#sqlite), [checking the databases](#checking-the-databases)
+- [Tables and migrations](#tables-and-migrations): [seeds](#seeds), [seeds of existing tables](#seeds-of-existing-tables), [importing an existing database](#importing-an-existing-database), [column types](#column-types)
+- [Model queries](#model-queries): [models](#models-dependency-injection-and-lakespool), [read](#read), [write](#write), [joins](#joins), [relations](#relations), [aliases and aggregates](#aliases-and-aggregates), [hidden columns](#hidden-columns)
 - [Query builders](#query-builders): [`build()` and `execute()`](#build-and-execute), [`TransactionBuilder`](#transactionbuilder)
 - [DB](#db): [`DB.table()`](#dbtable), [`DB.rawQuery()`](#dbrawquery), [transactions](#transactions)
-- [Tools](#tools): [encryption](#encrypted-columns-and-ids), [UUIDs](#uuids), [errors](#errors), [logging](#logging)
+- [Tools](#tools): [encryption](#encrypted-columns-and-ids), [hashing passwords](#hashing-passwords), [UUIDs](#uuids), [errors](#errors), [logging](#logging)
 
 | Layer | Technology |
 |---|---|
@@ -64,7 +64,7 @@ CONNECTION_LIMIT=15                                               # optional: co
 CONNECTION_WAIT_TIME=30                                           # optional: seconds, or infinite (the default)
 SSL_MODE=true                                                     # optional: true (SSL/TLS, certificate verified) or false; not set: no SSL
 SSL_PATH=./certs/ca.pem                                           # optional: CA certificate (.pem or .crt) to verify the server with
-NODE_ENV=production                                               # optional: in production, only the seeds marked production = true run
+LAKES_ENV=production                                               # optional: in production, only the seeds marked production = true run
 ```
 
 `SSL_MODE` and `SSL_PATH` are explained in [SSL/TLS](#ssltls). A missing required variable is a `ConfigurationError` at the first query that needs it. Full reference: [.env.example](.env.example).
@@ -97,6 +97,7 @@ bun run lakes migrate -i             # set up the migration system (once)
 bun run lakes migrate -u             # run the pending migrations (-d rolls back, -s shows the status)
 bun run lakes seed -c roles          # a seed file: rows to put in the database (see Seeds)
 bun run lakes seed -r                # run the seeds not run yet (-s shows the status, -d deletes a file)
+bun run lakes seed -e                # a seed per table with the rows it has now (users-data, ...)
 bun run lakes key -g                 # write APP_KEY in .env (--force replaces one; -s only prints a key)
 bun run lakes database -c            # write database-config.ts (see below)
 bun run lakes database -c -u         # ... with each database given by URL
@@ -349,7 +350,7 @@ public async down(): Promise<User | null> {
 
 ### Seeds
 
-A seed puts rows in the database: the data every environment needs (roles, countries, plans), or sample data for development, tests and previews. Each seed is a file in `src/database/lakes/seed/`, run once by `seed -r` and recorded in the `schema_seeds` table, like migrations in `schema_migrations`.
+A seed puts rows in the database: the data every environment needs (roles, countries, plans), or sample data for development, tests and previews. Each seed is a file in `src/database/lakes/seed/`, run once by `seed -r` and recorded in the `schema_seeds` table, like migrations in `schema_migrations`. Write a seed with `seed -c`, or make seeds of the rows your tables already hold with `seed -e` ([below](#seeds-of-existing-tables)).
 
 ```bash
 bun run lakes seed -c roles                # src/database/lakes/seed/<timestamp>_roles.ts
@@ -359,6 +360,8 @@ bun run lakes seed -r roles                # only that one
 bun run lakes seed -r --again              # run every seed again, those already run too (-r roles --again: that one)
 bun run lakes seed -s                      # run, pending, changed since it ran, file gone
 bun run lakes seed -d roles                # delete the file (the rows it wrote stay)
+bun run lakes seed -e                      # a seed per table with the rows it has now (see below)
+bun run lakes seed -e users,orders -l 100  # only those tables, at most 100 rows each
 ```
 
 Fill in `run()` with the models (encrypted columns, ids and timestamps are handled as in the app), `DB.table()`, or `ctx.query(sql, params)`:
@@ -375,7 +378,7 @@ export class Seed extends AbstractSeed {
 
   protected timestamp = 20261231101500;
 
-  // true: it also runs where NODE_ENV=production (data every environment needs); false: sample data, skipped there
+  // true: it also runs where LAKES_ENV=production (data every environment needs); false: sample data, skipped there
   public production = true;
 
   public async run(): Promise<void> {
@@ -389,10 +392,55 @@ export class Seed extends AbstractSeed {
 - **One transaction per seed.** Everything `run()` writes is in its transaction: a seed that throws is rolled back, not recorded, and stops the run (the seeds before it stay). The error names the seed, never the values.
 - **Order.** Seeds run in the order of their `timestamp` (the time `seed -c` wrote in the file and its name).
 - **Migrations first.** `seed -r` refuses to run while a migration is pending: `bun run lakes migrate -u` first.
-- **Production.** Where `NODE_ENV=production`, only the seeds with `production = true` run; the others are skipped (`SKIP sample (not for production)`) and not recorded, so they run in another environment.
+- **Production.** Where `LAKES_ENV=production`, only the seeds with `production = true` run; the others are skipped (`SKIP sample (not for production)`) and not recorded, so they run in another environment.
 - **Many rows.** `await this.insertInChunks(new UserTable(), rows)` inserts them 500 at a time (fewer when rows have many columns), under the limit of placeholders of one query (65,535 in PostgreSQL, 32,766 in SQLite); every chunk is in the seed's transaction. It cuts the rows as the insert builder's `insertInChunks()` does (`userTable.insertQuery().values(rows).insertInChunks().execute()` works in a seed too; see [build() and execute()](#build-and-execute)).
 - **One run at a time.** Seeds take the migrations' lock: a seed run and a migration run never overlap.
 - A new seed's `run()` inserts nothing until it is filled in: run untouched, it fails (`insertQuery() needs at least one row`) and is rolled back.
+
+#### Seeds of existing tables
+
+`bun run lakes seed -e` (`--export`) writes one seed per table, `<table>-data`, holding the rows the table has now: every table of the database (not LakesORM's own), or only those named (`-e users,orders`, SQL names or keys), at most `--limit` rows each (`-l 100`). Use it to turn the data of a development database into seeds for tests, previews or another machine.
+
+```
+$ bun run lakes seed -e
+ - seed users-data created: ./src/database/lakes/seed/2026_12_31_154112_users-data.ts (2 rows)
+ - seed posts-data created: ./src/database/lakes/seed/2026_12_31_154113_posts-data.ts (2 rows)
+
+2 seeds written, run in this order by bun lakes seed -r:
+  users-data (2 rows)
+  posts-data (2 rows)
+No rows, no seed: tags
+Encrypted columns stay encrypted in the files: running them needs the same APP_KEY.
+```
+
+```typescript
+// src/database/lakes/seed/2026_12_31_154112_users-data.ts
+import { AbstractSeed, DB } from "lakesorm";
+
+export class Seed extends AbstractSeed {
+  protected name = 'users-data';
+  protected timestamp = 20261231154112;
+  public production = false;
+
+  public async run(): Promise<void> {
+    await this.insertInChunks(DB.table('users'), rows);
+    // the next id the app inserts comes after these (PostgreSQL's sequence; nothing to do on SQLite)
+    await this.syncIds('users');
+  }
+}
+
+const rows: Record<string, unknown>[] = [
+  { id: 1, email: "ann@example.com", secret: "v1:...", active: true, created_at: new Date("2026-12-30T08:15:00.000Z") },
+  { id: 2, email: "bob@example.com", secret: null, active: false, created_at: new Date("2026-12-31T09:00:00.000Z") },
+];
+```
+
+- **Order.** The files' times put a table after the tables its foreign keys point at, so `seed -r` inserts the parents first.
+- **As stored.** An encrypted column stays encrypted (no plain text in the file; running the seed needs the same `APP_KEY`), a hashed password stays the hash, hidden columns are included. `DB.table()` inserts the rows without a model, so nothing is encrypted twice and `created_at`/`updated_at` keep their values.
+- **Ids kept.** Rows keep their ids, so foreign keys between the seeds still match. With a numeric id the seed calls `this.syncIds(table)`, which moves PostgreSQL's id sequence past the largest id (SQLite needs nothing); you can call it in your own seeds too.
+- **Values.** Dates as `new Date("...")`, JSON columns as JSON, bytes as `Buffer.from(base64)`.
+- **No file is written** when a seed of the same name is already there (`seed -d users-data` first), or when a table named doesn't exist. A table without rows gets no seed.
+- **Sample data, not a backup.** The rows are in the file: keep large tables to a `--limit`, and use the database's own dump for backups. The seeds are `production = false`; set `true` for data production needs.
 
 ### Importing an existing database
 

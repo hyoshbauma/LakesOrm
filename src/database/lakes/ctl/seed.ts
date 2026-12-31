@@ -185,11 +185,9 @@ export class SeedCtl {
     }
   }
 
-  /** Whether NODE_ENV is production (any case): then only the seeds marked `production = true` run. */
+  /** Whether LAKES_ENV is production (any case): then only the seeds marked `production = true` run. */
   static inProduction(): boolean {
-    // read by a name in a variable: bun build replaces process.env.NODE_ENV with its own value when it bundles
-    const name = 'NODE_ENV';
-    return process.env[name]?.trim().toLowerCase() === 'production';
+    return process.env.LAKES_ENV?.trim().toLowerCase() === 'production';
   }
 
   /** Where each seed stands: not run, run, changed since it ran, or run but its file gone. */

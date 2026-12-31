@@ -24,7 +24,7 @@ export interface Seed {
   file: string;
   /** Writes the seed's rows. */
   run: (ctx: SeedContext) => Promise<void>;
-  /** Whether it runs where NODE_ENV=production. */
+  /** Whether it runs where LAKES_ENV=production. */
   production: boolean;
 }
 
@@ -55,7 +55,7 @@ export interface SeedResult {
   name: string;
   /** success: it ran; skipped: not run (see `reason`); failed: it was rolled back. */
   status: 'success' | 'failed' | 'skipped';
-  /** Why a seed was skipped: it had already run, or it isn't for production (NODE_ENV=production). */
+  /** Why a seed was skipped: it had already run, or it isn't for production (LAKES_ENV=production). */
   reason?: 'already run' | 'not for production';
   /** How long it took, in milliseconds. */
   duration: number;
@@ -85,4 +85,24 @@ export interface SeedFile {
   timestamp: string;
   /** The name after the time (roles). */
   name: string;
+}
+
+/** What `lakes seed -e` exports. */
+export interface SeedExportOptions {
+  /** The tables (SQL names or table keys: order_items, orderItem); every table of the database when left out. */
+  tables?: string[];
+  /** At most this many rows per table (the first by their first column). */
+  limit?: number;
+}
+
+/** One table of `lakes seed -e`, in the order the seeds run (a table after those its foreign keys point at). */
+export interface SeedExport {
+  /** The SQL table. */
+  table: string;
+  /** The seed written (`<table>-data`), or undefined when the table had no row. */
+  seed?: string;
+  /** The seed's file name. */
+  file?: string;
+  /** How many rows it holds. */
+  rows: number;
 }
