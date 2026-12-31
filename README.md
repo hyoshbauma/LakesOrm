@@ -277,6 +277,8 @@ flowchart LR
 
 `bun run lakes table -c User` writes the model and its interface in `src/database/lakes/tables/user.ts` (table `users`) and a migration. Names follow the naming strategy: the table's key is camelCase, its files kebab-case and its SQL table snake_case and plural, so `table -c OrderItem` (or `orderItem`, `order_item`, `OrderItems`) writes `tables/order-item.ts` with `OrderItemTable` for the table `order_items`, and the migration `<timestamp>_create_order-item.ts`. The key is always singular: a name given in the plural loses its ending (`OrderItems` → `orderItem`, `Categories` → `category`), so the table never gets a second `s`. The plural follows English: an `s` where it goes (`users`, `keys`), `es` after s, x, z, ch and sh (`statuses`, `addresses`, `boxes`, `branches`), `ies` after a consonant and y (`categories`). Irregular plurals aren't known: `Person` gives `persons`; set the model's `tableName` by hand for another name. Add your columns to both:
 
+`bun run lakes table -c -s User` (`--create --seed`) also writes a seed named after the table, `src/database/lakes/seed/<timestamp>_user.ts`, that imports `UserTable` and inserts into it ([seeds](#seeds)); `table -c -s OrderItem` gives the seed `order-item`. The name comes after `-s`: `table -c User -s` is refused. A seed of that name already there stops the command before any file is written; `table -d` deletes the table files only, so delete the seed with `seed -d user`.
+
 ```typescript
 // src/database/lakes/tables/user.ts
 import { BaseModel, Injectable, Singleton, type Relation } from "lakesorm";
@@ -368,7 +370,7 @@ bun run lakes seed -e                      # a seed per table with the rows it h
 bun run lakes seed -e users,orders -l 100  # only those tables, at most 100 rows each
 ```
 
-Fill in `run()` with the models (encrypted columns, ids and timestamps are handled as in the app), `DB.table()`, or `ctx.query(sql, params)`:
+`seed -c <name> -t <table>` writes a seed for a table that already exists; `table -c -s <name>` makes a new table and its seed together. Fill in `run()` with the models (encrypted columns, ids and timestamps are handled as in the app), `DB.table()`, or `ctx.query(sql, params)`:
 
 ```typescript
 // src/database/lakes/seed/2026_12_31_101500_roles.ts

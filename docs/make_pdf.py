@@ -3299,6 +3299,9 @@ bun run lakes database -k        # --check: checks the settings, connects to eve
         "Foreign keys and joins name the table by its key (<font face='Courier'>foreignKey: { table: 'orderItem' }</font> references <font face='Courier'>order_items</font>, "
         "<font face='Courier'>'category'</font> references <font face='Courier'>categories</font>). "
         "The name must be a key of <font face='Courier'>DatabaseSchema</font> (section 6).",
+        "<font face='Courier'>table -c -s User</font> also writes a seed (<font face='Courier'>user</font>) that imports <font face='Courier'>UserTable</font> (section 7). "
+        "The name comes after <font face='Courier'>-s</font>: <font face='Courier'>table -c User -s</font> is refused. A seed of that name already there stops the command "
+        "before any file is written; <font face='Courier'>table -d</font> leaves the seed, which <font face='Courier'>seed -d user</font> deletes.",
         "<font face='Courier'>table -c</font> refuses a table that already exists. <font face='Courier'>table -d</font> deletes only the files (the model, its create migration and the ones "
         "<font face='Courier'>table -a</font> made): the table stays in the "
         "database until a migration drops it, so roll back first. The same goes for <font face='Courier'>table -d -a</font>: "
@@ -3923,6 +3926,8 @@ bun run lakes seed -e                      # a seed per table with the rows it h
 bun run lakes seed -e users,orders -l 100  # only those tables, at most 100 rows each
 ''', 'sh'),
     figure(seed_states(), "Where a seed stands, as seed -s shows it: schema_seeds keeps one row per seed that ran, with the checksum of its run()."),
+    p("<font face='Courier'>seed -c &lt;name&gt; -t &lt;table&gt;</font> writes a seed for a table that already exists; "
+      "<font face='Courier'>table -c -s &lt;name&gt;</font> makes a new table and its seed together (the name after <font face='Courier'>-s</font>)."),
     p("Fill in <font face='Courier'>run()</font> with your models (encrypted columns, ids and timestamps are handled as in the app), "
       "<font face='Courier'>DB.table()</font>, or <font face='Courier'>ctx.query(sql, params)</font>:"),
     c('''
