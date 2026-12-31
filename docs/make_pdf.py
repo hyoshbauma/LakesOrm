@@ -1589,6 +1589,42 @@ def lock_lanes():
     return d
 
 
+def table_files():
+    """How the CLI finds a table: its files, read by name (no list of tables), and what each command does with them."""
+    W, H = PAGE_W, 74 * mm
+    d = Drawing(W, H)
+    grey, red, green = "#64748b", "#dc2626", "#16a34a"
+    fw, fh = 58 * mm, 15 * mm
+    gap = 4 * mm
+    top = H - (H - 3 * fh - 2 * gap) / 2
+    ys = [top - fh, top - 2 * fh - gap, top - 3 * fh - 2 * gap]
+    files = [("model", "tables/user.ts", "class UserTable\nextends BaseModel<User>"),
+             ("sql", "migration/<time>_create_user.ts", "the create migration"),
+             ("sql", "migration/<time>_alter_user.ts", "0, 1 or more: table -a")]
+    for y, (kind, name, detail) in zip(ys, files):
+        _step_box(d, 0, y, fw, fh, kind, name, detail)
+    # the table, as the files give it
+    tw, th = 40 * mm, 26 * mm
+    tx = fw + 16 * mm
+    ty = (ys[0] + fh + ys[2]) / 2 - th / 2
+    _step_box(d, tx, ty, tw, th, "builder", "the table user", "key: user\ninterface: User\nmigrations: by file name")
+    for y in ys:
+        _arrow(d, fw + 1.2, y + fh / 2, tx - 1.2, ty + th / 2, grey, 0.9)
+    # what the commands do
+    uses = [("db", "schema.ts", "user : User (each model file)", green),
+            ("tx", "table -c User", "refused: its files are there", red),
+            ("tx", "table -a, seed -t", "need the model file", grey),
+            ("crypt", "table -d User", "deletes the files there are", red)]
+    uw, uh = 52 * mm, 12.5 * mm
+    ux = W - uw
+    ugap = (H - 2 - 4 * uh) / 3
+    for i, (kind, name, detail, col) in enumerate(uses):
+        uy = H - 1 - uh - i * (uh + ugap)
+        _step_box(d, ux, uy, uw, uh, kind, name, detail)
+        _arrow(d, tx + tw + 1.2, ty + th / 2, ux - 1.2, uy + uh / 2, col, 0.9)
+    return d
+
+
 def _step_box(d, x, y, w, h_, kind, title_text, detail=None):
     """A flow box: title, and one or two detail lines (split on \\n), in the colours of `kind`."""
     fill, stroke = FLOW_COLOURS[kind]
@@ -3309,6 +3345,7 @@ bun run lakes database -k        # --check: checks the settings, connects to eve
         "database until a migration drops it, so roll back first. The same goes for <font face='Courier'>table -d -a</font>: "
         "roll back the alter migrations that ran before deleting their files.",
     ]),
+    figure(table_files(), "No list of tables: a table is its model file and its migrations, found by name; schema.ts and every table command read them."),
     p("<b>How migrations run</b>"),
     c('''
 $ bun run lakes migrate -u
